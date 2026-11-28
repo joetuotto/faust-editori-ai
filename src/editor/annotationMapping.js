@@ -31,11 +31,22 @@
  * front of the text that follows it, and one whose surroundings are deleted stays at the place of
  * the deletion. followEdits moves them in the same pass.
  *
+ * The entries of Jatkuvuuskirja (chapter.ledger: { quote, from, to, located, … }) rest on passages of
+ * a chapter's text, and their offsets follow it in the same pass (long-manuscript stage P4). The
+ * mapper says where an entry's passage went and which parts of the text the update wrote; whether the
+ * passage still reads the entry's quote is decided by reanchorLedger of src/services/story/ledger.js:
+ * an entry whose quote was changed or deleted loses its place and is shown as "Lähde muuttunut" (the
+ * same words elsewhere in the chapter are another passage), and it has the place again when an update
+ * writes the words back. An undo or a redo hands over the entries as they stood on the text it puts
+ * back (`restoreLedger`, as `restore` does for the margin marks).
+ *
  * Pure functions, no DOM, nothing from @codemirror (test/editor/annotationMapping.test.js).
  */
 
 const { makeMapper, mapRange, planRebase } = require('./suggestionModel.js');
 const { wordDiff } = require('./wordDiff.js');
+const { locateQuote } = require('./locateQuote.js');
+const { reanchorLedger } = require('../services/story/ledger.js');
 
 // The finest word diff, as the suggestion layer uses it to keep its ranges through a text change
 const rawDiff = (a, b) => wordDiff(a, b, { raw: true });
@@ -174,6 +185,67 @@ function followChapter(before, chapter, edit) {
   return moved === marks ? chapter : { ...chapter, annotations: moved };
 }
 
+// How newText is reached from oldText, as a change list in old-text offsets: word by word where something
+// tracked lies in the changed range (`fine`), else the one range between the first and the last difference
+function scriptBetween(oldText, newText, fine) {
+  const plan = planRebase(oldText, newText, rawDiff, fine);
+  return plan.fine || [plan.coarse];
+}
+
+// The parts of the new text a change list wrote, in new-text offsets: what it put in, and for a deletion the
+// empty part at its place
+function writtenParts(changes) {
+  const parts = [];
+  let delta = 0;
+  for (const change of changes) {
+    const length = change.to - change.from;
+    if (length === 0 && change.insert === '') continue;
+    parts.push({ from: change.from + delta, to: change.from + delta + change.insert.length });
+    delta += change.insert.length - length;
+  }
+  return parts;
+}
+
+// The entries of Jatkuvuuskirja of one chapter after an update that changed its text and left the list as
+// it was. An update that set the list itself (a confirmed, edited or new entry, a tilannekuva) is kept as it is.
+function followLedger(before, chapter, edit) {
+  const entries = chapter.ledger;
+  if (!Array.isArray(entries) || entries.length === 0 || entries !== before.ledger) return chapter;
+  const from = textOf(before.content);
+  const to = textOf(chapter.content);
+  if (from === to) return chapter;
+
+  // The entries that have a place, as ranges for the mapper. One without a place is looked for among the
+  // words the update wrote, so the update is read word by word for it too
+  const ranges = [];
+  let loose = false;
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (Number.isInteger(entry.from) && Number.isInteger(entry.to) && entry.to >= entry.from) {
+      ranges.push({ position: entry.from, length: entry.to - entry.from });
+    } else if (typeof entry.quote === 'string' && entry.quote !== '') {
+      loose = true;
+    }
+  }
+  // Only statements without a quote: nothing stands on the text
+  if (ranges.length === 0 && !loose) return chapter;
+
+  const changes = edit && changesFit(edit.changes, from.length, to.length)
+    ? edit.changes
+    : scriptBetween(from, to, (map) => loose || ranges.some(range => map.touchesRange(range.position, range.position + range.length)));
+  const { mapPos } = makeMapper(changes);
+  // The mapper says where each passage went and which parts of the text the update wrote; whether a passage
+  // still reads its entry's quote, and whether written words are an entry's own, is the ledger's rule
+  const moved = reanchorLedger(chapter, to, {
+    locateQuote,
+    mapRange: (start, end) => mapRange(start, end, mapPos),
+    changed: writtenParts(changes),
+    // An undo or a redo: the entries as they stood on the text being put back
+    noted: notedBy(edit, 'restoreLedger')
+  });
+  return moved === entries ? chapter : { ...chapter, ledger: moved };
+}
+
 // The project's bookmarks after an update that changed one chapter's text: those of that chapter
 // follow it, the others are the same objects. The same array when no bookmark moved.
 function followBookmarks(bookmarks, before, chapter, edit) {
@@ -196,7 +268,9 @@ function followBookmarks(bookmarks, before, chapter, edit) {
  * wrote. Where the update changed a chapter's `content` and left its `annotations` array as it
  * was, the marks are mapped; a chapter whose update set its own `annotations` (a restored
  * tilannekuva, a new mark), a new chapter (an import) and a chapter whose text did not change are
- * returned as they are. The same holds for `bookmarks`, the one list of the project: where the
+ * returned as they are. A chapter's `ledger` (the entries of Jatkuvuuskirja) follows the same rule:
+ * left as it was by an update that changed the text, its entries are placed on the new text. The
+ * same holds for `bookmarks`, the one list of the project: where the
  * update left it as it was, the bookmarks of every chapter whose text changed are mapped; a list
  * the update set itself (a new or removed bookmark, another project) is kept. Chapters are found
  * by id, and the chapters under a chapter (`children`) are followed like the top-level ones.
@@ -204,10 +278,11 @@ function followBookmarks(bookmarks, before, chapter, edit) {
  * @param {object} prev the project before the update
  * @param {object} next the project the update made (not changed; returned as it is when nothing moved)
  * @param {{ chapterId: string, changes?: Array<{from: number, to: number, insert: string}>,
- *           restore?: () => (object[] | null), restoreBookmarks?: () => (object[] | null) }} [edit]
+ *           restore?: () => (object[] | null), restoreBookmarks?: () => (object[] | null),
+ *           restoreLedger?: () => (object[] | null) }} [edit]
  *   what the writer knows about its change of one chapter's text: the precise change list (used
- *   when it fits the two texts), and for an undo or a redo the chapter's marks and the project's
- *   bookmarks as they stood on the text being put back
+ *   when it fits the two texts), and for an undo or a redo the chapter's marks, the project's
+ *   bookmarks and the chapter's ledger entries as they stood on the text being put back
  * @returns {object}
  */
 function followEdits(prev, next, edit) {
@@ -249,7 +324,7 @@ function followed(prev, next, edit) {
       }
       const known = edit && edit.chapterId === chapter.id ? edit : null;
       if (bookmarks) bookmarks = followBookmarks(bookmarks, old, chapter, known);
-      let followed = followChapter(old, chapter, known);
+      let followed = followLedger(old, followChapter(old, chapter, known), known);
       if (Array.isArray(chapter.children) && chapter.children.length > 0 && chapter.children !== old.children) {
         const children = walk(chapter.children, old.children);
         if (children !== chapter.children) followed = { ...followed, children };

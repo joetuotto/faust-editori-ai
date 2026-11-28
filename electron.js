@@ -517,9 +517,16 @@ function attachContextMenu(win) {
 
     // Tekoäly ▸ for a selection in the manuscript (I-05): the renderer reported this click a moment
     // ago; the point ties the report to it, so a right click in another field never gets the submenu.
-    // A chapter marked "Ei tekoälylle" reports nothing, and "Tekoäly pois" leaves it out (R-8).
+    // A chapter marked "Ei tekoälylle" is reported without AI actions, so it gets no submenu, and "Tekoäly pois"
+    // leaves the submenu out (R-8).
     const context = aiContextMenu.takeContext(manuscriptContext, params, Date.now());
     manuscriptContext = null;
+    // Kirjaa valinta… (Jatkuvuuskirja, long-manuscript stage P4): the selection becomes the quote of an entry the
+    // author makes by hand. A local command: it stays with "Tekoäly pois" and in a chapter marked "Ei tekoälylle",
+    // for which the renderer reports the click without AI actions.
+    if (context) {
+      template.push({ type: 'separator' }, { label: 'Kirjaa valinta…', click: () => menuAction('ledger-add-selection') });
+    }
     if (context && context.actions.length > 0 && uiPrefs.aiOff !== true) {
       template.push({ type: 'separator' }, aiContextMenu.buildAiSubmenu(context, (id) => menuAction('ai-action', id)));
     }
@@ -939,6 +946,8 @@ function createMenu() {
         item('Tutkimuskansio', 'show-research', 'CmdOrCtrl+Shift+R'),
         // The section of the sidebar (I-07); the menu says Tarinakansio in every project, also nonfiction
         item('Tarinakansio', 'show-codex', 'CmdOrCtrl+Shift+J'),
+        // The continuity ledger (stage P4), a panel of the right column. Local: it stays with "Tekoäly pois"
+        item('Jatkuvuuskirja', 'show-ledger'),
         separator,
         ...aiItems(
           item('Suunnittele hahmot…', 'show-cast-plan'),

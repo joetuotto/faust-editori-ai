@@ -321,3 +321,75 @@ test('the bookmarks of the state are never changed in place by a step', () => {
   expect(JSON.stringify(bookmarks)).toBe(frozen);
   expect(doc.bookmarks()).not.toBe(bookmarks);
 });
+
+// ---------------------------------------------------------------------------
+// The entries of Jatkuvuuskirja follow the steps of the history the same way (long-manuscript stage P4): a
+// step notes the chapter's ledger as it stood on the text it writes over, and hands it to the setter on the
+// way back. An entry whose words stand in the chapter twice returns to its own passage.
+// ---------------------------------------------------------------------------
+
+const TWICE = 'Bussi lähti puoli kymmenen. Pekka tuli vasta puoli kymmenen jälkeen, ja Marketta odotti kuistilla.';
+const SECOND = TWICE.lastIndexOf('puoli kymmenen');
+const timeEntry = () => ({
+  id: 'k-1', kind: 'time', subject: 'Pekka', subjectId: null, text: 'Pekka tuli puoli kymmenen jälkeen.', quote: 'puoli kymmenen',
+  from: SECOND, to: SECOND + 'puoli kymmenen'.length, located: true, status: 'confirmed', resolved: false, resolvedIn: null, note: '',
+  createdAt: '2026-11-28T10:00:00.000Z', statusAt: '2026-11-28T10:00:00.000Z', source: 'author', model: null, logId: null
+});
+
+function createLedgerProject(content, ledger) {
+  let project = { structure: [{ id: 'chapter-1', content, wordCount: 0, ledger }] };
+  return {
+    setProject: (update, edit) => { project = followEdits(project, typeof update === 'function' ? update(project) : update, edit); },
+    change: (fn) => { project = fn(project); },
+    text: () => project.structure[0].content,
+    ledger: () => project.structure[0].ledger
+  };
+}
+
+test('a paragraph that holds an entry\'s words twice is deleted and undone: the entry is back on its own passage', () => {
+  const manager = new CommandManager();
+  const doc = createLedgerProject(TWICE, [timeEntry()]);
+  const from = TWICE.indexOf('puoli');
+  step(manager, doc, TWICE.slice(0, from), { meta: { noMerge: true }, changes: [{ from, to: TWICE.length, insert: '' }] });
+  expect(doc.ledger()[0]).toMatchObject({ located: false, from: null, to: null, status: 'confirmed' });
+
+  manager.undo();
+  expect(doc.text()).toBe(TWICE);
+  expect(doc.ledger()[0]).toMatchObject({ located: true, from: SECOND, to: SECOND + 14 });
+  manager.redo();
+  expect(doc.ledger()[0].located).toBe(false);
+  manager.undo();
+  expect(doc.ledger()[0]).toMatchObject({ located: true, from: SECOND });
+});
+
+test('a typing run inside a passage (a space, then a word) is one step: its undo gives the entry its place and its words', () => {
+  const manager = new CommandManager();
+  const doc = createLedgerProject(TWICE, [timeEntry()]);
+  const at = SECOND + 'puoli'.length;
+  ' jo'.split('').forEach((char, i) => {
+    step(manager, doc, typeAt(doc.text(), at + i, char), { changes: [{ from: at + i, to: at + i, insert: char }] });
+  });
+  expect(manager.undoStack).toHaveLength(1);
+  expect(doc.ledger()[0]).toMatchObject({ located: false, quote: 'puoli  kymmenen' });   // the space made these the words; "jo" took the place
+
+  manager.undo();
+  expect(doc.text()).toBe(TWICE);
+  expect(doc.ledger()[0]).toMatchObject({ located: true, quote: 'puoli kymmenen', from: SECOND, to: SECOND + 14 });
+});
+
+test('on undo an entry made after the step follows the text, and the entries of the state are never changed in place', () => {
+  const manager = new CommandManager();
+  const ledger = [timeEntry()];
+  const frozen = JSON.stringify(ledger);
+  const doc = createLedgerProject(TWICE, ledger);
+  step(manager, doc, 'Oli jo ilta. ' + TWICE, { meta: { noMerge: true }, changes: [{ from: 0, to: 0, insert: 'Oli jo ilta. ' }] });
+  // The author records another passage on the longer text, outside the history
+  const at = doc.text().indexOf('Marketta odotti');
+  doc.change(project => ({ ...project, structure: [{ ...project.structure[0], ledger: [...project.structure[0].ledger,
+    { ...timeEntry(), id: 'k-2', kind: 'event', quote: 'Marketta odotti', from: at, to: at + 15 }] }] }));
+  manager.undo();
+  expect(doc.text()).toBe(TWICE);
+  expect(doc.ledger().map(item => TWICE.slice(item.from, item.to))).toEqual(['puoli kymmenen', 'Marketta odotti']);
+  expect(doc.ledger()[0].from).toBe(SECOND);
+  expect(JSON.stringify(ledger)).toBe(frozen);
+});

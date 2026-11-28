@@ -128,7 +128,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   spellCheckWords: (words) => Object.fromEntries((Array.isArray(words) ? words : []).slice(0, 200).map(w => [String(w), !webFrame.isWordMisspelled(String(w))])),
 
   // A right click in the manuscript: where, whether text is selected, the quick actions of the
-  // project; main matches it to its own context-menu event for the Tekoäly submenu (stage I-05)
+  // project; main matches it to its own context-menu event for the Tekoäly submenu (stage I-05) and
+  // for Kirjaa valinta… of Jatkuvuuskirja (stage P4: reported also without actions)
   reportManuscriptContext: (info) => ipcRenderer.send('context:manuscript', info),
 
   // Theme ('NOX' or 'DEIS'): the main process mirrors it into the native layer

@@ -180,7 +180,8 @@ describe('Tekoäly ▸ in the context menu of the manuscript (stage I-05, R-8)',
     report({ x: 100, y: 200, hasSelection: true, actions: ACTIONS });
     const template = rightClick({ x: 100, y: 200 });
     const labels = template.map(item => item.type === 'separator' ? '—' : item.label);
-    expect(labels).toEqual(['Leikkaa', 'Kopioi', 'Liitä', '—', 'Valitse kaikki', '—', 'Tekoäly']);
+    // Kirjaa valinta… of Jatkuvuuskirja (long-manuscript stage P4) stands between them, a group of its own
+    expect(labels).toEqual(['Leikkaa', 'Kopioi', 'Liitä', '—', 'Valitse kaikki', '—', 'Kirjaa valinta…', '—', 'Tekoäly']);
     const submenu = aiSubmenu(template).submenu;
     expect(submenu.map(item => item.type === 'separator' ? '—' : item.label))
       .toEqual(['Kielenhuolto – vain virheet', 'Tiivistä', 'Selkeytä', 'Näytä, älä kerro', '—', 'Oma ohje…']);
@@ -198,7 +199,7 @@ describe('Tekoäly ▸ in the context menu of the manuscript (stage I-05, R-8)',
     report({ x: 5, y: 5, hasSelection: true, actions: ACTIONS });
     const template = rightClick({ x: 5, y: 5, misspelledWord: 'kaupnki', dictionarySuggestions: ['kaupunki'], selectionText: 'kaupnki' });
     const labels = template.map(item => item.type === 'separator' ? '—' : item.label);
-    expect(labels).toEqual(['kaupunki', '—', 'Lisää sanastoon', '—', 'Leikkaa', 'Kopioi', 'Liitä', '—', 'Valitse kaikki', '—', 'Tekoäly']);
+    expect(labels).toEqual(['kaupunki', '—', 'Lisää sanastoon', '—', 'Leikkaa', 'Kopioi', 'Liitä', '—', 'Valitse kaikki', '—', 'Kirjaa valinta…', '—', 'Tekoäly']);
   });
 
   test('no submenu without a report: chapter notes, the search field and the chat input never report', () => {
@@ -259,7 +260,8 @@ describe('Tekoäly ▸ in the context menu of the manuscript (stage I-05, R-8)',
     try {
       const template = rightClick({ x: 7, y: 8 });
       expect(aiSubmenu(template)).toBeNull();
-      expect(template.map(item => item.label).filter(Boolean)).toEqual(['Leikkaa', 'Kopioi', 'Liitä', 'Valitse kaikki']);
+      // Kirjaa valinta… is a local command: it stays (test/electron/ledgerMenu.test.js)
+      expect(template.map(item => item.label).filter(Boolean)).toEqual(['Leikkaa', 'Kopioi', 'Liitä', 'Valitse kaikki', 'Kirjaa valinta…']);
     } finally {
       await setAiOff(false);
     }

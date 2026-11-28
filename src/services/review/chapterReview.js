@@ -58,6 +58,9 @@ const TEXT = Object.freeze({
 
 // The four commands of the sigil bar by the names their tiles and menu items carry
 const SIGIL_NAMES = Object.freeze({ analyze: 'Analysoi luku', quick: 'Pika-arvio', summary: 'Tee tiivistelmä', write: 'Magnum Opus' });
+// Every command that holds the others while it runs, and waits for them: the four, and Poimi kirjaukset of
+// Jatkuvuuskirja (long-manuscript stage P4), which has no tile but follows the same rule
+const RUN_NAMES = Object.freeze({ ...SIGIL_NAMES, ledger: 'Poimi kirjaukset' });
 
 // The tempo words of the old analysis (menu spec A)
 const TEMPO_LABELS = Object.freeze({ slow: 'hidas', medium: 'keskinopea', fast: 'nopea' });
@@ -204,17 +207,17 @@ const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} 
 /**
  * Why a command of the sigil bar cannot start now: what runs, in the words that follow the command's
  * name in its tooltip ('Pika-arvio: Analysoi luku on vielä käynnissä.'). Null when nothing holds it.
- * @param {'analyze'|'quick'|'summary'|'write'} tile the command asked about
+ * @param {'analyze'|'quick'|'summary'|'write'|'ledger'} tile the command asked about ('ledger': Poimi kirjaukset)
  * @param {{busy?: string|null, generating?: boolean, checkRunning?: boolean}} [state]
- *   busy: which of Analysoi luku, Pika-arvio and Tee tiivistelmä runs ('analyze' | 'quick' | 'summary');
- *   generating: Magnum Opus is writing; checkRunning: a check started in Tarkistus runs (it holds the
- *   two commands that are checks themselves)
+ *   busy: which of Analysoi luku, Pika-arvio, Tee tiivistelmä and Poimi kirjaukset runs ('analyze' | 'quick' |
+ *   'summary' | 'ledger'); generating: Magnum Opus is writing; checkRunning: a check started in Tarkistus runs
+ *   (it holds the two commands that are checks themselves)
  * @returns {string|null}
  */
 function waitReason(tile, state) {
   const { busy = null, generating = false, checkRunning = false } = state || {};
   if (generating && tile !== 'write') return `${SIGIL_NAMES.write} on vielä käynnissä.`;
-  if (busy && Object.prototype.hasOwnProperty.call(SIGIL_NAMES, busy)) return `${SIGIL_NAMES[busy]} on vielä käynnissä.`;
+  if (busy && Object.prototype.hasOwnProperty.call(RUN_NAMES, busy)) return `${RUN_NAMES[busy]} on vielä käynnissä.`;
   if (checkRunning && (tile === 'analyze' || tile === 'quick')) return TEXT.running;
   return null;
 }
@@ -228,14 +231,15 @@ function waitNotice(tile, state) {
 /**
  * The tooltip of a tile of the sigil bar. A tile that cannot be pressed says why (menu spec B.8): its
  * own run, too little text, or what else is running. Otherwise the tile's description.
- * @param {'analyze'|'quick'|'summary'|'write'} tile
+ * @param {'analyze'|'quick'|'summary'|'write'|'ledger'} tile 'ledger' is Poimi kirjaukset, the button of
+ *   Jatkuvuuskirja that waits and is waited for like the tiles
  * @param {string} description what the command does, when it can be pressed
  * @param {{tooShort?: boolean, busy?: string|null, generating?: boolean, checkRunning?: boolean}} [state]
  *   tooShort: the chapter has under 50 characters (not asked of Magnum Opus); the rest as in waitReason
  */
 function sigilTip(tile, description, state) {
   const given = state || {};
-  const name = SIGIL_NAMES[tile] || '';
+  const name = RUN_NAMES[tile] || '';
   if (given.busy && given.busy === tile) return `${name} on käynnissä: tekoäly lukee lukua…`;
   // Too little text is said first: it is what the author can do something about
   if (given.tooShort && tile !== 'write') return `${name}: ${TEXT.tooShort}`;
@@ -444,6 +448,7 @@ module.exports = {
   chapterBadge,
   preferredCheckId,
   SIGIL_NAMES,
+  RUN_NAMES,
   waitReason,
   waitNotice,
   sigilTip,

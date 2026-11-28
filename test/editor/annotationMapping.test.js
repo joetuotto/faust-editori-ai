@@ -540,3 +540,276 @@ describe('followEdits: bookmarks follow the text of their chapter', () => {
     expect(M.followEdits(none, wrote)).toBe(wrote);
   });
 });
+
+// The entries of Jatkuvuuskirja follow the text in the same pass (long-manuscript stage P4). An entry is
+// { id, quote, from, to, located, status, … } in chapter.ledger: the mapper says where its passage went, and the
+// passage must still read the entry's quote. An entry whose quote was changed or deleted loses its place
+// (Lähde muuttunut) and keeps its status; when the words come back, so does the place.
+describe('followEdits: the entries of Jatkuvuuskirja follow the text of their chapter', () => {
+  const LUKU = 'Marketta Lind odotti kuistilla. Hän oli täyttänyt keväällä seitsemänkymmentäyksi, mutta harmaat silmät olivat yhtä terävät kuin ennen. Varissaareen on satamasta neljä kilometriä.';
+  const AGE = 'Hän oli täyttänyt keväällä seitsemänkymmentäyksi';
+  const EYES = 'harmaat silmät olivat yhtä terävät kuin ennen';
+  const DISTANCE = 'Varissaareen on satamasta neljä kilometriä';
+  const entry = (id, text, quote, extra = {}) => ({
+    id, kind: 'fact', subject: 'Marketta Lind', subjectId: null, text: 'Kirjaus ' + id, quote,
+    from: text.indexOf(quote), to: text.indexOf(quote) + quote.length, located: true, status: 'confirmed',
+    resolved: false, resolvedIn: null, note: '', createdAt: '2026-11-28T10:00:00.000Z', statusAt: '2026-11-28T10:00:00.000Z',
+    source: 'model', model: 'malli', logId: null, ...extra
+  });
+  const three = () => [entry('age', LUKU, AGE), entry('eyes', LUKU, EYES, { status: 'proposed', statusAt: null }), entry('km', LUKU, DISTANCE)];
+  const chapter = (id, content, ledger, extra = {}) => ({ id, title: id, content, wordCount: 1, ledger, ...extra });
+  const projectOf = (...structure) => ({ title: 'Testikirja', structure });
+  const write = (project, id, content) => ({
+    ...project,
+    structure: project.structure.map(ch => (ch.id === id ? { ...ch, content } : ch))
+  });
+  const reads = (text, item) => text.slice(item.from, item.to);
+
+  test('text typed above the entries shifts them all, by the editor\'s own change list', () => {
+    const ledger = three();
+    const prev = projectOf(chapter('a', LUKU, ledger));
+    const changes = typed(LUKU, 0, 'Oli syyskuu. ');
+    const text = apply(LUKU, changes);
+    const next = write(prev, 'a', text);
+    const out = M.followEdits(prev, next, { chapterId: 'a', changes });
+    expect(out.structure[0].content).toBe(text);
+    for (const item of out.structure[0].ledger) {
+      expect(item.located).toBe(true);
+      expect(reads(text, item)).toBe(item.quote);
+    }
+    expect(ledger[0].from).toBe(LUKU.indexOf(AGE));               // the state before is not changed
+    expect(next.structure[0].ledger).toBe(ledger);                // nor the update's own object
+  });
+
+  test('an edit inside one quote flags exactly that entry; the entries above and below keep their places and are told apart', () => {
+    const ledger = three();
+    const prev = projectOf(chapter('a', LUKU, ledger));
+    const changes = replaced(LUKU, 'harmaat', 'siniset');
+    const text = apply(LUKU, changes);
+    const out = M.followEdits(prev, write(prev, 'a', text), { chapterId: 'a', changes });
+    const [age, eyes, km] = out.structure[0].ledger;
+    expect(age).toBe(ledger[0]);                                  // above the edit: the very same object
+    expect(eyes).toMatchObject({ id: 'eyes', located: false, from: null, to: null, quote: EYES, status: 'proposed' });
+    expect(km.located).toBe(true);
+    expect(reads(text, km)).toBe(DISTANCE);
+  });
+
+  test('a word typed inside a quote, and a word deleted from it, flag the entry; typing at its edges does not', () => {
+    const prev = projectOf(chapter('a', LUKU, three()));
+    const inside = typed(LUKU, 'keväällä', 'jo ');
+    const cut = deleted(LUKU, 'keväällä ');
+    for (const changes of [inside, cut]) {
+      const out = M.followEdits(prev, write(prev, 'a', apply(LUKU, changes)), { chapterId: 'a', changes });
+      expect(out.structure[0].ledger.map(item => item.located)).toEqual([false, true, true]);
+    }
+    const start = typed(LUKU, AGE, 'Niin: ');
+    const end = typed(LUKU, LUKU.indexOf(AGE) + AGE.length, ' vuotta');
+    for (const changes of [start, end]) {
+      const text = apply(LUKU, changes);
+      const out = M.followEdits(prev, write(prev, 'a', text), { chapterId: 'a', changes });
+      expect(out.structure[0].ledger.map(item => item.located)).toEqual([true, true, true]);
+      expect(reads(text, out.structure[0].ledger[0])).toBe(AGE);
+    }
+  });
+
+  test('an undo brings the words back, and the entry has its place and its status again', () => {
+    const prev = projectOf(chapter('a', LUKU, three()));
+    const changes = replaced(LUKU, 'seitsemänkymmentäyksi', 'kahdeksankymmentä');
+    const edited = M.followEdits(prev, write(prev, 'a', apply(LUKU, changes)), { chapterId: 'a', changes });
+    expect(edited.structure[0].ledger[0]).toMatchObject({ located: false, status: 'confirmed' });
+
+    const back = [{ from: changes[0].from, to: changes[0].from + 'kahdeksankymmentä'.length, insert: 'seitsemänkymmentäyksi' }];
+    const undone = M.followEdits(edited, write(edited, 'a', LUKU), { chapterId: 'a', changes: back });
+    expect(undone.structure[0].ledger.map(item => [item.id, item.located, item.status])).toEqual([
+      ['age', true, 'confirmed'], ['eyes', true, 'proposed'], ['km', true, 'confirmed']
+    ]);
+    for (const item of undone.structure[0].ledger) expect(reads(LUKU, item)).toBe(item.quote);
+  });
+
+  test('without a change list the two texts decide (Korvaa kaikki, an accepted suggestion): the same entries are flagged', () => {
+    const prev = projectOf(chapter('a', LUKU, three()));
+    const text = 'Oli syyskuu. ' + LUKU.replace('neljä kilometriä', 'viisi kilometriä');
+    const out = M.followEdits(prev, write(prev, 'a', text));
+    const [age, eyes, km] = out.structure[0].ledger;
+    expect(reads(text, age)).toBe(AGE);
+    expect(reads(text, eyes)).toBe(EYES);
+    expect(km).toMatchObject({ located: false, from: null, to: null, status: 'confirmed' });
+  });
+
+  test('a passage cut from its place and put back elsewhere is found again by its words', () => {
+    const prev = projectOf(chapter('a', LUKU, three()));
+    const sentence = ' Varissaareen on satamasta neljä kilometriä.';
+    const cut = deleted(LUKU, sentence);
+    const without = apply(LUKU, cut);
+    const gone = M.followEdits(prev, write(prev, 'a', without), { chapterId: 'a', changes: cut });
+    expect(gone.structure[0].ledger[2]).toMatchObject({ located: false });
+
+    const paste = typed(without, without.indexOf(' Hän oli'), sentence);
+    const moved = apply(without, paste);
+    const out = M.followEdits(gone, write(gone, 'a', moved), { chapterId: 'a', changes: paste });
+    expect(out.structure[0].ledger[2].located).toBe(true);
+    expect(reads(moved, out.structure[0].ledger[2])).toBe(DISTANCE);
+    for (const item of out.structure[0].ledger) expect(reads(moved, item)).toBe(item.quote);
+  });
+
+  test('a dash changed inside a quote (Tarkista typografia) keeps the entry on its passage, in the new words', () => {
+    const text = 'Aamu. - En kerro kenellekään, Pekka sanoi. Ilta.';
+    const quote = '- En kerro kenellekään, Pekka sanoi.';
+    const prev = projectOf(chapter('a', text, [entry('lupaus', text, quote, { kind: 'promise' })]));
+    const changes = replaced(text, '- En', '– En');
+    const fixed = apply(text, changes);
+    const out = M.followEdits(prev, write(prev, 'a', fixed), { chapterId: 'a', changes });
+    expect(out.structure[0].ledger[0]).toMatchObject({ located: true, quote: '– En kerro kenellekään, Pekka sanoi.' });
+    expect(reads(fixed, out.structure[0].ledger[0])).toBe('– En kerro kenellekään, Pekka sanoi.');
+  });
+
+  // Review of stage P4, C-01: the entry's own passage is edited while the same words stand elsewhere in the chapter
+  describe('a quote whose words stand in the chapter twice', () => {
+    const TWICE = 'Bussi lähti puoli kymmenen. Pekka tuli vasta puoli kymmenen jälkeen, ja Marketta odotti kuistilla.';
+    const Q = 'puoli kymmenen';
+    const first = TWICE.indexOf(Q);
+    const second = TWICE.indexOf(Q, first + 1);
+    const onSecond = () => [entry('aika', TWICE, Q, { kind: 'time', from: second, to: second + Q.length, source: 'author' })];
+    const step = (state, content, edit) => M.followEdits(state, write(state, 'a', content), { chapterId: 'a', ...edit });
+
+    test('editing the entry\'s own passage flags it and does not move it to the other one; an undo brings it back to its own', () => {
+      const prev = projectOf(chapter('a', TWICE, onSecond()));
+      const changes = [{ from: second, to: second + Q.length, insert: 'puoli yksitoista' }];
+      const text = apply(TWICE, changes);
+      const edited = step(prev, text, { changes });
+      expect(edited.structure[0].ledger[0]).toMatchObject({ located: false, from: null, to: null, status: 'confirmed', quote: Q });
+
+      // A keystroke somewhere else: the words that stand in the first sentence are still not the entry's
+      const more = step(edited, 'A' + text, { changes: [{ from: 0, to: 0, insert: 'A' }] });
+      expect(more.structure[0].ledger).toBe(edited.structure[0].ledger);
+
+      // Kumoa: the original text in one write, without a change list
+      const undone = step(edited, TWICE, { changes: null });
+      expect(undone.structure[0].ledger[0]).toMatchObject({ located: true, from: second, to: second + Q.length, status: 'confirmed' });
+    });
+
+    test('letter by letter: the entry is flagged from the first letter and has its place when the last one is back', () => {
+      let state = projectOf(chapter('a', TWICE, onSecond()));
+      const cut = second + Q.length - 1;                        // the last n of "kymmenen"
+      state = step(state, TWICE.slice(0, cut) + TWICE.slice(cut + 1), { changes: [{ from: cut, to: cut + 1, insert: '' }] });
+      expect(state.structure[0].ledger[0].located).toBe(false);
+      state = step(state, TWICE, { changes: [{ from: cut, to: cut, insert: 'n' }] });
+      expect(state.structure[0].ledger[0]).toMatchObject({ located: true, from: second, to: second + Q.length });
+    });
+
+    test('editing the other passage leaves the entry on its own', () => {
+      const prev = projectOf(chapter('a', TWICE, onSecond()));
+      const changes = [{ from: first, to: first + Q.length, insert: 'kymmeneltä' }];
+      const text = apply(TWICE, changes);
+      const out = step(prev, text, { changes });
+      expect(out.structure[0].ledger[0].located).toBe(true);
+      expect(reads(text, out.structure[0].ledger[0])).toBe(Q);
+      expect(out.structure[0].ledger[0].from).toBe(text.lastIndexOf(Q));
+    });
+
+    test('both passages deleted and put back in one step: the undo\'s note gives the entry its own place', () => {
+      const prev = projectOf(chapter('a', TWICE, onSecond()));
+      const from = TWICE.indexOf('puoli');
+      const changes = [{ from, to: TWICE.length, insert: '' }];
+      const gone = step(prev, apply(TWICE, changes), { changes });
+      expect(gone.structure[0].ledger[0].located).toBe(false);
+      // Without the note the two places cannot be told apart, and the entry stays flagged
+      expect(step(gone, TWICE, { changes: null }).structure[0].ledger[0].located).toBe(false);
+      const noted = prev.structure[0].ledger;
+      const undone = step(gone, TWICE, { changes: null, restoreLedger: () => noted });
+      expect(undone.structure[0].ledger[0]).toMatchObject({ located: true, from: second, to: second + Q.length });
+      expect(noted[0].from).toBe(second);                         // the note is not changed
+    });
+  });
+
+  // Review of stage P4, C-02: a space typed into a passage, a word after it, then the original text in one step
+  test('a space, a word, then Kumoa: the entry has its place and its own words again', () => {
+    let state = projectOf(chapter('a', LUKU, three()));
+    const at = LUKU.indexOf(' keväällä');
+    const step = (content, changes) => { state = M.followEdits(state, write(state, 'a', content), { chapterId: 'a', changes }); return state.structure[0].ledger[0]; };
+
+    const spaced = step(LUKU.slice(0, at) + ' ' + LUKU.slice(at), [{ from: at, to: at, insert: ' ' }]);
+    expect(spaced).toMatchObject({ located: true, quote: AGE.replace('täyttänyt ', 'täyttänyt  ') });
+    const worded = step(LUKU.slice(0, at) + ' jo' + LUKU.slice(at), [{ from: at + 1, to: at + 1, insert: 'jo' }]);
+    expect(worded).toMatchObject({ located: false, status: 'confirmed' });
+    // The typing run is one undo step: the original text comes back at once, with no change list
+    const undone = step(LUKU, null);
+    expect(undone).toMatchObject({ located: true, quote: AGE, from: LUKU.indexOf(AGE), to: LUKU.indexOf(AGE) + AGE.length, status: 'confirmed' });
+    expect(state.structure[0].ledger.every(item => item.located && reads(LUKU, item) === item.quote)).toBe(true);
+  });
+
+  test('the same, the word taken out by hand: the passage reads the entry\'s words again with the last deleted letter', () => {
+    let state = projectOf(chapter('a', LUKU, three()));
+    const at = LUKU.indexOf(' keväällä');
+    const step = (content, changes) => { state = M.followEdits(state, write(state, 'a', content), { chapterId: 'a', changes }); return state.structure[0].ledger[0]; };
+    step(LUKU.slice(0, at) + ' ' + LUKU.slice(at), [{ from: at, to: at, insert: ' ' }]);
+    expect(step(LUKU.slice(0, at) + ' jo' + LUKU.slice(at), [{ from: at + 1, to: at + 1, insert: 'jo' }]).located).toBe(false);
+    // Backspace over "jo": the text has the two spaces again, which is what the entry holds
+    const back = step(LUKU.slice(0, at) + ' ' + LUKU.slice(at), [{ from: at + 1, to: at + 3, insert: '' }]);
+    expect(back).toMatchObject({ located: true, quote: AGE.replace('täyttänyt ', 'täyttänyt  ') });
+  });
+
+  test('a list the update set itself is kept as it is (a confirmed entry, a new one, a tilannekuva)', () => {
+    const ledger = three();
+    const prev = projectOf(chapter('a', LUKU, ledger));
+    const own = [{ ...ledger[0], status: 'rejected' }];
+    const next = { ...prev, structure: [{ ...prev.structure[0], content: 'Aivan toinen teksti.', ledger: own }] };
+    const out = M.followEdits(prev, next);
+    expect(out).toBe(next);
+    expect(out.structure[0].ledger).toBe(own);
+  });
+
+  test('an update that leaves the text alone leaves the entries alone, and a chapter without entries costs nothing', () => {
+    const ledger = three();
+    const prev = projectOf(chapter('a', LUKU, ledger), chapter('b', 'Toinen luku.', undefined));
+    const titled = { ...prev, structure: [{ ...prev.structure[0], title: 'Uusi nimi' }, prev.structure[1]] };
+    expect(M.followEdits(prev, titled)).toBe(titled);
+    const wrote = write(prev, 'b', 'Toinen luku, pidempi.');
+    expect(M.followEdits(prev, wrote)).toBe(wrote);
+    const empty = projectOf(chapter('c', LUKU, []));
+    const typedIn = write(empty, 'c', 'Yö. ' + LUKU);
+    expect(M.followEdits(empty, typedIn)).toBe(typedIn);
+  });
+
+  test('the entries of a chapter under another chapter follow its text', () => {
+    const inner = chapter('scene', LUKU, three());
+    const prev = projectOf({ id: 'part', title: 'Osa', content: '', children: [inner] });
+    const text = 'Yö. ' + LUKU;
+    const next = { ...prev, structure: [{ ...prev.structure[0], children: [{ ...inner, content: text }] }] };
+    const out = M.followEdits(prev, next);
+    for (const item of out.structure[0].children[0].ledger) expect(reads(text, item)).toBe(item.quote);
+  });
+
+  test('margin marks, bookmarks and entries of one chapter move in the same pass, and the text is the update\'s own', () => {
+    const marks = [{ id: 'm', type: 'user_note', position: LUKU.indexOf('kuistilla'), length: 'kuistilla'.length, content: 'Huomautus' }];
+    const prev = { ...projectOf(chapter('a', LUKU, three(), { annotations: marks })), bookmarks: [{ id: 'b', chapterId: 'a', position: LUKU.indexOf('Varissaareen') }] };
+    const text = 'Oli syyskuu. ' + LUKU;
+    const out = M.followEdits(prev, write(prev, 'a', text));
+    expect(out.structure[0].content).toBe(text);
+    expect(text.slice(out.structure[0].annotations[0].position, out.structure[0].annotations[0].position + 9)).toBe('kuistilla');
+    expect(text.slice(out.bookmarks[0].position).startsWith('Varissaareen')).toBe(true);
+    for (const item of out.structure[0].ledger) expect(reads(text, item)).toBe(item.quote);
+  });
+
+  test('an entry that cannot be read never stops the write of the text', () => {
+    const odd = [null, 'x', { id: 'q' }, { id: 'n', quote: 5, from: 'a', to: {} }, entry('age', LUKU, AGE)];
+    const prev = projectOf(chapter('a', LUKU, odd));
+    const text = 'Yö. ' + LUKU;
+    const out = M.followEdits(prev, write(prev, 'a', text));
+    expect(out.structure[0].content).toBe(text);
+    expect(out.structure[0].ledger[0]).toBeNull();
+    expect(reads(text, out.structure[0].ledger[4])).toBe(AGE);
+  });
+
+  test('typing in a chapter with three hundred entries moves them all in one pass', () => {
+    const lines = Array.from({ length: 300 }, (_unused, i) => `Kappale ${i + 1}: Pekka laski ${i + 1} airoa veneen pohjalle.`);
+    const text = lines.join('\n\n');
+    const many = lines.map((line, i) => entry('k' + i, text, line));
+    const prev = projectOf(chapter('a', text, many));
+    const changes = typed(text, 0, 'A');
+    const next = apply(text, changes);
+    const out = M.followEdits(prev, write(prev, 'a', next), { chapterId: 'a', changes });
+    expect(out.structure[0].ledger).toHaveLength(300);
+    expect(out.structure[0].ledger.every(item => item.located && reads(next, item) === item.quote)).toBe(true);
+  });
+});

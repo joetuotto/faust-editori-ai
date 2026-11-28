@@ -120,7 +120,8 @@ describe('Työkalut ▸ Tarinakansio (stage I-07)', () => {
     const tools = menuOf('Työkalut');
     const labels = labelsOf(tools);
     const at = labels.indexOf('Tarinakansio');
-    expect(labels.slice(at - 1, at + 2)).toEqual(['Tutkimuskansio', 'Tarinakansio', '—']);
+    // Jatkuvuuskirja follows it since the long-manuscript stage P4 (test/electron/ledgerMenu.test.js)
+    expect(labels.slice(at - 1, at + 3)).toEqual(['Tutkimuskansio', 'Tarinakansio', 'Jatkuvuuskirja', '—']);
     const item = find(tools, 'Tarinakansio');
     expect(item.accelerator).toBe('CmdOrCtrl+Shift+J');
     item.click();

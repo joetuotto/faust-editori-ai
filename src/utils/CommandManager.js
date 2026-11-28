@@ -152,6 +152,9 @@ class UpdateContentCommand {
     this.marksOn = { old: null, new: null };
     // The project's bookmarks, noted the same way: they are places in the text too
     this.bookmarksOn = { old: null, new: null };
+    // The chapter's entries of Jatkuvuuskirja (chapter.ledger), noted the same way: an entry whose passage the
+    // step changed has its place again when the step is undone, also when its words stand in the text twice
+    this.ledgerOn = { old: null, new: null };
 
     // Typing run bookkeeping: a run is a series of small changes of the same
     // kind (inserting or deleting) with no long pause in between
@@ -199,6 +202,7 @@ class UpdateContentCommand {
     this.changes = null;
     this.marksOn.new = null;
     this.bookmarksOn.new = null;
+    this.ledgerOn.new = null;
     return true;
   }
 
@@ -214,8 +218,8 @@ class UpdateContentCommand {
    * Put the text of one side of the step ('old' or 'new') in place of the other. The margin marks
    * and the bookmarks are not moved here: the app's project setter does that for every update
    * (followEdits in src/editor/annotationMapping.js) and takes what this step knows as its second
-   * argument: the change list, and the marks and bookmarks as they stood on the text being put
-   * back. A setter that takes the update alone (the tests' plain one) works as before.
+   * argument: the change list, and the marks, the bookmarks and the ledger entries as they stood on
+   * the text being put back. A setter that takes the update alone (the tests' plain one) works as before.
    */
   write(from, to, changes) {
     const leaving = from === 'old' ? this.oldContent : this.newContent;
@@ -227,6 +231,7 @@ class UpdateContentCommand {
       const structure = updateChapter(prev.structure, this.chapterId, ch => {
         known = ch.content === leaving;
         this.marksOn[from] = known && Array.isArray(ch.annotations) ? ch.annotations : null;
+        this.ledgerOn[from] = known && Array.isArray(ch.ledger) ? ch.ledger : null;
         return { ...ch, content, wordCount: countWords(content) };
       });
       this.bookmarksOn[from] = known && Array.isArray(prev.bookmarks) ? prev.bookmarks : null;
@@ -235,7 +240,8 @@ class UpdateContentCommand {
       chapterId: this.chapterId,
       changes,
       restore: () => this.marksOn[to],
-      restoreBookmarks: () => this.bookmarksOn[to]
+      restoreBookmarks: () => this.bookmarksOn[to],
+      restoreLedger: () => this.ledgerOn[to]
     });
   }
 }

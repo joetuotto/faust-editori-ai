@@ -23,7 +23,7 @@ const { createElement: e, useState, useEffect } = React;
 const ROLE_ROWS = [
   ['prose', 'Proosa', 'Uuden tekstin kirjoittaminen'],
   ['edit', 'Muokkaus', 'Pikamuokkaus ja kielenhuolto'],
-  ['analysis', 'Analyysi', 'Tarkistukset ja tiivistelmät']
+  ['analysis', 'Analyysi', 'Tarkistukset, tiivistelmät ja kirjausten poiminta']
 ];
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);

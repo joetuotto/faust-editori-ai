@@ -7,7 +7,7 @@
 // when their run ends.
 const {
   REVIEW_TEXT, TEMPO_LABELS, formatScore, findingCount, hasQuickRun, oldReview, openFindingCount, wasChecked,
-  chapterBadge, preferredCheckId, SIGIL_NAMES, waitReason, waitNotice, sigilTip, analysisTip, quickTip, quickReport,
+  chapterBadge, preferredCheckId, SIGIL_NAMES, RUN_NAMES, waitReason, waitNotice, sigilTip, analysisTip, quickTip, quickReport,
   quickDoneNotice, describeSet, analysisReport
 } = require('../../src/services/review/chapterReview');
 const { createFinding, runRecord, normalizeFindings, markRead } = require('../../src/services/review/findings');
@@ -442,6 +442,28 @@ describe('the tooltips of the sigil bar', () => {
     // An unknown busy word names nothing
     expect(waitReason('quick', { busy: 'toString' })).toBeNull();
     expect(waitReason('quick', { busy: 'jokin' })).toBeNull();
+  });
+
+  test('Poimi kirjaukset of Jatkuvuuskirja joins the rule (stage P4): it holds the tiles and waits for them', () => {
+    // The four tiles keep their names; the extraction has no tile, only a name to wait for
+    expect(Object.keys(SIGIL_NAMES)).toEqual(['analyze', 'quick', 'summary', 'write']);
+    expect(RUN_NAMES).toEqual({ ...SIGIL_NAMES, ledger: 'Poimi kirjaukset' });
+    // While it runs, every tile and every menu command says so
+    for (const tile of ['analyze', 'quick', 'summary', 'write']) {
+      expect(waitReason(tile, { busy: 'ledger' })).toBe('Poimi kirjaukset on vielä käynnissä.');
+      expect(sigilTip(tile, 'kuvaus', { busy: 'ledger' })).toBe(`${SIGIL_NAMES[tile]}: Poimi kirjaukset on vielä käynnissä.`);
+    }
+    expect(waitNotice('quick', { busy: 'ledger' })).toBe('Poimi kirjaukset on vielä käynnissä.');
+    // And it waits for whatever else runs, with the same sentences
+    expect(waitReason('ledger', { busy: 'quick' })).toBe('Pika-arvio on vielä käynnissä.');
+    expect(waitReason('ledger', { busy: 'summary' })).toBe('Tee tiivistelmä on vielä käynnissä.');
+    expect(waitReason('ledger', { generating: true })).toBe('Magnum Opus on vielä käynnissä.');
+    expect(sigilTip('ledger', 'kuvaus', { busy: 'analyze' })).toBe('Poimi kirjaukset: Analysoi luku on vielä käynnissä.');
+    // A check started in Tarkistus holds only the two commands that are checks themselves
+    expect(waitReason('ledger', { checkRunning: true })).toBeNull();
+    expect(waitReason('ledger', {})).toBeNull();
+    // It reads any chapter that has text: the fifty-character rule of the three tiles is not asked of it by the app
+    expect(sigilTip('ledger', 'kuvaus', {})).toBe('kuvaus');
   });
 });
 

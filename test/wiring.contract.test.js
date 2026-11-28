@@ -109,7 +109,12 @@ const MODULES = {
   'src/services/ai/summaryPass.js': ['SUMMARY', 'REASONS', 'summaryRules', 'mergeRules', 'summaryTask', 'mergeTask', 'mergePayload', 'planSummary', 'cleanSummary', 'judgeAnswer', 'runSummary', 'runChapterSummary'],
   // Stage P3: what a chapter shows of its checks outside Tarkistus (an old score as Vanha arvio, else the open
   // findings as a link) and what Analysoi luku and Pika-arvio tell when their run ends
-  'src/services/review/chapterReview.js': ['REVIEW_TEXT', 'TEMPO_LABELS', 'formatScore', 'findingCount', 'hasQuickRun', 'oldReview', 'openFindingCount', 'wasChecked', 'chapterBadge', 'preferredCheckId', 'SIGIL_NAMES', 'waitReason', 'waitNotice', 'sigilTip', 'analysisTip', 'quickTip', 'quickReport', 'quickDoneNotice', 'describeSet', 'analysisReport']
+  // Stage P4 adds RUN_NAMES: Poimi kirjaukset waits and is waited for like the four tiles
+  'src/services/review/chapterReview.js': ['REVIEW_TEXT', 'TEMPO_LABELS', 'formatScore', 'findingCount', 'hasQuickRun', 'oldReview', 'openFindingCount', 'wasChecked', 'chapterBadge', 'preferredCheckId', 'SIGIL_NAMES', 'RUN_NAMES', 'waitReason', 'waitNotice', 'sigilTip', 'analysisTip', 'quickTip', 'quickReport', 'quickDoneNotice', 'describeSet', 'analysisReport'],
+  // Stage P4: Jatkuvuuskirja. The entries of a chapter (chapter.ledger), their place in the text, their link to
+  // Tarinakansio and the lists the panel and the later stages read; and the extraction on the request layer
+  'src/services/story/ledger.js': ['KINDS', 'KIND_LABELS', 'KIND_PLURALS', 'STATUSES', 'STATUS_LABELS', 'PROMISE_LABELS', 'LEDGER', 'LEDGER_TEXT', 'entryCount', 'createEntry', 'normalizeLedger', 'sourceChanged', 'canConfirm', 'confirm', 'reject', 'confirmAll', 'editEntry', 'resolvePromise', 'anchorQuoteIn', 'reanchorLedger', 'linkSubject', 'capLedger', 'addProposals', 'addEntry', 'groupByKind', 'countLedger', 'needsReminder', 'numberedChapters', 'chapterLabel', 'bookLedger', 'openPromises', 'stateBefore', 'selectForReview', 'formatEntryLine'],
+  'src/services/ai/ledgerPass.js': ['LEDGER_PASS', 'LABELS', 'NONE_MARKERS', 'KIND_WORDS', 'LEDGER_ROLE', 'LEDGER_INSTRUCTION', 'LEDGER_PASS_TEXT', 'ledgerRules', 'ledgerTask', 'renderLedgerRequest', 'planLedger', 'readKind', 'parseEntries', 'anchorEntries', 'runLedger', 'runChapterLedger', 'extractionReport']
 };
 
 // The editor cores: the factory is called with CodeMirror and must return these names.

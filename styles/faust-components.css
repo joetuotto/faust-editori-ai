@@ -1162,6 +1162,41 @@ button.faust-chip:disabled[aria-pressed="true"] { background: var(--fill-subtle)
 .faust-finding--feedback > .faust-finding__icon { height: 20px; }
 /* end I-08 */
 
+/* P4: Jatkuvuuskirja (LedgerPanel.js), the docked panel of the right column in the slot of Kielen työkalut */
+/* The three views: a segmented row under the head, on the head's own insets */
+.faust-ledger__views { flex: none; padding: 0 calc(var(--sp-4) + var(--scrollbar-w)) var(--sp-2) var(--sp-4); }
+.faust-ledgerpanel .faust-panel__title { display: flex; align-items: center; }
+.faust-ledger__stack { display: flex; flex-direction: column; gap: var(--sp-2); }
+.faust-ledger__buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+/* A kind's heading with its count, as a type's heading in Tarinakansio */
+.faust-ledger__grouphead { display: flex; align-items: center; gap: var(--sp-1); margin: var(--sp-3) 0 var(--sp-1); }
+.faust-ledger__group:first-child > .faust-ledger__grouphead { margin-top: 0; }
+.faust-ledger__entries { display: flex; flex-direction: column; }
+/* An entry is read, then decided: its parts stand under each other in the 328px column and its actions at rest */
+.faust-ledger__entry { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2) 0; border-top: var(--bw) solid var(--rule); }
+.faust-ledger__entries > .faust-ledger__entry:first-child { border-top: 0; }
+.faust-ledger__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
+.faust-ledger__subject { padding: 0; background: none; border: 0; text-align: left; font: var(--type-ui-strong); color: var(--text); overflow-wrap: anywhere; }
+button.faust-ledger__subject { cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 2px; }
+button.faust-ledger__subject:hover { text-decoration-color: currentColor; }
+.faust-ledger__text { font: var(--type-serif-sm); color: var(--text); overflow-wrap: anywhere; }
+.faust-ledger__quote { display: block; width: 100%; padding: 0; background: none; border: 0; text-align: left; font: var(--type-quote); color: var(--text-2); overflow-wrap: anywhere; }
+button.faust-ledger__quote { cursor: pointer; }
+button.faust-ledger__quote:hover { color: var(--text); }
+.faust-ledger__actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-half); }
+.faust-ledger__where { margin-top: var(--sp-2); }
+.faust-ledger__entries > .faust-ledger__where:first-child { margin-top: 0; }
+.faust-ledger__where + .faust-ledger__entry { border-top: 0; padding-top: var(--sp-1); }
+/* A rejected entry stays in the list for the next extraction to see: quieter than the ones that count */
+.faust-ledger__entry[data-status="rejected"] :is(.faust-ledger__text, .faust-ledger__subject) { color: var(--text-3); }
+/* The form of a new or edited entry: a box of its own inside the column */
+.faust-ledger__form { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); background: var(--fill-subtle); border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--rule); }
+.faust-ledger__form > .faust-field + .faust-field { margin-top: 0; }
+.faust-ledger__form .faust-textarea { min-height: 0; }
+.faust-ledger__picked { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.faust-ledger__foot { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+/* end P4 */
+
 /* ============ 14 Editor (CodeMirror) ============
  * Specificity (0,3,0) or more: at least one class more than the CodeMirror theme, which is
  * injected last, and two more than the highlight classes, so no !important is needed.

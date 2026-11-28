@@ -104,6 +104,15 @@ const TASK_PROFILES = {
     payloadTag: 'luku',
     payloadLabel: 'luku'
   },
+  // Poimi kirjaukset (ledgerPass.js, long-manuscript stage P4): the rules and the chapter's text, nothing else.
+  // The model trial read the text without style, book fields or Tarinakansio, and the pass sends what was measured.
+  ledger: {
+    role: 'Olet kustannustoimittaja. Luet käsikirjoituksen kohdan ja poimit siitä kirjaukset kirjan jatkuvuuskirjaan.',
+    parts: [],
+    limits: {},
+    payloadTag: 'teksti',
+    payloadLabel: 'luvun teksti'
+  },
   custom: {
     role: 'Olet kirjailijan avustaja.',
     parts: STANDARD_PARTS,

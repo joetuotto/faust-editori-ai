@@ -72,8 +72,14 @@ import { createDefaultReviewController } from './src/services/review/reviewContr
 // chapter's score used to (an old score as Vanha arvio, else the number of open findings as a link)
 import { analysisChecks, findCheck, QUICK_CHECK_ID } from './src/services/review/reviewChecks.js';
 import {
-  REVIEW_TEXT, analysisTip, quickTip, sigilTip, waitNotice, quickReport, quickDoneNotice, analysisReport, preferredCheckId
+  REVIEW_TEXT, analysisTip, quickTip, sigilTip, waitReason, waitNotice, quickReport, quickDoneNotice, analysisReport, preferredCheckId
 } from './src/services/review/chapterReview.js';
+// Jatkuvuuskirja (long-manuscript stage P4): the panel of the right column, the extraction on the request layer,
+// what its run tells, and the chapter's list taking the run's proposals. A quote is found in a text by locateQuote.
+import { LedgerPanel } from './src/components/LedgerPanel.js';
+import { runChapterLedger, extractionReport, LEDGER_PASS_TEXT } from './src/services/ai/ledgerPass.js';
+import { addProposals } from './src/services/story/ledger.js';
+import { locateQuote } from './src/editor/locateQuote.js';
 import { projectKind } from './src/services/story/codex.js';
 import { QuickCheckResult } from './src/components/QuickCheckResult.js';
 import { ChapterReviewBadge, OldAdviceSection } from './src/components/ChapterReviewBadge.js';
@@ -286,7 +292,9 @@ const LEAVES_FOCUS = [
   // I-07: Tarinakansio opens the sidebar
   'show-codex',
   // I-08: Tietopaneeli on its Tarkistus tab
-  'show-review'
+  'show-review',
+  // P4: Jatkuvuuskirja, from Työkalut and from Kirjaa valinta… of the manuscript's context menu
+  'show-ledger', 'ledger-add-selection'
 ];
 
 // 16.11.2026 klo 14.32
@@ -870,6 +878,11 @@ function FAUSTApp() {
   const [pasteEditsRequest, setPasteEditsRequest] = useState(null); // open Liitä muokkauksina dialog, see pasteAsEdits (stage I-04)
   // Kielen työkalut, the third panel of the right column: null or the tab it shows (stage I-06)
   const [languagePanel, setLanguagePanel] = useState(null);
+  // Jatkuvuuskirja, in the same slot (stage P4): shown or not; the command it was last given from outside
+  // ({ tick, kind: 'show' | 'new' | 'selection', selection }); the extraction that runs ({ chapterId, batch, batches })
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [ledgerRequest, setLedgerRequest] = useState({ tick: 0, kind: null, selection: null });
+  const [ledgerRun, setLedgerRun] = useState(null);
   const [showReplaceDialog, setShowReplaceDialog] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [replaceTerm, setReplaceTerm] = useState('');
@@ -906,7 +919,7 @@ function FAUSTApp() {
   const wordCheckRef = useRef(null);
   if (!wordCheckRef.current) wordCheckRef.current = createWordCheck(window.electronAPI || {});
   const explainCacheRef = useRef(new Map()); // Miksi? asks once per change in a project
-  const rightDisplacedRef = useRef(false);    // Kielen työkalut closed Tietopaneeli: its Sulje brings it back
+  const rightDisplacedRef = useRef(false);    // Kielen työkalut or Jatkuvuuskirja closed Tietopaneeli: its Sulje brings it back
   const lastSearchRef = useRef('');           // the term the current search results belong to
   const panelsBeforeFocusRef = useRef(null);  // panel visibility to restore after focus mode
   const [focusExitIdle, setFocusExitIdle] = useState(false); // the exit button fades after 2 s without pointer movement
@@ -990,6 +1003,22 @@ function FAUSTApp() {
       // Deleting a saved prompt asks first; askConfirm is declared further down and called only later
       askConfirm: (...args) => askConfirm(...args)
     });
+  }
+  // What the editor tells of the manuscript goes to Pikamuokkaus. A right click is first reported to main as it
+  // is, without AI commands: Kirjaa valinta… of Jatkuvuuskirja is a local command that stays with "Tekoäly pois"
+  // and in a chapter marked "Ei tekoälylle" (stage P4). Pikamuokkaus then reports the same click with its own
+  // commands when it has any, and main keeps the later report.
+  const manuscriptHostRef = useRef(null);
+  if (!manuscriptHostRef.current) {
+    manuscriptHostRef.current = {
+      handle(intent, view) {
+        const api = window.electronAPI;
+        if (intent && intent.type === 'contextmenu' && api && typeof api.reportManuscriptContext === 'function') {
+          api.reportManuscriptContext({ x: intent.x, y: intent.y, hasSelection: !!intent.hasSelection, actions: [] });
+        }
+        quickEditRef.current.host.handle(intent, view);
+      }
+    };
   }
   // The wire guard in main learns the text of the chapters marked "Ei tekoälylle"; the file path
   // tells it another project was opened, which is sent at once even when the chapter ids repeat
@@ -1226,6 +1255,9 @@ function FAUSTApp() {
       case 'show-timeline': setShowTimelineView(prev => !prev); break;
       case 'show-research': setShowResearchFolder(prev => !prev); break;
       case 'show-codex': setSidebarCollapsed(false); setCodexUi(s => ({ ...s, focus: s.focus + 1 })); break;
+      // Jatkuvuuskirja (P4). Kirjaa valinta… comes from the manuscript's context menu: the selection is the new entry's quote
+      case 'show-ledger': setLedgerOpen(true); break;
+      case 'ledger-add-selection': askLedgerEntry(); break;
       case 'show-cast-plan': openCastPlan(); break;
       case 'show-character-builder': openCharacterBuilder(); break;
       case 'show-version-history': if (activeChapter) setShowVersionHistory(true); break;
@@ -1378,13 +1410,14 @@ function FAUSTApp() {
   // Focus mode: only the text. Leaving it brings the panels back as they were.
   const toggleFocusMode = () => {
     if (!focusMode) {
-      panelsBeforeFocusRef.current = { sidebarCollapsed, showInspector, aiAssistantOpen, claudeChatOpen, corkboardEnabled, languagePanel };
+      panelsBeforeFocusRef.current = { sidebarCollapsed, showInspector, aiAssistantOpen, claudeChatOpen, corkboardEnabled, languagePanel, ledgerOpen };
       setSidebarCollapsed(true);
       setShowInspector(false);
       setAiAssistantOpen(false);
       setClaudeChatOpen(false);
       setCorkboardEnabled(false);
       setLanguagePanel(null);       // a Kielenhuolto run goes on: the panel stays mounted
+      setLedgerOpen(false);         // so does an extraction of Jatkuvuuskirja
       setFocusMode(true);
     } else {
       const before = panelsBeforeFocusRef.current || {};
@@ -1394,6 +1427,7 @@ function FAUSTApp() {
       setClaudeChatOpen(!!before.claudeChatOpen);
       setCorkboardEnabled(!!before.corkboardEnabled);
       setLanguagePanel(before.languagePanel || null);
+      setLedgerOpen(!!before.ledgerOpen);
       setFocusMode(false);
     }
   };
@@ -1442,6 +1476,25 @@ function FAUSTApp() {
     rightDisplacedRef.current = false;
     closePanelKeepingFocus('.faust-langpanel', () => setLanguagePanel(null));
     if (giveBack) showInspectorTab();
+  };
+
+  // Sulje of Jatkuvuuskirja, and the second press of its button in the head of Tarinakansio: the same slot and
+  // the same rule as Kielen työkalut. When the panel had taken Tietopaneeli's place, Tietopaneeli comes back
+  const closeLedgerPanel = () => {
+    const giveBack = rightDisplacedRef.current;
+    rightDisplacedRef.current = false;
+    closePanelKeepingFocus('.faust-ledgerpanel', () => setLedgerOpen(false));
+    if (giveBack) showInspectorTab();
+  };
+  // A command given to Jatkuvuuskirja from outside it. Kirjaa valinta… of the manuscript's context menu: the panel
+  // opens on a new entry whose quote is the selection, read from the editor as it is when the command is given
+  const askLedgerEntry = () => {
+    const editor = editorRef.current;
+    const picked = editor && typeof editor.value === 'string' && editor.selectionEnd > editor.selectionStart
+      ? { text: editor.value.slice(editor.selectionStart, editor.selectionEnd), start: editor.selectionStart, end: editor.selectionEnd }
+      : null;
+    setLedgerOpen(true);
+    setLedgerRequest(prev => ({ tick: prev.tick + 1, kind: picked ? 'selection' : 'new', selection: picked }));
   };
 
   // The header's "more" menu holds the priority-3 commands, which the header shows below 1120 px only
@@ -1512,6 +1565,18 @@ function FAUSTApp() {
   // chapter or entered focus mode since. The press calls the openChapterFindings of the newest render.
   const openFindingsRef = useRef(null);
   const showFindingsAction = (chapterId) => ({ label: REVIEW_TEXT.show, onClick: () => openFindingsRef.current(chapterId) });
+  // The same for Poimi kirjaukset of Jatkuvuuskirja (stage P4), by chapter:
+  //   'run'  an extraction that failed or was cut short, or one that ended with new entries while their list was
+  //          not on screen: goes when the chapter's next extraction starts
+  // Its Näytä opens Jatkuvuuskirja on that chapter, through the openChapterLedger of the newest render.
+  const ledgerNoticesRef = useRef(null);
+  if (!ledgerNoticesRef.current) ledgerNoticesRef.current = createChapterNotices();
+  const ledgerNotices = ledgerNoticesRef.current;
+  const openLedgerRef = useRef(null);
+  const showLedgerAction = (chapterId) => ({ label: LEDGER_PASS_TEXT.show, onClick: () => openLedgerRef.current(chapterId) });
+  const ledgerRunRef = useRef(null);          // the running extraction's handle ({ done, cancel })
+  const ledgerShownRef = useRef(false);       // Jatkuvuuskirja is on screen in this render
+  ledgerShownRef.current = ledgerOpen && !focusMode;
   useEffect(() => {
     summaryNotices.list('accepted').forEach(({ chapterId, data }) => {
       if (!sameSummary(findChapter(project.structure, chapterId), data)) summaryNotices.close('accepted', chapterId);
@@ -1568,33 +1633,35 @@ function FAUSTApp() {
     }
   });
 
-  // The right column holds one docked panel: Tietopaneeli, the Liminal Engine or Kielen työkalut (R-42). The panel
-  // opened last stays and closes the other; closing one reopens nothing. Leaving focus mode restores
+  // The right column holds one docked panel: Tietopaneeli, the Liminal Engine, Kielen työkalut or Jatkuvuuskirja (R-42). The panel
+  // opened last stays and closes the other; closing one reopens nothing, but Kielen työkalut and Jatkuvuuskirja
+  // give the place back to the Tietopaneeli they displaced (rightDisplacedRef). Leaving focus mode restores
   // the panels as they were before it, so that render is compared with that state: a command given in
   // focus mode (⌘2, ⇧⌘K) then counts as the panel opened last, not the one the restore brought back.
   // The Liminal Engine is open only while AI is on (R-28): with "Tekoäly pois" it takes no room
   const engineShown = aiAssistantOpen && !aiDisabled;
-  const rightNow = { inspector: showInspector, engine: engineShown, language: !!languagePanel };
+  const rightNow = { inspector: showInspector, engine: engineShown, language: !!languagePanel, ledger: ledgerOpen };
   const rightPrevRef = useRef(rightNow);
   const rightFocusRef = useRef(focusMode);
   useLayoutEffect(() => {
     const before = rightFocusRef.current && !focusMode ? (panelsBeforeFocusRef.current || {}) : null;
     const prev = before
-      ? { inspector: !!before.showInspector, engine: !!before.aiAssistantOpen, language: !!before.languagePanel }
+      ? { inspector: !!before.showInspector, engine: !!before.aiAssistantOpen, language: !!before.languagePanel, ledger: !!before.ledgerOpen }
       : rightPrevRef.current;
     const opened = Object.keys(rightNow).find((key) => rightNow[key] && !prev[key]);
     if (opened) {
       if (opened !== 'inspector' && rightNow.inspector) setShowInspector(false);
       if (opened !== 'engine' && rightNow.engine) setAiAssistantOpen(false);
       if (opened !== 'language' && rightNow.language) setLanguagePanel(null);
-      // Kielen työkalut remembers whether it took Tietopaneeli's place (its Sulje gives the place back);
-      // any other panel that opens forgets it
-      rightDisplacedRef.current = opened === 'language' ? !!rightNow.inspector : false;
+      if (opened !== 'ledger' && rightNow.ledger) setLedgerOpen(false);
+      // Kielen työkalut and Jatkuvuuskirja remember whether they took Tietopaneeli's place (their Sulje gives
+      // the place back); any other panel that opens forgets it
+      rightDisplacedRef.current = opened === 'language' || opened === 'ledger' ? !!rightNow.inspector : false;
     }
     rightPrevRef.current = rightNow;
     rightFocusRef.current = focusMode;
   });
-  const rightColumnOpen = rightNow.inspector || rightNow.engine || rightNow.language;
+  const rightColumnOpen = rightNow.inspector || rightNow.engine || rightNow.language || rightNow.ledger;
   // Switching "Tekoäly pois" on closes the Liminal Engine and the keskustelu (their conversations stay),
   // so that switching it off again opens nothing by itself
   useEffect(() => {
@@ -1633,10 +1700,10 @@ function FAUSTApp() {
     if (focusMode) return;
     if (leavingFocus) {
       const before = panelsBeforeFocusRef.current || {};
-      prev = { left: !before.sidebarCollapsed, right: !!(before.showInspector || before.aiAssistantOpen || before.languagePanel), split: sidesNow.split };
+      prev = { left: !before.sidebarCollapsed, right: !!(before.showInspector || before.aiAssistantOpen || before.languagePanel || before.ledgerOpen), split: sidesNow.split };
     }
     const width = window.innerWidth;
-    const closeRightColumn = () => { setShowInspector(false); setAiAssistantOpen(false); setLanguagePanel(null); };
+    const closeRightColumn = () => { setShowInspector(false); setAiAssistantOpen(false); setLanguagePanel(null); setLedgerOpen(false); };
     if (sidesNow.left && !prev.left) { lastSideRef.current = 'left'; sidebarClosedByWidthRef.current = false; }
     if (sidesNow.right && !prev.right) lastSideRef.current = 'right';
     if (sidesNow.split && !prev.split && width < 1400) {
@@ -2392,6 +2459,8 @@ function FAUSTApp() {
     summaryNotices.closeAll();
     // and those of Pika-arvio and Analysoi luku
     reviewNotices.closeAll();
+    // and those of Poimi kirjaukset (its request was stopped above; its result is dropped by the project epoch)
+    ledgerNotices.closeAll();
     // Uusi hahmo and Suunnittele hahmot hold the previous project's plan, answers and profile: they close, and a
     // request still running for them is dropped (its run number goes stale). Hahmot goes back to its list.
     resetCharacterBuilder();
@@ -3148,6 +3217,115 @@ ${answerLanguageRule(project.language, [])}`;
     setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, rejectProposal) }));
     setUnsavedChanges(true);
     summaryNotices.close('done', chapterId);
+  };
+
+  // Jatkuvuuskirja on a chapter: Näytä of an extraction's notice. Opens the chapter when another one is open.
+  // It reads the state of its own render, so a notice calls it through openLedgerRef.
+  const openChapterLedger = (chapterId) => {
+    if (!findChapter(projectRef.current.structure, chapterId)) return;
+    if (focusMode) toggleFocusMode();
+    if (!activeChapter || activeChapter.id !== chapterId) setActiveChapterId(chapterId);
+    setLedgerOpen(true);
+    setLedgerRequest(prev => ({ tick: prev.tick + 1, kind: 'show', selection: null }));
+  };
+  openLedgerRef.current = openChapterLedger;
+
+  // Poimi kirjaukset (stage P4): the extraction of the open chapter on the request layer (ledgerPass.js). What it
+  // finds goes into the chapter's list as proposals (addProposals): nothing counts before the author confirms
+  // it, and the chapter's text is never written. The command waits for the other AI commands and holds them
+  // while it runs (waitReason of chapterReview.js); the run goes on when the panel is closed or another chapter
+  // is opened, and its entries land in the chapter it read.
+  const runLedgerExtraction = async () => {
+    if (!activeChapter || aiDisabled || sigilBusy('ledger')) return;
+    if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
+    const chapterId = activeChapter.id;
+    const epoch = projectEpochRef.current;
+    const runText = chapterText(activeChapter);
+    // What an earlier extraction of this chapter left on screen is no longer the news
+    ledgerNotices.close('run', chapterId);
+    setAnalysisBusy('ledger');
+    setLedgerRun({ chapterId, batch: 0, batches: 0 });
+    try {
+      const run = runChapterLedger({
+        getProject: () => projectRef.current,
+        chapterId,
+        text: runText,
+        // A chapter longer than one batch is read in parts: the panel says which
+        onProgress: ({ batch, batches }) => setLedgerRun(current => (
+          current && current.chapterId === chapterId ? { chapterId, batch: Math.min(batch + 1, batches), batches } : current))
+      });
+      ledgerRunRef.current = run;
+      const result = await run.done;
+      // Another project was opened meanwhile: the answer belongs to the one that asked
+      if (projectEpochRef.current !== epoch) return;
+
+      // The drafts of a run that was stopped or failed midway are proposals too: what was read is kept. Their
+      // places belong to the text the run read; the chapter's text now decides where they stand.
+      let merged = { added: 0 };
+      const chapter = findChapter(projectRef.current.structure, chapterId);
+      if (chapter && result.drafts.length > 0) {
+        const meta = {
+          text: runText, codex: projectRef.current.codex, model: modelLabel(result.model), logId: result.logId,
+          now: new Date().toISOString(), deps: { locateQuote }
+        };
+        merged = addProposals(chapter, result.drafts, meta);
+        if (merged.added > 0) {
+          setProject(prev => ({
+            ...prev,
+            structure: updateChapter(prev.structure, chapterId, ch => ({ ...ch, ledger: addProposals(ch, result.drafts, meta).ledger }))
+          }));
+          setUnsavedChanges(true);
+        }
+      }
+
+      const report = extractionReport(result, merged, titleOfChapter(chapterId));
+      if (report.show === 'notice') {
+        // New entries whose list is on screen need no way to them; elsewhere the notice stays and offers Näytä
+        const onScreen = ledgerShownRef.current && liveContentRef.current.chapterId === chapterId;
+        const stays = report.keep || (report.open && !onScreen);
+        const notice = notify(report.kind, report.text, {
+          detail: report.detail,
+          duration: stays ? 0 : undefined,
+          action: report.open && !onScreen ? showLedgerAction(chapterId) : undefined
+        });
+        if (stays) ledgerNotices.put('run', chapterId, notice);
+      }
+    } finally {
+      ledgerRunRef.current = null;
+      setLedgerRun(null);
+      setAnalysisBusy(null);
+    }
+  };
+  // Pysäytä of the panel: this run only (Työkalut ▸ Tekoäly ▸ Pysäytä tekoäly stops every request)
+  const stopLedgerExtraction = () => { if (ledgerRunRef.current) ledgerRunRef.current.cancel(); };
+
+  // The quote of a Jatkuvuuskirja entry, selected in the manuscript. Opens the chapter when another one is open.
+  // The place is checked against the words: a place that no longer reads them is looked for again, and a quote
+  // that is not in the text selects nothing.
+  const revealPassage = (chapterId, from, to, quote) => {
+    if (!findChapter(projectRef.current.structure, chapterId)) return;
+    const select = (retry) => {
+      const editor = editorRef.current;
+      if (!editor || liveContentRef.current.chapterId !== chapterId) {
+        if (retry) setTimeout(() => select(false), 250);
+        return;
+      }
+      let place = { from, to };
+      if (typeof quote === 'string' && quote && editor.value.slice(from, to) !== quote) {
+        const hit = locateQuote(editor.value, quote, { near: from });
+        if (!hit || hit.method === 'prefix') return;
+        place = hit;
+      }
+      editor.setSelectionRange(place.from, place.to);
+      editor.focus();
+    };
+    if (!activeChapter || activeChapter.id !== chapterId || corkboardEnabled) {
+      setCorkboardEnabled(false);
+      setActiveChapterId(chapterId);
+      setTimeout(() => select(true), 100);
+    } else {
+      select(false);
+    }
   };
 
   // BUG-18: before tekoäly replaces a chapter, the author's text is kept. When the text differs
@@ -5704,7 +5882,10 @@ ${contextPrompt}`;
                 onDirty: () => setUnsavedChanges(true),
                 draftsRef: codexDraftsRef,
                 focusMode,
-                focusEditor: () => { if (editorRef.current) editorRef.current.focus(); }
+                focusEditor: () => { if (editorRef.current) editorRef.current.focus(); },
+                // The button of the section's head: Jatkuvuuskirja in the right column (stage P4)
+                ledgerOpen,
+                onToggleLedger: () => (ledgerOpen ? closeLedgerPanel() : setLedgerOpen(true))
               }))
           ),
 
@@ -6260,7 +6441,7 @@ ${contextPrompt}`;
               },
               ...suggestionsRef.current.editorProps(activeChapter.id),
               // The Pikamuokkaus prompt reports what the author does there to the quick-edit controller
-              aiHost: quickEditRef.current.host,
+              aiHost: manuscriptHostRef.current,
               // Älykäs kirjoitus: ” ’ – while typing, in a Finnish project only (I-06)
               smartTyping: { enabled: smartTypingOn !== false && (project.language || 'fi') === 'fi' },
               // Vältettävät sanat and the Tarinakansio mentions; ⌘-click on a name opens its entry (I-07)
@@ -8059,6 +8240,36 @@ ${contextPrompt}`;
             api: window.electronAPI || null,
             aiDisabled,
             onOpenAISettings: openAISettings
+          }))),
+
+      // Jatkuvuuskirja (stage P4): in the slot of Kielen työkalut, one right-column panel at a time. Always
+      // mounted, so an open form stays over a close; a new project remounts it (key: the project epoch)
+      e('aside', { className: 'faust-aipanel faust-ledgerpanel', 'data-state': ledgerOpen ? 'open' : 'closed', 'aria-label': 'Jatkuvuuskirja' },
+        e(ErrorBoundary, { label: 'Jatkuvuuskirja', onDismiss: closeLedgerPanel },
+          e(LedgerPanel, {
+            key: projectEpoch,
+            open: ledgerOpen,
+            onClose: closeLedgerPanel,
+            project,
+            chapter: activeChapter,
+            text: (activeChapter && activeChapter.content) || '',
+            editorRef,
+            selection: textSelection,
+            updateChapter: (chapterId, fn) => {
+              setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, fn) }));
+              setUnsavedChanges(true);
+            },
+            onReveal: revealPassage,
+            onOpenCodexEntry: openCodexEntry,
+            request: ledgerRequest,
+            aiDisabled,
+            aiConfig: aiSource,
+            onOpenAISettings: openAISettings,
+            run: ledgerRun,
+            // Why Poimi kirjaukset waits: another AI command runs (its own run is the panel's `run`)
+            held: analysisBusy === 'ledger' ? null : waitReason('ledger', sigilHeld()),
+            onExtract: runLedgerExtraction,
+            onStop: stopLedgerExtraction
           })))
     ),
 

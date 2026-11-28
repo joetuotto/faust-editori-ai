@@ -7,6 +7,11 @@
  * process keeps that report for a moment and matches it to Electron's own
  * context-menu event by the click point. Electron alone cannot tell the
  * manuscript from a notes field or the chat input.
+ *
+ * Every right click in the manuscript is reported, also with "Tekoäly pois"
+ * and in a chapter marked "Ei tekoälylle" (then without actions): the same
+ * report places the local command Kirjaa valinta… of Jatkuvuuskirja
+ * (electron.js).
  */
 
 const MAX_ACTIONS = 20;

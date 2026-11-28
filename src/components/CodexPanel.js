@@ -3,7 +3,7 @@
  *
  *   CodexPanel({ project, activeChapterId, onChange, confirm, focusRequest, openRequest,
  *                onShowMentions, mentionsEnabled = true, isCurrent, onDirty, draftsRef,
- *                focusMode, focusEditor })
+ *                focusMode, focusEditor, ledgerOpen, onToggleLedger })
  *       The last section of the sidebar: the entries grouped by type, each with its state mark and
  *       its mentions in the whole manuscript, the banner that offers the old character, place and
  *       thread records, and `+ Uusi kohde…`. A click opens the entry form, a non-modal sheet in the
@@ -26,7 +26,8 @@
  * and the close guard and Avaa ask), and draftsRef.current = { flush(), pending() } lets the app
  * write the batch before a save. focusMode true closes the form (a floating window of the
  * keskustelu's kind, VF-40, R-9); focusEditor() takes the focus when the form closes and the place
- * it came from is hidden.
+ * it came from is hidden. onToggleLedger() shows or closes Jatkuvuuskirja in the right column (the
+ * button of the section's head, long-manuscript stage P4); ledgerOpen says whether it is shown.
  *
  * Every rule (matching, selection, migration, the research copy) is in src/services/story/codex.js
  * and src/editor/termMatch.js, which Jest tests; this file only draws them. Composition of reconcile
@@ -396,7 +397,7 @@ function CodexSheet({
 
 export function CodexPanel({
   project, activeChapterId, onChange, confirm: askConfirm, focusRequest, openRequest, onShowMentions,
-  mentionsEnabled = true, isCurrent, onDirty, draftsRef, focusMode = false, focusEditor
+  mentionsEnabled = true, isCurrent, onDirty, draftsRef, focusMode = false, focusEditor, ledgerOpen = false, onToggleLedger
 }) {
   const entries = listOf(project.codex);
   const chapters = listOf(project.structure);
@@ -606,7 +607,16 @@ export function CodexPanel({
 
   return e(Section, {
     className: 'faust-codex',
-    title: e(Fragment, null, icons.salt({ size: 14 }), folder.name)
+    title: e(Fragment, null, icons.salt({ size: 14 }), folder.name),
+    // Jatkuvuuskirja stands beside the folder: what the entries of the chapters say of these things (stage P4)
+    action: typeof onToggleLedger === 'function' ? e(IconButton, {
+      icon: 'book',
+      size: 'sm',
+      label: 'Jatkuvuuskirja',
+      title: ledgerOpen ? 'Sulje Jatkuvuuskirja' : 'Avaa Jatkuvuuskirja: lukujen kirjaukset ja avoimet lupaukset',
+      pressed: ledgerOpen,
+      onClick: onToggleLedger
+    }) : undefined
   },
     pending.items.length > 0 && e('div', { className: 'faust-codex__banner' },
       e(LegacyBanner, { pending, folder, onImport: importLegacy, onSkip: skipLegacy })),
