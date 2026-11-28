@@ -8,10 +8,12 @@
  * chapters marked "Ei tekoälylle" out, and the guard that sends a result of
  * voice editing, the Hybrid rewrite or the Liminal Engine back to the text it
  * was made for (contracts.md 10.2 and 11.2 C, rule 14). Also the answer
- * language of the old prompts (menu spec D.7), the summary fields that
- * Analysoi luku writes, and what Magnum Opus is told about the chapter it
- * writes (chapterOutline). Tee tiivistelmä left for the request layer in the
- * long-manuscript stage P2 (summaryPass.js).
+ * language of the old prompts (menu spec D.7) and what Magnum Opus is told
+ * about the chapter it writes (chapterOutline). Tee tiivistelmä left for the
+ * request layer in the long-manuscript stage P2 (summaryPass.js); Analysoi
+ * luku and Pika-arvio became checks of Tarkistus in stage P3, and with them
+ * went the last old path that wrote a chapter's summary (summaryFields):
+ * Tee tiivistelmä is the only one that does, and it writes a proposal.
  *
  * Pure functions, no DOM (test/services/oldPaths.test.js).
  */
@@ -19,7 +21,7 @@
 const { AI_OFF_SENTENCE } = require('../format.fi.js');
 const { reasonText } = require('./aiClient.js');
 const { relocateTarget } = require('../../editor/suggestionModel.js');
-const { readSummary, summarySource, summaryText, proposedSummary } = require('../project/chapterSummary.js');
+const { readSummary } = require('../project/chapterSummary.js');
 const { stripTodos } = require('./contextBuilder.js');
 
 /**
@@ -151,40 +153,6 @@ function answerLanguageRule(language, fixed) {
 }
 
 /**
- * The author's own summary of a chapter, or ''. One rule says whose a summary is, the one the
- * Luku tab shows (summarySource in chapterSummary.js): a summary in `synopsis` alone is the
- * author's too (typed in the chapter form before `synopsisManual` was written, or made by the
- * MCP server). `synopsisManual` holds only words the author typed or imported, so a text
- * there is the author's whatever the other fields say.
- */
-function ownSummary(chapter) {
-  const manual = chapter && typeof chapter.synopsisManual === 'string' ? chapter.synopsisManual : '';
-  if (manual.trim()) return manual;
-  return summarySource(chapter) === 'own' ? summaryText(chapter) : '';
-}
-
-/**
- * The fields Analysoi luku writes (menu spec W22), to be spread over the chapter. The author's
- * own summary stays the summary in use; the AI summary then goes to `synopsisAI` only, and
- * not even there while a proposal of Tee tiivistelmä waits for the author's decision (the
- * proposal is not swapped for another text behind the author's back). Without an own summary
- * the AI summary becomes the summary in use, and a proposal that waited is over: the flag is
- * cleared, so the text now in use never comes back as a proposal of itself. `synopsisSource`
- * says whose the summary in use is (chapterSummary.js). An analysis that brought no summary
- * writes nothing.
- */
-function summaryFields(chapter, aiSummary) {
-  if (typeof aiSummary !== 'string' || !aiSummary.trim()) return {};
-  const own = ownSummary(chapter);
-  if (own && proposedSummary(chapter)) return { synopsis: own, synopsisSource: 'own' };
-  const fields = own
-    ? { synopsisAI: aiSummary, synopsis: own, synopsisSource: 'own' }
-    : { synopsisAI: aiSummary, synopsis: aiSummary, synopsisSource: 'ai' };
-  if (chapter && chapter.synopsisAIPending === true) fields.synopsisAIPending = false;
-  return fields;
-}
-
-/**
  * What Magnum Opus is told about the chapter it writes, in the shape
  * BatchProcessor.buildGenerationPrompt reads: the title, the summary in use
  * and the author's notes, without [TODO: …] notes. One chapter and the
@@ -201,5 +169,5 @@ function chapterOutline(chapter) {
 
 module.exports = {
   failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText,
-  answerLanguageRule, ownSummary, summaryFields, chapterOutline
+  answerLanguageRule, chapterOutline
 };

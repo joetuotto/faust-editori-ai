@@ -756,6 +756,9 @@ button.faust-chip:disabled[aria-pressed="true"] { background: var(--fill-subtle)
 /* Etsi ja korvaa holds two fields, the options, two disclosures and the hit in context: it takes up to
    560px of the room measured under its anchor, so only a long list of earlier searches scrolls */
 .faust-popover--find { max-height: min(560px, var(--popover-max-h, calc(100vh - var(--header-h) - var(--footer-h) - 2 * var(--sp-4)))); }
+/* The result of Pika-arvio (QuickCheckResult.js, long-manuscript stage P3): up to five findings, each a quote and
+   a sentence about it, take the same room as Etsi, so that three of them are read without scrolling */
+.faust-popover--result { max-height: min(560px, var(--popover-max-h, calc(100vh - var(--header-h) - var(--footer-h) - 2 * var(--sp-4)))); }
 /* I-07: the Tarinakansio entry form */
 /* A persistent, non-modal sheet beside the sidebar (VF-40): it stays through presses in the manuscript and
    in other popovers, under them in the stack, and its left and top come from --left-col-w and --header-h */

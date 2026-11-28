@@ -5,14 +5,15 @@
 // they are (reconcile R-21), the whole-book run without the chapters marked "Ei tekoälylle"
 // (contracts.md rule 16), and the guard that sends an old path's result back to the text it was
 // made for (I-03 step 8, R-18, R-19; contracts.md 10.2, 11.2 C and rule 14). Final pass, package E:
-// the answer language of the old prompts (T-096, menu spec D.7) and the summary next to the
-// author's own (T-010). Long-manuscript stages P1 and P2: what Magnum Opus is told about the chapter it
-// writes (chapterOutline), and Tee tiivistelmä's old path is gone (summaryPass.js has the new one).
+// the answer language of the old prompts (T-096, menu spec D.7). Long-manuscript stages P1 and P2: what
+// Magnum Opus is told about the chapter it writes (chapterOutline), and Tee tiivistelmä's old path is gone
+// (summaryPass.js has the new one). Stage P3: Analysoi luku and Pika-arvio are checks of Tarkistus, and with
+// their old paths went the summary Analysoi luku wrote next to the author's own (T-010, summaryFields).
 const fs = require('fs');
 const path = require('path');
 const {
   failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText,
-  answerLanguageRule, ownSummary, summaryFields, chapterOutline
+  answerLanguageRule, chapterOutline
 } = require('../../src/services/ai/oldPaths');
 const oldPaths = require('../../src/services/ai/oldPaths');
 const BatchProcessor = require('../../src/services/ai/BatchProcessor');
@@ -218,13 +219,10 @@ describe('answerLanguageRule: the old prompts ask for free text in the project l
   });
 
   test('every old prompt of app.js ends with the sentence, after its format', () => {
-    // ☿ Analysoi luku: the fixed values the app maps (Tempo: hidas) and the other enums of its format
-    const analysis = appBody('analyzeChapterContent');
-    expect(analysis).toMatch(/Return ONLY valid JSON\.\n\$\{answerLanguageRule\(project\.language, \['type', 'severity', 'readiness', 'speed'\]\)\}`;/);
-    ['"type": "pacing"', '"severity": "medium"', '"readiness": "draft|needs-revision|ready-for-review|final"', '"speed": "slow|medium|fast"']
-      .forEach(field => expect(analysis).toContain(field));
-    // ⚗ Pika-arvio and Suunnittele hahmot: free text only; the cast plan's type is copied from the input
-    expect(appBody('quickQualityCheck')).toMatch(/\}\n\$\{answerLanguageRule\(project\.language, \[\]\)\}`;/);
+    // ☿ Analysoi luku and ⚗ Pika-arvio left the old paths in stage P3: their requests are built by the review
+    // pass and the context builder, whose language rule decides the answer's language
+    // (test/services/reviewPass.test.js)
+    // Suunnittele hahmot: free text only; the cast plan's type is copied from the input
     const cast = appBody('analyzeCast');
     expect(cast).toMatch(/\}\n\n\$\{answerLanguageRule\(project\.language, \[\]\)\}`;/);
     expect(cast).toContain('"type": "the character type exactly as written above"');
@@ -240,20 +238,19 @@ describe('answerLanguageRule: the old prompts ask for free text in the project l
     );
   });
 
-  test('☿ analysis and ⚗ quick check read the chapter without the author\'s [TODO: …] notes (report section 5)', () => {
-    // Final-pass review: a Pika-arvio commented on a note; the new paths strip them through the context builder
-    // (🜍 Tee tiivistelmä is one of them since stage P2: plainView in summaryPass.js)
-    expect(appBody('analyzeChapterContent')).toContain('TEXT:\n${stripTodos(chapter.content)}\n');
-    expect(appBody('quickQualityCheck')).toContain('${stripTodos(chapter.content).substring(0, 2000)}...');
-    ['analyzeChapterContent', 'quickQualityCheck'].forEach(name => {
-      expect(appBody(name)).not.toMatch(/\$\{chapter\.content(\.substring\([^)]*\))?\}/);
-    });
+  test('☿ analysis and ⚗ quick check are gone from the old paths: no prompt, no JSON answer, no caller (stage P3)', () => {
+    // Final-pass review: a Pika-arvio commented on a [TODO: …] note, and it read the first 2 000 characters only.
+    // Both are checks of Tarkistus now: plainView in reviewPass.js leaves the notes out, and the whole chapter is read
+    ['analyzeChapterContent', 'quickQualityCheck', 'runChapterAnalysis'].forEach(name => expect(APP).not.toContain(name));
+    ['You are an expert writing analyst', 'Rate this text quality', '"score": 7.5', 'substring(0, 2000)', 'Return ONLY valid JSON.\n${answerLanguageRule(project.language, [\'type\', \'severity\', \'readiness\', \'speed\'])}']
+      .forEach(text => expect(APP).not.toContain(text));
+    // The other old prompts still strip the notes where they read chapter text (the thread detection)
     expect(APP).toMatch(/import \{[^}]*\bstripTodos\b[^}]*\} from '\.\/src\/services\/ai\/contextBuilder\.js';/);
+    expect(APP).toContain('readText: stripTodos');
   });
 
   test('the old JSON paths leave room for reasoning and the Finnish answer: max_tokens 8 000 (T-062)', () => {
-    // Analysoi luku had it (I-02); the cast plan and the questions get the same, the profile in CharacterGenerator.js
-    expect(appBody('analyzeChapterContent')).toContain('await callAIWithMode(prompt, { temperature: 0.3, max_tokens: 8000 });');
+    // The cast plan and the questions; the profile in CharacterGenerator.js (Analysoi luku had it until stage P3)
     expect(appBody('analyzeCast')).toContain('await callAIWithMode(prompt, { max_tokens: 8000 });');
     expect(appBody('generateCharacterQuestions')).toContain('await callAIWithMode(prompt, { max_tokens: 8000 });');
   });
@@ -268,131 +265,43 @@ describe('answerLanguageRule: the old prompts ask for free text in the project l
   });
 });
 
-describe('the AI summary of Analysoi luku next to the author\'s own (T-010)', () => {
-  const own = { id: 'a', synopsis: 'Oma tiivistelmä.', synopsisManual: 'Oma tiivistelmä.', synopsisAI: '' };
-  const imported = { id: 'b', synopsis: 'Tuotu Scrivenerista.', synopsisManual: 'Tuotu Scrivenerista.' };
-  const none = { id: 'c', synopsis: 'Edellinen tekoälyn tiivistelmä.', synopsisManual: '', synopsisAI: 'Edellinen tekoälyn tiivistelmä.' };
+// Stage P3 (contract amendment A2): Analysoi luku made its AI summary the summary in use when the chapter had
+// none. That writer went with the command's old path. Tee tiivistelmä is the only AI path that writes a
+// summary, and it writes a proposal (test/services/summaryPass.test.js).
+describe('no old path writes a chapter\'s summary any more (stage P3)', () => {
+  const SOURCES = ['app.js', 'src/services/ai/oldPaths.js', 'src/services/review/reviewController.js', 'src/services/ai/reviewPass.js',
+    'src/services/review/chapterReview.js', 'src/components/ReviewPanel.js', 'src/components/QuickCheckResult.js', 'src/components/ChapterReviewBadge.js'];
+  const read = (file) => fs.readFileSync(path.join(__dirname, '..', '..', file), 'utf8');
 
-  test('an own or imported summary stays the summary in use', () => {
-    [own, imported].forEach(chapter => {
-      expect(summaryFields(chapter, 'Tekoälyn tiivistelmä.')).toEqual({ synopsisAI: 'Tekoälyn tiivistelmä.', synopsis: chapter.synopsisManual, synopsisSource: 'own' });
-    });
-  });
-
-  test('without one the AI summary is the summary in use', () => {
-    [none, { id: 'd' }, { id: 'e', synopsisManual: '   ' }, { id: 'f', synopsisManual: 5 }, null].forEach(chapter => {
-      expect(ownSummary(chapter)).toBe('');
-      expect(summaryFields(chapter, 'Tekoälyn tiivistelmä.')).toEqual({ synopsisAI: 'Tekoälyn tiivistelmä.', synopsis: 'Tekoälyn tiivistelmä.', synopsisSource: 'ai' });
-    });
-  });
-
-  test('the Luku tab names the summary right after Analysoi luku, also while a proposal of Tee tiivistelmä waited', () => {
-    const { summarySource, proposedSummary, readSummary } = require('../../src/services/project/chapterSummary');
-    const waiting = { id: 'g', synopsis: '', synopsisManual: '', synopsisAI: 'Ehdotus.', synopsisAIPending: true };
-    const analysed = { ...waiting, ...summaryFields(waiting, 'Analyysin tiivistelmä.') };
-    expect(readSummary(analysed)).toBe('Analyysin tiivistelmä.');
-    expect(summarySource(analysed)).toBe('ai');
-    expect(proposedSummary(analysed)).toBe('');
-    const kept = { ...own, synopsisAI: 'Ehdotus.', synopsisAIPending: true };
-    const analysedOwn = { ...kept, ...summaryFields(kept, 'Analyysin tiivistelmä.') };
-    expect(readSummary(analysedOwn)).toBe('Oma tiivistelmä.');
-    expect(summarySource(analysedOwn)).toBe('own');
-  });
-
-  // Review C-01: the Luku tab calls a summary in `synopsis` alone Oma tiivistelmä, so Analysoi luku keeps it
-  describe('one rule for whose the summary is: the one the Luku tab shows', () => {
-    const { summarySource, readSummary, proposedSummary, withProposal, withOwnSummary } = require('../../src/services/project/chapterSummary');
-    const typedBefore = { id: 'h', synopsis: 'Kirjoittajan oma.', synopsisManual: '', synopsisAI: '' };
-    const fromMcp = { id: 'i', title: 'Luku', synopsis: 'MCP-palvelimen kautta tehty luku.', content: 'Teksti.' };
-    const besideOldAI = { id: 'j', synopsis: 'Kirjoittajan oma.', synopsisAI: 'Vanha tekoälyn tiivistelmä.' };
-
-    test('a summary stored in `synopsis` alone is the author\'s own, and Analysoi luku does not replace it', () => {
-      [typedBefore, fromMcp, besideOldAI].forEach(chapter => {
-        expect(summarySource(chapter)).toBe('own');
-        expect(ownSummary(chapter)).toBe(chapter.synopsis);
-        const fields = summaryFields(chapter, 'Tekoälyn tiivistelmä.');
-        expect(fields).toEqual({ synopsisAI: 'Tekoälyn tiivistelmä.', synopsis: chapter.synopsis, synopsisSource: 'own' });
-        const analysed = { ...chapter, ...fields };
-        expect(readSummary(analysed)).toBe(chapter.synopsis);
-        expect(summarySource(analysed)).toBe('own');
-        // The AI text is beside it, not in use and not a proposal
-        expect(analysed.synopsisAI).toBe('Tekoälyn tiivistelmä.');
-        expect(proposedSummary(analysed)).toBe('');
-      });
-    });
-
-    test('the reviewer\'s case: `own` before the analysis and `own` after it, with the same text', () => {
-      const ch = { id: 'a', synopsis: 'Kirjoittajan oma.', synopsisManual: '', synopsisAI: '' };
-      const after = { ...ch, ...summaryFields(ch, 'Tekoälyn.') };
-      expect([summarySource(ch), summarySource(after), readSummary(after)]).toEqual(['own', 'own', 'Kirjoittajan oma.']);
-    });
-
-    test('a summary the app says is the AI\'s is replaced by the new AI summary', () => {
-      const accepted = { id: 'k', synopsis: 'Käyttöön otettu.', synopsisManual: '', synopsisAI: 'Käyttöön otettu.', synopsisSource: 'ai' };
-      [none, accepted, { id: 'l', synopsisAI: 'Vanhan tiedoston tekoälytiivistelmä.' }].forEach(chapter => {
-        expect(summarySource(chapter)).toBe('ai');
-        expect(ownSummary(chapter)).toBe('');
-        expect(readSummary({ ...chapter, ...summaryFields(chapter, 'Uusi tekoälyn tiivistelmä.') })).toBe('Uusi tekoälyn tiivistelmä.');
-      });
-    });
-
-    test('the author\'s words in synopsisManual come back into use, as before, when an old write left another text in synopsis', () => {
-      const overwritten = { id: 'm', synopsis: 'Tekoälyn vanha.', synopsisManual: 'Oma.', synopsisAI: 'Tekoälyn vanha.' };
-      expect(ownSummary(overwritten)).toBe('Oma.');
-      expect(summaryFields(overwritten, 'Uusi.')).toEqual({ synopsisAI: 'Uusi.', synopsis: 'Oma.', synopsisSource: 'own' });
-    });
-
-    // Review C-03
-    test('no own summary and a waiting proposal: the analysis\'s text is in use and never comes back as a proposal', () => {
-      let ch = withProposal({ id: 'a' }, 'Ehdotus P.', '2026-11-28T10:00:00.000Z');
-      expect(proposedSummary(ch)).toBe('Ehdotus P.');
-      const fields = summaryFields(ch, 'Analyysi A.');
-      expect(fields).toEqual({ synopsisAI: 'Analyysi A.', synopsis: 'Analyysi A.', synopsisSource: 'ai', synopsisAIPending: false });
-      ch = { ...ch, ...fields };
-      expect(readSummary(ch)).toBe('Analyysi A.');
-      expect(proposedSummary(ch)).toBe('');
-      // The author edits the summary: nothing is offered, and the edited text is the author's
-      ch = withOwnSummary(ch, 'Analyysi A, korjattu.');
-      expect(proposedSummary(ch)).toBe('');
-      expect(readSummary(ch)).toBe('Analyysi A, korjattu.');
-      expect(summarySource(ch)).toBe('own');
-    });
-
-    test('an own summary and a waiting proposal: the analysis leaves both as they are', () => {
-      [own, typedBefore].forEach(chapter => {
-        const waiting = withProposal(chapter, 'Ehdotus P.', '2026-11-28T10:00:00.000Z');
-        const fields = summaryFields(waiting, 'Analyysi A.');
-        expect(fields).toEqual({ synopsis: chapter.synopsis, synopsisSource: 'own' });
-        const analysed = { ...waiting, ...fields };
-        expect(analysed.synopsisAI).toBe('Ehdotus P.');
-        expect(analysed.synopsisAIAt).toBe('2026-11-28T10:00:00.000Z');
-        expect(proposedSummary(analysed)).toBe('Ehdotus P.');
-        expect(readSummary(analysed)).toBe(chapter.synopsis);
-        expect(summarySource(analysed)).toBe('own');
-      });
-    });
-
-    test('a pending flag with nothing to decide does not keep the AI text out, and the flag is cleared', () => {
-      const flagged = { ...own, synopsisAI: 'Oma tiivistelmä.', synopsisAIPending: true };
-      expect(proposedSummary(flagged)).toBe('');
-      expect(summaryFields(flagged, 'Analyysi A.')).toEqual({ synopsisAI: 'Analyysi A.', synopsis: 'Oma tiivistelmä.', synopsisSource: 'own', synopsisAIPending: false });
-    });
-
-    test('an analysis without a summary writes nothing: a summary in use is never replaced by nothing', () => {
-      [undefined, null, '', '   ', 5, {}].forEach(missing => {
-        [own, typedBefore, none, { id: 'n' }].forEach(chapter => expect(summaryFields(chapter, missing)).toEqual({}));
-      });
-    });
-  });
-
-  test('Analysoi luku writes the fields; Tee tiivistelmä\'s old path and its line about the card are gone (stage P2)', () => {
-    expect(appBody('analyzeChapterContent')).toContain('...summaryFields(ch, analysis.synopsis),');
+  test('summaryFields and ownSummary are gone, with their call', () => {
+    expect(oldPaths.summaryFields).toBeUndefined();
+    expect(oldPaths.ownSummary).toBeUndefined();
+    expect(APP).not.toMatch(/\bsummaryFields\b/);
+    expect(APP).not.toMatch(/\bownSummary\b/);
+    expect(read('src/services/ai/oldPaths.js')).not.toMatch(/function (summaryFields|ownSummary)\b/);
+    // What stage P2 took away stays away
     expect(APP).not.toContain('generateSynopsis');
     expect(APP).not.toContain('summaryNote');
     expect(oldPaths.summaryNote).toBeUndefined();
     expect(oldPaths.SUMMARY_NOTES).toBeUndefined();
     expect(APP).not.toContain('Se näkyy myös luvun kortissa');
     expect(APP).not.toMatch(/synopsis: ch\.synopsisManual \|\|/);
+  });
+
+  test('nothing of the two analyses or of Tarkistus assigns a summary field', () => {
+    for (const file of SOURCES.slice(2)) {
+      expect(read(file)).not.toMatch(/\bsynopsis(AI|Manual|Source|AIPending|At|AIAt)?\s*:/);
+      expect(read(file)).not.toMatch(/withProposal|withOwnSummary|acceptProposal/);
+    }
+  });
+
+  test('in app.js the proposal is stored in one place, by Tee tiivistelmä', () => {
+    // One call in the whole file: the write of runSummary (the import and a comment name it too)
+    expect(APP.match(/\bwithProposal\(/g)).toHaveLength(1);
+    expect(appBody('runSummary')).toContain('ch => withProposal(ch, result.summary, startedAt)');
+    // (a body runs to the next function, whose lead comment may name these: calls and assignments are looked for)
+    expect(appBody('runAnalyze')).not.toMatch(/synopsis\w*\s*:|withProposal\(|setProject\(/);
+    expect(appBody('runQuickCheck')).not.toMatch(/synopsis\w*\s*:|withProposal\(|setProject\(/);
   });
 });
 

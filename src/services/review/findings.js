@@ -6,7 +6,9 @@
  * a finding follows its passage through edits and says so when the passage is
  * gone. A new run replaces the open findings of its check and keeps what the
  * author has decided. Run records (chapter.reviewRuns) say how the last run
- * of each check ended: a failed run never reads as "no findings".
+ * of each check ended: a failed run never reads as "no findings". Which
+ * checks have ever read the chapter is kept apart (chapter.reviewRead), so
+ * that a later failed run or a cleared check does not undo it.
  *
  * Pure functions; locateQuote of the text modules arrives in `deps`
  * (test/services/findings.test.js).
@@ -551,6 +553,43 @@ function normalizeRuns(value) {
   return runs;
 }
 
+// ---------------------------------------------------------------------------
+// Which checks have read the chapter
+// ---------------------------------------------------------------------------
+
+// A run that read the text: its findings, or their absence, mean something
+const READ_OUTCOMES = Object.freeze(['ok', 'partial']);
+
+/** chapter.reviewRead as it can be trusted: check id → the time of the check's first run that read the chapter. */
+function normalizeRead(value) {
+  const read = {};
+  if (!isRecord(value)) return read;
+  for (const [checkId, at] of Object.entries(value)) {
+    if (typeof at === 'string' && at !== '') read[checkId] = at;
+  }
+  return read;
+}
+
+/**
+ * chapter.reviewRead after a run of a check. The run record of a check (chapter.reviewRuns) is the
+ * last run's only: a later run that fails or is stopped replaces it, and Tyhjennä removes it. That
+ * the check once read the chapter stays true all the same, and it is kept here: the first run with
+ * the outcome ok or partial is written once and never changed (long-manuscript stage P3: an old
+ * score is not shown again after the chapter's first Pika-arvio, chapterReview.js).
+ * @param {object} value the chapter's reviewRead as stored
+ * @param {string} checkId
+ * @param {string} outcome the run's outcome
+ * @param {string} at ISO time of the run
+ * @returns {object|null} the map to store, or null when there is nothing to store
+ */
+function markRead(value, checkId, outcome, at) {
+  const read = normalizeRead(value);
+  if (typeof checkId === 'string' && checkId !== '' && READ_OUTCOMES.includes(outcome) && !read[checkId]) {
+    read[checkId] = asText(at) || new Date().toISOString();
+  }
+  return Object.keys(read).length > 0 ? read : null;
+}
+
 /** Length and an unsigned 32-bit djb2 hash over the UTF-16 units: enough to see that a text changed. */
 function textFingerprint(text) {
   const value = asText(text);
@@ -658,6 +697,9 @@ module.exports = {
   findingSeverity,
   runRecord,
   normalizeRuns,
+  READ_OUTCOMES,
+  normalizeRead,
+  markRead,
   describeRun,
   textFingerprint,
   modelStats,

@@ -27,6 +27,9 @@ const REVIEW = Object.freeze({
   // leaves for the prompt, so that a small window still has room for text.
   REASONING_TOKENS: 10000,
   REASONING_SHARE: 0.5,
+  // A check that is sent without reasoning (check.thinking 'off': Pika-arvio). The gateway takes that as
+  // a hint only, so this much is still reserved for a model that reasons anyway (as summaryPass.js does)
+  QUIET_REASONING_TOKENS: 1000,
   BATCH_MAX_CHARS: 9000,
   BATCH_MIN_CHARS: 1200,
   CONTINUITY_BATCH_MAX_CHARS: 6000,
@@ -90,7 +93,7 @@ const FEEDBACK_ROLE = 'Olet kustannustoimittaja. Luet käsikirjoituksen luvun ko
 
 // Each item is one line of the system text. The lines of the format belong
 // to the rule above them.
-function modelRules(suggest) {
+function modelRules(suggest, max = REVIEW.MAX_PER_BATCH) {
   return [
     '- Tarkista vain se asia, joka on annettu kohdassa <ohje>. Älä kommentoi mitään muuta.',
     suggest
@@ -103,7 +106,7 @@ function modelRules(suggest) {
     '- Jätä tyhjä rivi havaintojen väliin. Älä numeroi, älä käytä lihavointia, älä kirjoita johdantoa tai yhteenvetoa.',
     '- Älä anna arvosanaa tai pistemäärää äläkä kehu.',
     '- Jos huomautettavaa ei ole, vastaa vain: EI HAVAINTOJA',
-    `- Enintään ${REVIEW.MAX_PER_BATCH} havaintoa. Valitse tärkeimmät.`,
+    `- Enintään ${max} havaintoa. Valitse tärkeimmät.`,
     '- Jos ohjeessa on rivi Tahallista, kirjoittaja kertoo siinä, mikä on tarkoituksellista. Älä huomauta niistä asioista.'
   ];
 }
@@ -149,6 +152,16 @@ function cleanNote(note) {
 
 const isContinuity = (check) => !!check && check.kind === 'continuity';
 const isFeedback = (check) => !!check && check.feedback === true;
+// The reading feedback and Pika-arvio are always about the whole chapter
+const isWholeChapter = (check) => isFeedback(check) || (!!check && check.wholeChapter === true);
+// A check may ask that the model does not reason (Pika-arvio)
+const isQuiet = (check) => !!check && check.thinking === 'off';
+const positiveInt = (value) => (Number.isInteger(value) && value > 0 ? value : null);
+// How many findings one answer may hold: the check's own limit, never over the general one
+const perBatchOf = (check) => {
+  const own = positiveInt(check && check.maxPerBatch);
+  return own === null ? REVIEW.MAX_PER_BATCH : Math.min(own, REVIEW.MAX_PER_BATCH);
+};
 
 /**
  * The task object of the context builder for one check: role and rules go to
@@ -193,7 +206,7 @@ function buildReviewTask({ check, note } = {}) {
   return {
     ...task,
     role: MODEL_ROLE,
-    rules: modelRules(given.suggest === true),
+    rules: modelRules(given.suggest === true, perBatchOf(given)),
     parts: ['style', 'brief'],
     answerTokens: REVIEW.ANSWER_TOKENS
   };
@@ -264,9 +277,18 @@ function planBatches(lines, maxChars, deps, options) {
  * @param {{budgetTokens?: number}} probe the request built without text, with the visible answer only
  * @returns {number}
  */
-function reasoningReserve(probe) {
-  if (!probe || !Number.isFinite(probe.budgetTokens)) return REVIEW.REASONING_TOKENS;
-  return Math.min(REVIEW.REASONING_TOKENS, Math.floor(Math.max(0, probe.budgetTokens) * REVIEW.REASONING_SHARE));
+function reasoningReserve(probe, check) {
+  const tokens = isQuiet(check) ? REVIEW.QUIET_REASONING_TOKENS : REVIEW.REASONING_TOKENS;
+  if (!probe || !Number.isFinite(probe.budgetTokens)) return tokens;
+  return Math.min(tokens, Math.floor(Math.max(0, probe.budgetTokens) * REVIEW.REASONING_SHARE));
+}
+
+// The measurement of characters per token a built request was counted with, as the context session
+// reports it (Built.budget); null when the builder reports none
+function measureOf(built) {
+  const budget = built && built.budget;
+  if (!budget || !Number.isFinite(budget.charsPerToken) || !(budget.charsPerToken > 0)) return null;
+  return { charsPerToken: budget.charsPerToken, calibrated: budget.calibrated === true };
 }
 
 /**
@@ -277,20 +299,23 @@ function reasoningReserve(probe) {
  * @param {string} input.text raw chapter text
  * @param {{from: number, to: number}|null} input.range raw offsets; null = the whole chapter
  * @param {string} [input.note]
- * @param {(task: object) => object} input.build the context builder bound to project and chapter
+ * @param {(task: object, measure?: object) => object} input.build the context builder bound to project and chapter
  * @param {object} input.deps needs splitBlocks, proseLines and batchParagraphs
  * @param {string} [input.noAIMessage] the builder's sentence for a protected chapter
- * @returns {{task: object, view: object, batches: Array, maxChars: number,
+ * @returns {{task: object, view: object, batches: Array, maxChars: number, measure: null|object,
  *   blocked: null|{reason: string, message: string}, message: string|null}}
- *   task.answerTokens includes the reasoning reserve (reasoningReserve): every batch is built and sent with it
+ *   task.answerTokens includes the reasoning reserve (reasoningReserve): every batch is built and sent with it.
+ *   measure is the characters per token the room was counted with ({ charsPerToken, calibrated }, null when
+ *   the builder reports no budget): the run hands it back to the builder with every batch, so a batch that
+ *   was cut to fit still fits at its turn (the client's own measurement moves with every answer).
  */
 function planReview({ check, text, range = null, note = '', build, deps, noAIMessage } = {}) {
   const view = plainView(text);
   const base = buildReviewTask({ check, note });
-  const plan = { task: base, view, batches: [], maxChars: 0, blocked: null, message: null };
+  const plan = { task: base, view, batches: [], maxChars: 0, measure: null, blocked: null, message: null };
 
-  // The reading feedback is always about the whole chapter
-  const plainRange = range && !isFeedback(check)
+  // The reading feedback and Pika-arvio are always about the whole chapter
+  const plainRange = range && !isWholeChapter(check)
     ? { from: view.toPlain(range.from), to: view.toPlain(range.to) }
     : null;
   const lines = selectReviewLines(view.text, plainRange, deps);
@@ -313,8 +338,9 @@ function planReview({ check, text, range = null, note = '', build, deps, noAIMes
   // The reasoning reserve comes out of the same room. Every batch is built and
   // sent with it; the room is counted without the builder's uncalibrated
   // margin on the reserve, so the plan errs on the small side.
-  const reserve = reasoningReserve(probe);
+  const reserve = reasoningReserve(probe, check);
   plan.task = { ...base, answerTokens: base.answerTokens + reserve };
+  plan.measure = measureOf(probe);
 
   const hasBudget = Number.isFinite(probe.budgetTokens) && probe.budgetTokens > 0
     && Number.isFinite(probe.charsPerToken) && probe.charsPerToken > 0;
@@ -916,6 +942,29 @@ function defaultRunId() {
 const unexpected = (error) => (error && error.message ? `${UNEXPECTED_MESSAGE} (${error.message})` : UNEXPECTED_MESSAGE);
 
 /**
+ * The findings a run keeps when its check has a limit for the whole run (Pika-arvio: five). A long
+ * chapter is read in parts and each part names its own most important passages first, so the choice
+ * goes across the parts: every part's first finding, then every part's second, and so on, until the
+ * limit. A finding with a place in the text goes before one without. The kept ones come back in the
+ * order of the text (part, then the model's own order).
+ * @param {Array<{draft: object, batch: number, rank: number}>} entries
+ * @param {number} max
+ * @returns {Array<object>} drafts
+ */
+function pickAcrossBatches(entries, max) {
+  const list = Array.isArray(entries) ? entries.slice() : [];
+  const limit = positiveInt(max);
+  const inOrder = (a, b) => a.batch - b.batch || a.rank - b.rank;
+  if (limit === null || list.length <= limit) return list.sort(inOrder).map(entry => entry.draft);
+  const placed = (entry) => (entry.draft && entry.draft.located ? 0 : 1);
+  return list
+    .sort((a, b) => placed(a) - placed(b) || a.rank - b.rank || a.batch - b.batch)
+    .slice(0, limit)
+    .sort(inOrder)
+    .map(entry => entry.draft);
+}
+
+/**
  * Run one check over a chapter or a selection: plan, then one request per
  * batch, one after another. `done` never rejects.
  *
@@ -925,8 +974,11 @@ const unexpected = (error) => (error && error.message ? `${UNEXPECTED_MESSAGE} (
  * @param {{from: number, to: number}|null} params.range raw offsets; null = the whole chapter
  * @param {string} [params.note] the "Tahallista / huomioi" text
  * @param {string} [params.folderName] 'Tarinakansio' or 'Käsikirjoituksen kansio'
- * @param {(task: object) => object} params.build the context builder bound to project, chapter and role
- * @param {(request: {system, messages, maxTokens, meta}) => {result: Promise<object>, cancel: Function}} params.request
+ * @param {(task: object, measure?: object) => object} params.build the context builder bound to project, chapter
+ *   and role. `measure` is the plan's ({ charsPerToken, calibrated }), given when the builder reported one: a
+ *   builder whose measurement moves during the run counts every batch of the run by this one
+ * @param {(request: {system, messages, maxTokens, meta, thinking?, temperature?}) => {result: Promise<object>, cancel: Function}} params.request
+ *   thinking 'off' and temperature 0 go with a check that asks for no reasoning (check.thinking 'off')
  * @param {{chapterId?: string}} [params.meta]
  * @param {object} params.deps the text functions
  * @param {(progress: {batch: number, batches: number, found: number}) => void} [params.onProgress]
@@ -940,12 +992,19 @@ const unexpected = (error) => (error && error.message ? `${UNEXPECTED_MESSAGE} (
  * drafts, covered, unlocated, duplicates, model, logId, dropped, message }. `done` counts the batches that were
  * worked through (answered, failed or skipped); `drafts` have raw offsets valid for params.text; `covered` are
  * the raw ranges of the batches that gave a readable answer; `model` is the id as the request layer reports it.
+ * A check with maxPerBatch takes at most that many findings of one answer, and one with maxFindings keeps at
+ * most that many of the whole run (pickAcrossBatches).
  */
 function runReview(params) {
   const { check, text, range = null, note = '', folderName, build, request, deps, onProgress, describeParts, noAIMessage } = params;
   const chapterId = params.meta && params.meta.chapterId !== undefined ? params.meta.chapterId : undefined;
   const runId = typeof params.makeId === 'function' ? params.makeId() : defaultRunId();
   const continuity = isContinuity(check);
+  const quiet = isQuiet(check);
+  const perBatch = positiveInt(check.maxPerBatch) === null ? null : perBatchOf(check);
+  const maxFindings = positiveInt(check.maxFindings);
+  // Every draft with the part it came from and its place in that part's answer (pickAcrossBatches)
+  const ranked = [];
 
   let cancelled = false;
   let active = null;
@@ -970,7 +1029,8 @@ function runReview(params) {
   const report = (batch) => {
     if (typeof onProgress !== 'function') return;
     try {
-      onProgress({ batch, batches: result.batches, found: result.drafts.length });
+      const found = maxFindings === null ? result.drafts.length : Math.min(result.drafts.length, maxFindings);
+      onProgress({ batch, batches: result.batches, found });
     } catch (error) {
       // A broken listener must not end the run
     }
@@ -982,7 +1042,9 @@ function runReview(params) {
       result.failed.push({ index: batch.index, reason, message, ...extra });
     };
 
-    const built = build({ ...plan.task, payload: batch.text }) || {};
+    const task = { ...plan.task, payload: batch.text };
+    // By the plan's measurement of characters per token, when the builder gave one
+    const built = (plan.measure ? build(task, plan.measure) : build(task)) || {};
     if (built.blocked) {
       // The chapter was marked "Ei tekoälylle", or removed, while the run was going on
       fail(String(built.blocked), built.blocked === 'noAI' ? noAIMessage || NO_AI_MESSAGE : NO_CHAPTER_MESSAGE);
@@ -1005,6 +1067,8 @@ function runReview(params) {
       system: built.system,
       messages: built.messages,
       maxTokens: plan.task.answerTokens,
+      // Without reasoning, as the model trial ran it (P0: thinking disabled, temperature 0)
+      ...(quiet ? { thinking: 'off', temperature: 0 } : {}),
       meta: {
         action: 'review',
         actionLabel: `Tarkistus: ${check.label}`,
@@ -1020,7 +1084,7 @@ function runReview(params) {
     if (!result.model && answer.model) result.model = answer.model;
     if (!result.logId && answer.logId) result.logId = answer.logId;
 
-    const parsed = parseFindings(answer.text);
+    const parsed = parseFindings(answer.text, perBatch === null ? undefined : { max: perBatch });
     const judged = judgeBatch(answer, parsed);
     if (judged.status === 'stopped') return 'stopped';
     if (judged.status === 'failed') {
@@ -1037,11 +1101,12 @@ function runReview(params) {
     }
 
     const anchored = anchorFindings({ ...parsed, findings }, { raw: text, view: plan.view, batch, sources }, deps);
-    for (const draft of anchored.drafts) {
+    anchored.drafts.forEach((draft, rank) => {
       // A suggestion nobody asked for is not shown as one
       if (check.suggest !== true) draft.suggestion = null;
       result.drafts.push(draft);
-    }
+      ranked.push({ draft, batch: batch.index, rank });
+    });
     result.unlocated += anchored.unlocated;
     result.duplicates += anchored.duplicates;
     result.covered.push(plan.view.rawRange(batch.from, batch.to));
@@ -1096,6 +1161,12 @@ function runReview(params) {
       report(result.done);
 
       if (outcome === 'fatal' || failuresInRow >= REVIEW.STOP_AFTER_FAILURES) break;
+    }
+
+    // A check with a limit for the whole run keeps the most important findings of every part
+    if (maxFindings !== null && result.drafts.length > maxFindings) {
+      result.drafts = pickAcrossBatches(ranked, maxFindings);
+      result.unlocated = result.drafts.filter(draft => !draft.located).length;
     }
 
     // A feedback run in parts says so whatever the outcome: the writer must
@@ -1162,6 +1233,7 @@ module.exports = {
   resolveSource,
   anchorReference,
   fixChanges,
+  pickAcrossBatches,
   runReview,
   nothingToCompare
 };

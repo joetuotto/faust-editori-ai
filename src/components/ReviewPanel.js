@@ -17,6 +17,8 @@
  * Local checks update by themselves; a model check runs on Tarkista, one batch at a time, and its findings
  * are written to the chapter when it ends. No numeric score appears anywhere here: the reading feedback
  * (Lukupalaute) is two groups, Toimii and Huolet, with a severity word on each concern.
+ * Analysoi luku of the toolbar runs a set of checks here (long-manuscript stage P3): while it runs the
+ * progress line names the check being run, and when it ends its outcome is listed check by check.
  *
  * Composition: reconcile R-83 and visual foundations entries VF-23 (parts and markup), VF-2 (data-severity
  * and the icon of a card) and VF-49 (run results as callouts, never coloured text). Classes of
@@ -34,6 +36,7 @@ import { useSetting } from './useSetting.js';
 import { saveCustomCheck, DELETE_QUESTION } from './ReviewCheckDialog.js';
 import { checksFor, findCheck, describeCheck, canAddCustomCheck } from '../services/review/reviewChecks.js';
 import { STATUS_LABELS, STATUS_HINTS, statusesFor, findingSeverity } from '../services/review/findings.js';
+import { describeSet } from '../services/review/chapterReview.js';
 import { plainView } from '../editor/plainView.js';
 import { projectKind, folderName } from '../services/story/codex.js';
 import { MESSAGES } from '../services/ai/contextBuilder.js';
@@ -55,6 +58,7 @@ const TEXT = Object.freeze({
   scope: 'Laajuus:',
   scopeHint: 'Valitse tekstiä, jos haluat tarkistaa vain osan.',
   scopeLocked: 'Lukupalaute annetaan aina koko luvusta.',
+  scopeWhole: (label) => `${label} tehdään aina koko luvusta.`,
   editList: 'Muokkaa listaa',
   limit: 'Raja:',
   limitUnit: 'sanaa',
@@ -143,10 +147,11 @@ function withoutMarkers(text) {
 }
 
 // A quote as the card shows it: notes, <u> tags and Markdown markers left out, one line, at most 160 characters
-function shownQuote(quote) {
+// (max: the result of Pika-arvio shows a quote whole, QuickCheckResult.js)
+export function shownQuote(quote, max = QUOTE_MAX) {
   const plain = withoutMarkers(plainView(String(quote || '')).text).replace(/\s+/g, ' ').trim();
   if (!plain) return null;
-  return plain.length > QUOTE_MAX ? plain.slice(0, QUOTE_MAX).trimEnd() + '…' : plain;
+  return plain.length > max ? plain.slice(0, max).trimEnd() + '…' : plain;
 }
 
 const wordsOn = (project) => (project && Array.isArray(project.avoidWords)
@@ -259,10 +264,12 @@ export function ReviewPanel(props) {
 
   // --- 2 Scope ---
   const selectionOff = view.scopeLocked || !view.hasSelection;
+  // Lukupalaute and Pika-arvio read the whole chapter, each in its own words
+  const scopeLockedText = check.feedback ? TEXT.scopeLocked : TEXT.scopeWhole(check.label);
   // A check that always takes the whole chapter (Lukupalaute) has no choice to offer: the sentence that
   // says so stands alone, without a control whose one other value is greyed
   const scopePart = view.scopeLocked
-    ? e('div', { className: 'faust-field__hint' }, TEXT.scopeLocked)
+    ? e('div', { className: 'faust-field__hint' }, scopeLockedText)
     : e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-1)' } },
     e('div', { style: { display: 'flex', alignItems: 'center', gap: 'var(--sp-2)' }, onMouseDown: keepEditor },
       e('span', { className: 'faust-field__label' }, TEXT.scope),
@@ -276,12 +283,12 @@ export function ReviewPanel(props) {
             value: 'selection',
             label: 'Valinta',
             disabled: selectionOff,
-            title: view.scopeLocked ? TEXT.scopeLocked : !view.hasSelection ? TEXT.scopeHint : undefined
+            title: view.scopeLocked ? scopeLockedText : !view.hasSelection ? TEXT.scopeHint : undefined
           }
         ]
       })),
     view.scopeLocked
-      ? e('div', { className: 'faust-field__hint' }, TEXT.scopeLocked)
+      ? e('div', { className: 'faust-field__hint' }, scopeLockedText)
       : !view.hasSelection && e('div', { className: 'faust-field__hint' }, TEXT.scopeHint));
 
   // --- 3 Settings of the check ---
@@ -347,21 +354,26 @@ export function ReviewPanel(props) {
 
   // --- 4 Action ---
   let action = null;
-  if (isLocal) {
+  const stopButton = e('button', { type: 'button', className: 'faust-btn faust-btn--block', onClick: () => controller.stop() },
+    icons.stop({ size: 14 }), TEXT.stop);
+  // A set of checks (Analysoi luku) shows its progress whatever the picker has selected: it was not started here
+  const runningSet = running && running.set ? running.set : null;
+  if (running && runningHere && (!isLocal || runningSet)) {
+    const step = running.batches > 0 ? ` osa ${running.batch}/${running.batches}` : '';
+    const found = running.found > 0 ? ` · ${count(running.found, 'havainto')}` : '';
+    const what = runningSet
+      ? `${runningSet.label} ${formatCount(runningSet.index)}/${formatCount(runningSet.total)}: ${running.checkLabel}…`
+      : 'Tarkistetaan…';
+    action = e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }, 'aria-live': 'polite' },
+      e('div', { className: 'faust-meta', style: { display: 'flex', alignItems: 'center', gap: 'var(--sp-2)' } },
+        e('span', { className: 'faust-spinner faust-spinner--sm', 'aria-hidden': 'true' }),
+        `${what}${step}${found}`),
+      e(Progress, { indeterminate: true, label: 'Tarkistus' }),
+      stopButton);
+  } else if (isLocal) {
     action = e('div', { className: 'faust-meta' }, TEXT.live);
   } else {
-    const stopButton = e('button', { type: 'button', className: 'faust-btn faust-btn--block', onClick: () => controller.stop() },
-      icons.stop({ size: 14 }), TEXT.stop);
-    if (running && runningHere) {
-      const step = running.batches > 0 ? ` osa ${running.batch}/${running.batches}` : '';
-      const found = running.found > 0 ? ` · ${count(running.found, 'havainto')}` : '';
-      action = e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }, 'aria-live': 'polite' },
-        e('div', { className: 'faust-meta', style: { display: 'flex', alignItems: 'center', gap: 'var(--sp-2)' } },
-          e('span', { className: 'faust-spinner faust-spinner--sm', 'aria-hidden': 'true' }),
-          `Tarkistetaan…${step}${found}`),
-        e(Progress, { indeterminate: true, label: 'Tarkistus' }),
-        stopButton);
-    } else if (running) {
+    if (running) {
       action = e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
         e('div', { className: 'faust-meta' }, `Tarkistus on käynnissä luvussa ”${running.chapterTitle}”.`),
         stopButton);
@@ -398,6 +410,16 @@ export function ReviewPanel(props) {
 
   // --- 5 Result of the last run, the controller's notice, the local check's message ---
   const result = [];
+  // The last set of checks, check by check, until the next run or Sulje
+  if (view.set && !running) {
+    const set = describeSet(view.set);
+    result.push(e(Callout, {
+      key: 'set',
+      role: set.kind === 'error' ? 'error' : set.kind === 'warn' ? 'warning' : 'success',
+      title: set.title,
+      actions: e('button', { type: 'button', className: 'faust-btn faust-btn--quiet faust-btn--sm', onClick: () => controller.dismissSet() }, TEXT.close)
+    }, set.lines.map((line, index) => e('div', { key: index }, line))));
+  }
   const last = view.lastRun;
   if (last && !runningHere) {
     const lines = last.lines.map((line, index) => e('div', { key: index }, line));

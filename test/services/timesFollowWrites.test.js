@@ -272,11 +272,15 @@ describe('the wiring of app.js', () => {
   test('the open chapter and the chapter of an analysis are found by id wherever they stand', () => {
     expect(app).toContain('const activeChapter = findChapter(project.structure, activeChapterId) || project.structure[0];');
     expect(app).toContain('if (project.structure.length > 0 && !findChapter(project.structure, activeChapterId)) {');
-    ['analyzeChapterContent', 'quickQualityCheck'].forEach(name => {
-      expect(body(name)).toContain('const chapter = findChapter(project.structure, chapterId);');
-      expect(body(name)).toContain('structure: updateChapter(prev.structure, chapterId, ch => ({');
+    // Analysoi luku and Pika-arvio are checks of Tarkistus since stage P3: the review controller finds their chapter
+    // in the tree (its own walk over children) and writes through the binding below, which is updateChapter's
+    ['analyzeChapterContent', 'quickQualityCheck'].forEach(name => expect(app).not.toContain(name));
+    ['runAnalyze', 'runQuickCheck'].forEach(name => {
+      expect(body(name)).toContain('reviewRef.current.');
       expect(body(name)).not.toMatch(/structure\.(find|map)\(/);
     });
+    expect(body('openChapterFindings')).toContain('const chapter = findChapter(projectRef.current.structure, chapterId);');
+    expect(app).toMatch(/updateChapter: \(chapterId, fn\) => \{\s*setProject\(prev => \(\{ \.\.\.prev, structure: updateChapter\(prev\.structure, chapterId, fn\) \}\)\);/);
     // No write of the open chapter maps the top level only
     expect(app).not.toMatch(/structure\.map\(ch =>\s*\(?ch\.id === (activeChapterId|activeChapter\.id|chapterId)/);
   });

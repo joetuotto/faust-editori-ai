@@ -2878,3 +2878,287 @@ describe('the run', () => {
     expect(result.covered).toEqual([{ from: LONG_CHAPTER.indexOf(PARAGRAPHS[1]), to: LONG_CHAPTER.indexOf(PARAGRAPHS[1]) + PARAGRAPHS[1].length }]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Long-manuscript stage P3: Pika-arvio is a check of this pass. It is sent
+// without reasoning, takes at most three findings of one part and keeps at
+// most five of the whole run; and every run in parts holds one measurement of
+// characters per token (contract amendment A2).
+// ---------------------------------------------------------------------------
+
+describe('Pika-arvio: a check without reasoning and with limits (stage P3)', () => {
+  const quick = check('quick');
+  const { pickAcrossBatches } = RP;
+
+  // Three paragraphs, each long enough to be a part of its own in a tight window, each with three sentences
+  // a model can quote. Finnish with ä, ö and å, inflected forms, a line of dialogue and a typographic dash.
+  const QUICK_PARAGRAPHS = [
+    `Äiti käveli hiljaa keittiöön. Pöydällä oli yhä eilinen sanomalehti. – Missä sinä olit yöllä? hän kysyi. ${filler('aamu', 100)}.`,
+    `Järven jäällä näkyi jälkiä. Öljylamppu paloi mökin ikkunassa. Åke ei sanonut sanaakaan. ${filler('ilta', 100)}.`,
+    `Kirjeessä luki vain päivämäärä. Aino pani sen taskuunsa. Lumi peitti pihan kokonaan. ${filler('talvi', 100)}.`
+  ];
+  const QUICK_CHAPTER = QUICK_PARAGRAPHS.join('\n\n');
+  const QUOTES = [
+    ['Äiti käveli hiljaa keittiöön.', 'Pöydällä oli yhä eilinen sanomalehti.', '– Missä sinä olit yöllä? hän kysyi.'],
+    ['Järven jäällä näkyi jälkiä.', 'Öljylamppu paloi mökin ikkunassa.', 'Åke ei sanonut sanaakaan.'],
+    ['Kirjeessä luki vain päivämäärä.', 'Aino pani sen taskuunsa.', 'Lumi peitti pihan kokonaan.']
+  ];
+  const finding = (quote, note) => `LAINAUS: ${quote}\nHUOMIO: ${note}`;
+  const partOf = (options) => QUICK_PARAGRAPHS.findIndex(paragraph => payloadOf(options) === paragraph);
+  // Every part answers with its three sentences, the most important first
+  const threeEach = (options) => {
+    const part = partOf(options);
+    return answer(QUOTES[part].map((quote, rank) => finding(quote, `Osa ${part + 1}, kohta ${rank + 1}.`)).join('\n\n'));
+  };
+  const runQuick = (params) => startRun({ check: quick, text: QUICK_CHAPTER, ...params });
+
+  describe('the request', () => {
+    test('the rules ask for two lines a finding, at most three findings, no score and EI HAVAINTOJA when nothing needs fixing', () => {
+      const task = buildReviewTask({ check: quick, note: '' });
+      expect(task.role).toBe('Olet kustannustoimittaja. Luet käsikirjoituksen kohdan ja raportoit havaintosi yhdestä asiasta.');
+      expect(task.rules).toEqual([
+        '- Tarkista vain se asia, joka on annettu kohdassa <ohje>. Älä kommentoi mitään muuta.',
+        '- Jokainen havainto on kaksi riviä täsmälleen tässä muodossa:',
+        'LAINAUS: kohta tekstistä sanasta sanaan, enintään 25 sanaa',
+        'HUOMIO: mikä kohdassa on vialla, yksi tai kaksi virkettä',
+        '- Lainaa vain <teksti>-osasta ja täsmälleen niin kuin se on kirjoitettu: samat sanat, sama järjestys, samat välimerkit. Älä lyhennä kolmella pisteellä äläkä yhdistä kahta kohtaa.',
+        '- Jätä tyhjä rivi havaintojen väliin. Älä numeroi, älä käytä lihavointia, älä kirjoita johdantoa tai yhteenvetoa.',
+        '- Älä anna arvosanaa tai pistemäärää äläkä kehu.',
+        '- Jos huomautettavaa ei ole, vastaa vain: EI HAVAINTOJA',
+        '- Enintään 3 havaintoa. Valitse tärkeimmät.',
+        '- Jos ohjeessa on rivi Tahallista, kirjoittaja kertoo siinä, mikä on tarkoituksellista. Älä huomauta niistä asioista.'
+      ]);
+      expect(task.instruction).toBe(`Tarkistus: Pika-arvio\n${quick.instruction}`);
+      expect(task).toMatchObject({ id: 'review', payloadTag: 'teksti', parts: ['style', 'brief'], answerTokens: 1500 });
+      // The author's Tahallista line goes along as with every check
+      expect(buildReviewTask({ check: quick, note: 'Äidin repliikit ovat murretta.' }).instruction)
+        .toBe(`Tarkistus: Pika-arvio\n${quick.instruction}\n\nTahallista: Äidin repliikit ovat murretta.`);
+    });
+
+    test('the rules of the other checks still ask for at most twelve, and a limit never goes over the general one', () => {
+      expect(buildReviewTask({ check: check('cliche') }).rules).toContain('- Enintään 12 havaintoa. Valitse tärkeimmät.');
+      expect(buildReviewTask({ check: { ...OWN_CHECK, maxPerBatch: 4 } }).rules).toContain('- Enintään 4 havaintoa. Valitse tärkeimmät.');
+      for (const odd of [0, -2, 2.5, '3', null, 40]) {
+        expect(buildReviewTask({ check: { ...OWN_CHECK, maxPerBatch: odd } }).rules).toContain('- Enintään 12 havaintoa. Valitse tärkeimmät.');
+      }
+    });
+
+    test('a request of Pika-arvio goes without reasoning: thinking off, temperature 0, and a small reserve on the answer', async () => {
+      const request = fakeRequest(threeEach);
+      await runQuick({ build: fakeBuild({ budgetTokens: 30000, charsPerToken: 2.7 }), request }).done;
+
+      expect(request).toHaveBeenCalledTimes(1);
+      const sent = request.mock.calls[0][0];
+      expect(sent.thinking).toBe('off');
+      expect(sent.temperature).toBe(0);
+      // The visible answer and what is kept for a model that reasons although it was asked not to
+      expect(sent.maxTokens).toBe(REVIEW.ANSWER_TOKENS + REVIEW.QUIET_REASONING_TOKENS);
+      expect(sent.maxTokens).toBe(2500);
+      expect(sent.meta).toMatchObject({ action: 'review', actionLabel: 'Tarkistus: Pika-arvio', instruction: '', chapterId: 'c1', runId: 'run-1' });
+      expect(sent.system).toContain('- Enintään 3 havaintoa. Valitse tärkeimmät.');
+    });
+
+    test('the other checks are sent as before: no thinking field, no temperature, the large reserve', async () => {
+      const request = fakeRequest(() => answer('EI HAVAINTOJA'));
+      await startRun({ check: check('cliche'), text: QUICK_CHAPTER, build: fakeBuild({ budgetTokens: 30000, charsPerToken: 2.7 }), request }).done;
+      const sent = request.mock.calls[0][0];
+      expect(sent).not.toHaveProperty('thinking');
+      expect(sent).not.toHaveProperty('temperature');
+      expect(sent.maxTokens).toBe(REVIEW.ANSWER_TOKENS + REVIEW.REASONING_TOKENS);
+    });
+
+    test('in a small window the reserve is at most half of the room, as for the other checks', () => {
+      const plan = planReview({ check: quick, text: QUICK_CHAPTER, build: fakeBuild({ budgetTokens: 400, charsPerToken: 3 }), deps });
+      expect(plan.task.answerTokens).toBe(1500 + 200);
+      const roomy = planReview({ check: quick, text: QUICK_CHAPTER, build: fakeBuild({ budgetTokens: 30000, charsPerToken: 2.7 }), deps });
+      expect(roomy.task.answerTokens).toBe(2500);
+      // Without a budget from the builder: the whole reserve
+      expect(planReview({ check: quick, text: QUICK_CHAPTER, build: fakeBuild(), deps }).task.answerTokens).toBe(2500);
+    });
+  });
+
+  describe('the whole chapter', () => {
+    test('a selection is ignored: every part of the chapter is planned and read', async () => {
+      const start = QUICK_CHAPTER.indexOf('Öljylamppu');
+      const plan = planReview({ check: quick, text: QUICK_CHAPTER, range: { from: start, to: start + 10 }, build: fakeBuild(TIGHT), deps });
+      expect(plan.batches.map(batch => batch.text)).toEqual(QUICK_PARAGRAPHS);
+      // The same selection limits another check to its lines
+      expect(planReview({ check: check('cliche'), text: QUICK_CHAPTER, range: { from: start, to: start + 10 }, build: fakeBuild(TIGHT), deps })
+        .batches.map(batch => batch.text)).toEqual([QUICK_PARAGRAPHS[1]]);
+
+      const request = fakeRequest(() => answer('EI HAVAINTOJA'));
+      const result = await runQuick({ range: { from: start, to: start + 10 }, request }).done;
+      expect(request.mock.calls.map(call => payloadOf(call[0]))).toEqual(QUICK_PARAGRAPHS);
+      expect(result.covered).toEqual([
+        { from: 0, to: QUICK_PARAGRAPHS[0].length },
+        { from: QUICK_CHAPTER.indexOf(QUICK_PARAGRAPHS[1]), to: QUICK_CHAPTER.indexOf(QUICK_PARAGRAPHS[1]) + QUICK_PARAGRAPHS[1].length },
+        { from: QUICK_CHAPTER.indexOf(QUICK_PARAGRAPHS[2]), to: QUICK_CHAPTER.length }
+      ]);
+    });
+
+    test('EI HAVAINTOJA from every part is a finished run without findings, not a failure', async () => {
+      const request = fakeRequest(() => answer('EI HAVAINTOJA'));
+      const result = await runQuick({ request }).done;
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(result).toMatchObject({ outcome: 'ok', batches: 3, done: 3, failed: [], drafts: [], unlocated: 0, message: null });
+      // Also with a full stop, in lower case or in bold, as models write it
+      for (const form of ['EI HAVAINTOJA.', 'Ei havaintoja', '**EI HAVAINTOJA**']) {
+        const again = await runQuick({ text: QUICK_PARAGRAPHS[0], request: fakeRequest([answer(form)]) }).done;
+        expect(again).toMatchObject({ outcome: 'ok', drafts: [], failed: [] });
+      }
+    });
+
+    test('a quote the model wrote with a plain hyphen is placed at the text\'s dialogue dash, with the text\'s own characters', async () => {
+      const request = fakeRequest([answer(finding('- Missä sinä olit yöllä? hän kysyi.', 'Repliikki ja johtolause sanovat saman asian.'))]);
+      const result = await runQuick({ text: QUICK_PARAGRAPHS[0], request }).done;
+      expect(result.drafts).toHaveLength(1);
+      expect(result.drafts[0]).toMatchObject({ located: true, approx: false, quote: '– Missä sinä olit yöllä? hän kysyi.', suggestion: null });
+      expect(QUICK_PARAGRAPHS[0].slice(result.drafts[0].from, result.drafts[0].to)).toBe('– Missä sinä olit yöllä? hän kysyi.');
+    });
+
+    test('an answer that is neither findings nor EI HAVAINTOJA is a failed part, as with every check', async () => {
+      const result = await runQuick({ text: QUICK_PARAGRAPHS[0], request: fakeRequest([answer('Teksti on kokonaisuutena sujuvaa ja hyvin kirjoitettua.')]) }).done;
+      expect(result.outcome).toBe('failed');
+      expect(result.failed[0]).toMatchObject({ reason: 'unparsed', message: 'Mallin vastausta ei voitu tulkita. Se ei ollut pyydetyssä muodossa.' });
+    });
+  });
+
+  describe('the limits', () => {
+    test('at most three findings are taken of one answer, the first three', async () => {
+      const five = [...QUOTES[0], 'aamu10 aamu11 aamu12', 'aamu20 aamu21 aamu22']
+        .map((quote, index) => finding(quote, `Kohta ${index + 1}.`)).join('\n\n');
+      const result = await runQuick({ text: QUICK_PARAGRAPHS[0], request: fakeRequest([answer(five)]) }).done;
+      expect(result.outcome).toBe('ok');
+      expect(result.drafts.map(draft => draft.quote)).toEqual(QUOTES[0]);
+      expect(result.drafts.map(draft => draft.note)).toEqual(['Kohta 1.', 'Kohta 2.', 'Kohta 3.']);
+      expect(result.drafts.every(draft => draft.located && !draft.approx)).toBe(true);
+      // Another check takes all five of the same answer
+      const cliche = await startRun({ check: check('cliche'), text: QUICK_PARAGRAPHS[0], request: fakeRequest([answer(five)]) }).done;
+      expect(cliche.drafts).toHaveLength(5);
+    });
+
+    test('nine findings of three parts: five are kept, every part\'s first and then the first two parts\' second', async () => {
+      const progress = [];
+      const request = fakeRequest(threeEach);
+      const result = await runQuick({ request, onProgress: (step) => progress.push(step) }).done;
+
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(result).toMatchObject({ outcome: 'ok', batches: 3, done: 3, unlocated: 0 });
+      // In the order of the text
+      expect(result.drafts.map(draft => draft.note)).toEqual([
+        'Osa 1, kohta 1.', 'Osa 1, kohta 2.', 'Osa 2, kohta 1.', 'Osa 2, kohta 2.', 'Osa 3, kohta 1.'
+      ]);
+      expect(result.drafts.map(draft => draft.quote)).toEqual([QUOTES[0][0], QUOTES[0][1], QUOTES[1][0], QUOTES[1][1], QUOTES[2][0]]);
+      expect(result.drafts.map(draft => QUICK_CHAPTER.slice(draft.from, draft.to))).toEqual(result.drafts.map(draft => draft.quote));
+      // The count shown while the run goes on never passes the limit
+      expect(progress.map(step => step.found)).toEqual([0, 3, 5, 5]);
+      // The whole chapter was read all the same
+      expect(result.covered).toHaveLength(3);
+    });
+
+    test('a finding with a place goes before one without when the limit cuts', async () => {
+      // The second part's first quote is not in the text (a paraphrase): Ö → O, another word
+      const request = fakeRequest((options) => {
+        const part = partOf(options);
+        const quotes = part === 1 ? ['Jarven jaalla oli jalkia kaikkialla.', QUOTES[1][1], QUOTES[1][2]] : QUOTES[part];
+        return answer(quotes.map((quote, rank) => finding(quote, `Osa ${part + 1}, kohta ${rank + 1}.`)).join('\n\n'));
+      });
+      const result = await runQuick({ request }).done;
+      expect(result.drafts).toHaveLength(5);
+      expect(result.drafts.every(draft => draft.located)).toBe(true);
+      expect(result.unlocated).toBe(0);
+      // Rank by rank over the findings that have a place: 1.1 and 3.1, then 1.2, 2.2 and 3.2
+      expect(result.drafts.map(draft => draft.note)).toEqual([
+        'Osa 1, kohta 1.', 'Osa 1, kohta 2.', 'Osa 2, kohta 2.', 'Osa 3, kohta 1.', 'Osa 3, kohta 2.'
+      ]);
+    });
+
+    test('under the limit everything is kept, the finding without a place too, and it is counted', async () => {
+      const request = fakeRequest([answer([finding(QUOTES[0][0], 'Löytyy.'), finding('Tätä virkettä ei ole tekstissä lainkaan.', 'Ei löydy.')].join('\n\n'))]);
+      const result = await runQuick({ text: QUICK_PARAGRAPHS[0], request }).done;
+      expect(result.drafts.map(draft => [draft.note, draft.located])).toEqual([['Löytyy.', true], ['Ei löydy.', false]]);
+      expect(result.unlocated).toBe(1);
+      expect(result.drafts[1]).toMatchObject({ quote: 'Tätä virkettä ei ole tekstissä lainkaan.', from: null, to: null });
+    });
+
+    test('a failed part does not stop the others: partial, with the findings of the parts that answered', async () => {
+      const request = fakeRequest((options, index) => (index === 1 ? failure('http_502', 'Yhdyskäytävä ei vastannut (502).') : threeEach(options)));
+      const result = await runQuick({ request }).done;
+      expect(result).toMatchObject({ outcome: 'partial', batches: 3, done: 3, message: 'Yhdyskäytävä ei vastannut (502).' });
+      expect(result.drafts.map(draft => draft.note)).toEqual([
+        'Osa 1, kohta 1.', 'Osa 1, kohta 2.', 'Osa 1, kohta 3.', 'Osa 3, kohta 1.', 'Osa 3, kohta 2.'
+      ]);
+    });
+
+    test('pickAcrossBatches goes across the parts rank by rank and gives the kept ones back in the order of the text', () => {
+      const entry = (batch, rank, located = true) => ({ draft: { id: `${batch}.${rank}`, located }, batch, rank });
+      const idsOf = (drafts) => drafts.map(draft => draft.id);
+      const nine = [0, 1, 2].flatMap(batch => [0, 1, 2].map(rank => entry(batch, rank)));
+
+      expect(idsOf(pickAcrossBatches(nine, 5))).toEqual(['0.0', '0.1', '1.0', '1.1', '2.0']);
+      expect(idsOf(pickAcrossBatches(nine, 3))).toEqual(['0.0', '1.0', '2.0']);
+      expect(idsOf(pickAcrossBatches(nine, 9))).toEqual(nine.map(item => item.draft.id));
+      expect(idsOf(pickAcrossBatches(nine, 20))).toEqual(nine.map(item => item.draft.id));
+      // The input order does not matter, and the input is not changed
+      const shuffled = nine.slice().reverse();
+      expect(idsOf(pickAcrossBatches(shuffled, 5))).toEqual(['0.0', '0.1', '1.0', '1.1', '2.0']);
+      expect(shuffled[0].draft.id).toBe('2.2');
+      // One part with many findings: its own order
+      expect(idsOf(pickAcrossBatches([entry(0, 0), entry(0, 1), entry(0, 2), entry(0, 3)], 2))).toEqual(['0.0', '0.1']);
+      // Without a place last
+      expect(idsOf(pickAcrossBatches([entry(0, 0, false), entry(0, 1), entry(1, 0), entry(1, 1, false)], 2))).toEqual(['0.1', '1.0']);
+      // No limit, or nothing to pick
+      expect(idsOf(pickAcrossBatches(nine, 0))).toEqual(nine.map(item => item.draft.id));
+      expect(pickAcrossBatches([], 5)).toEqual([]);
+      expect(pickAcrossBatches(null, 5)).toEqual([]);
+    });
+
+    test('a check without the limits keeps every finding of every part', async () => {
+      const result = await startRun({ check: check('cliche'), text: QUICK_CHAPTER, request: fakeRequest(threeEach) }).done;
+      expect(result.drafts).toHaveLength(9);
+    });
+  });
+
+  describe('one measurement of characters per token for the whole run', () => {
+    // The context session reports the measurement it counted with in `budget` and takes one back as `measure`
+    const sessionBuild = () => {
+      let calls = 0;
+      return fakeBuild(() => {
+        calls += 1;
+        // The client's own measurement moves with every answer: 3.0 at the plan, another number at every part
+        return { budgetTokens: 400, charsPerToken: 3, budget: { charsPerToken: 3 + (calls - 1) * 0.4, calibrated: calls > 1 } };
+      });
+    };
+
+    test('the plan keeps the measurement its room was counted with', () => {
+      const plan = planReview({ check: quick, text: QUICK_CHAPTER, build: sessionBuild(), deps });
+      expect(plan.measure).toEqual({ charsPerToken: 3, calibrated: false });
+      // A builder that reports none: nothing to hold
+      expect(planReview({ check: quick, text: QUICK_CHAPTER, build: fakeBuild(TIGHT), deps }).measure).toBeNull();
+      for (const odd of [{ budget: null }, { budget: {} }, { budget: { charsPerToken: 0 } }, { budget: { charsPerToken: 'x' } }]) {
+        expect(planReview({ check: quick, text: QUICK_CHAPTER, build: fakeBuild({ ...TIGHT, ...odd }), deps }).measure).toBeNull();
+      }
+    });
+
+    test('every part is built with the plan\'s measurement, whatever the client measures meanwhile', async () => {
+      const build = sessionBuild();
+      await runQuick({ build, request: fakeRequest(threeEach) }).done;
+      // The probe is built without one; the three parts with the probe's
+      expect(build).toHaveBeenCalledTimes(4);
+      expect(build.mock.calls[0]).toHaveLength(1);
+      expect(build.mock.calls.slice(1).map(call => call[1])).toEqual([
+        { charsPerToken: 3, calibrated: false }, { charsPerToken: 3, calibrated: false }, { charsPerToken: 3, calibrated: false }
+      ]);
+    });
+
+    test('so is every part of the other checks; a builder without a measurement is called with the task alone', async () => {
+      const build = sessionBuild();
+      await startRun({ check: check('filler'), build, request: fakeRequest(answerByParagraph) }).done;
+      expect(build.mock.calls.slice(1).map(call => call[1])).toEqual(Array(3).fill({ charsPerToken: 3, calibrated: false }));
+
+      const plain = fakeBuild(TIGHT);
+      await startRun({ check: check('filler'), build: plain, request: fakeRequest(answerByParagraph) }).done;
+      expect(plain.mock.calls.every(call => call.length === 1)).toBe(true);
+    });
+  });
+});

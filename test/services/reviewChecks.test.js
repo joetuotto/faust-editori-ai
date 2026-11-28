@@ -4,9 +4,12 @@
 const {
   BUILTIN_CHECKS,
   DEFAULT_CHECK_IDS,
+  QUICK_CHECK_ID,
+  ANALYSIS_LEFT_OUT,
   GROUP_LABELS,
   CUSTOM_LIMITS,
   checksFor,
+  analysisChecks,
   findCheck,
   describeCheck,
   makeCustomCheck,
@@ -30,6 +33,7 @@ describe('the built-in checks', () => {
       ['avoid-words', 'local', 'Vältettävät sanat'],
       ['long-sentences', 'local', 'Pitkät virkkeet'],
       ['typography-questions', 'local', 'Typografian kysymykset'],
+      ['quick', 'model', 'Pika-arvio'],
       ['filler', 'model', 'Täytesanat'],
       ['cliche', 'model', 'Kliseet'],
       ['dialogue', 'model', 'Dialogi'],
@@ -78,20 +82,21 @@ describe('the built-in checks', () => {
     expect(byId('paragraph-point').instruction).toBe('Etsi kappaleet, joissa ei ole yhtä selvää pääasiaa: kappale käsittelee kahta asiaa, pääasia tulee vasta lopussa tai sitä ei sanota lainkaan. Lainaa kappaleen ensimmäinen virke ja kerro huomiossa yhdellä virkkeellä, mikä kappaleen pääasia näyttää olevan.');
   });
 
-  test('fiction defaults are täytesanat, kliseet, dialogi after the three local checks, jatkuvuus last', () => {
-    // "Last" among the checks that look for faults: the reading feedback was added after it
+  test('fiction defaults are pika-arvio, täytesanat, kliseet, dialogi after the three local checks, jatkuvuus last', () => {
+    // "Last" among the checks that look for faults: the reading feedback was added after it.
+    // Pika-arvio heads the model checks since the long-manuscript stage P3.
     expect(DEFAULT_CHECK_IDS.fiction).toEqual([
-      'avoid-words', 'long-sentences', 'typography-questions', 'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback'
+      'avoid-words', 'long-sentences', 'typography-questions', 'quick', 'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback'
     ]);
     expect(ids(groupOf(checksFor('fiction'), 'local'))).toEqual(['avoid-words', 'long-sentences', 'typography-questions']);
-    expect(ids(groupOf(checksFor('fiction'), 'model'))).toEqual(['filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback']);
+    expect(ids(groupOf(checksFor('fiction'), 'model'))).toEqual(['quick', 'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback']);
   });
 
-  test('nonfiction defaults are väite ilman lähdettä, termin vaihtelu, kappaleen pääasia', () => {
+  test('nonfiction defaults are pika-arvio, väite ilman lähdettä, termin vaihtelu, kappaleen pääasia', () => {
     expect(DEFAULT_CHECK_IDS.nonfiction).toEqual([
-      'avoid-words', 'long-sentences', 'typography-questions', 'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback'
+      'avoid-words', 'long-sentences', 'typography-questions', 'quick', 'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback'
     ]);
-    expect(ids(groupOf(checksFor('nonfiction'), 'model'))).toEqual(['unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback']);
+    expect(ids(groupOf(checksFor('nonfiction'), 'model'))).toEqual(['quick', 'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback']);
   });
 
   test('the reading feedback check is last in both default lists and has feedback true', () => {
@@ -112,6 +117,61 @@ describe('the built-in checks', () => {
   test('every default id names a built-in check', () => {
     for (const list of Object.values(DEFAULT_CHECK_IDS)) {
       for (const id of list) expect(byId(id)).toBeDefined();
+    }
+  });
+});
+
+// Long-manuscript stage P3: the two analyses of the toolbar are checks of this table
+describe('Pika-arvio and the set of Analysoi luku', () => {
+  test('quick is a model check of both project types, named Pika-arvio, without a suggestion and without a score', () => {
+    const quick = byId('quick');
+    expect(QUICK_CHECK_ID).toBe('quick');
+    expect(quick).toMatchObject({ kind: 'model', builtin: true, suggest: false, label: 'Pika-arvio' });
+    expect(quick.types).toEqual(['fiction', 'nonfiction']);
+    expect(quick.description).toBe('Malli lukee koko luvun ja näyttää enintään viisi kohtaa, jotka eniten kaipaavat korjaamista. Ei arvosanaa.');
+    expect(quick).not.toHaveProperty('feedback');
+    expect(findCheck('quick')).toBe(quick);
+  });
+
+  test('it reads the whole chapter without reasoning: three findings a part at most, five in all', () => {
+    expect(byId('quick')).toMatchObject({ wholeChapter: true, thinking: 'off', maxPerBatch: 3, maxFindings: 5 });
+    // No other built-in check carries these limits
+    for (const check of BUILTIN_CHECKS.filter(entry => entry.id !== 'quick')) {
+      expect(check).not.toHaveProperty('thinking');
+      expect(check).not.toHaveProperty('maxPerBatch');
+      expect(check).not.toHaveProperty('maxFindings');
+      expect(check).not.toHaveProperty('wholeChapter');
+    }
+  });
+
+  test('its instruction asks for the three passages that most need fixing, with quotes, and lets the model find nothing', () => {
+    const { instruction } = byId('quick');
+    expect(instruction).toMatch(/^Etsi tästä tekstistä enintään kolme kohtaa, jotka eniten kaipaavat korjaamista, tärkein ensin\. Lainaa jokainen kohta/);
+    // Emphasis markers reach the model as they are typed (**sana**, _sana_): a trial run reported them as a fault
+    expect(instruction).toContain('Makuasia ei ole ongelma, eivätkä tekstin muotoilumerkit (tähdet ja alaviivat sanan ympärillä) ole virheitä.');
+    expect(instruction).toMatch(/Hyvässä tekstissä korjattavaa ei aina ole\. Jos mikään kohta ei selvästi kaipaa korjaamista, vastaa EI HAVAINTOJA\. Älä keksi huomautettavaa äläkä kirjoita havaintoa kohdasta, joka on kunnossa\.$/);
+    // No score is asked for, in any wording
+    expect(instruction).not.toMatch(/arvosana|pistemäär|pisteet|asteikolla|\d\s*[–-]\s*10|\/10/i);
+    expect(instruction.length).toBeLessThanOrEqual(CUSTOM_LIMITS.instructionMax);
+  });
+
+  test('Analysoi luku runs the model checks of the project type\'s default set, the reading feedback last', () => {
+    expect(ids({ checks: analysisChecks('fiction') })).toEqual(['filler', 'cliche', 'dialogue', 'reading-feedback']);
+    expect(ids({ checks: analysisChecks('nonfiction') })).toEqual(['unsourced-claim', 'term-variation', 'paragraph-point', 'reading-feedback']);
+    for (const type of [undefined, null, '', 'poetry']) expect(analysisChecks(type)).toEqual(analysisChecks('fiction'));
+    // The check objects of the table themselves: what the picker and the stored findings name
+    for (const check of analysisChecks('fiction')) expect(byId(check.id)).toBe(check);
+  });
+
+  test('the set leaves out the checks that work without a model, Pika-arvio and (until stage P5) Jatkuvuus', () => {
+    expect(ANALYSIS_LEFT_OUT).toEqual(['quick', 'continuity']);
+    expect(Object.isFrozen(ANALYSIS_LEFT_OUT)).toBe(true);
+    for (const type of ['fiction', 'nonfiction']) {
+      const set = analysisChecks(type);
+      expect(set.every(check => check.kind === 'model')).toBe(true);
+      // Everything else of the default set is in it, in the default order
+      const expected = DEFAULT_CHECK_IDS[type].filter(id => byId(id).kind !== 'local' && !ANALYSIS_LEFT_OUT.includes(id));
+      expect(set.map(check => check.id)).toEqual(expected);
     }
   });
 });
@@ -142,9 +202,9 @@ describe('checksFor', () => {
   });
 
   test('checksFor with continuity false leaves Jatkuvuus out', () => {
-    expect(ids(groupOf(checksFor('fiction', { continuity: false }), 'model'))).toEqual(['filler', 'cliche', 'dialogue', 'reading-feedback']);
+    expect(ids(groupOf(checksFor('fiction', { continuity: false }), 'model'))).toEqual(['quick', 'filler', 'cliche', 'dialogue', 'reading-feedback']);
     expect(ids(groupOf(checksFor('nonfiction', { continuity: false }), 'model')))
-      .toEqual(['unsourced-claim', 'term-variation', 'paragraph-point', 'reading-feedback']);
+      .toEqual(['quick', 'unsourced-claim', 'term-variation', 'paragraph-point', 'reading-feedback']);
   });
 
   test('an unknown project type is treated as fiction', () => {

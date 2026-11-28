@@ -19,9 +19,9 @@ import { modelLabel } from './src/services/format.fi.js';
 // failureReason: the reason in '<Toiminto> epäonnistui: <syy>.'; asIsNotice: a stop, the switch and
 // the wire guard shown as they are (R-21); bookRunPlan: Magnum Opus without "Ei tekoälylle" chapters;
 // sentTarget / placeSentText: an old path's result goes back to the text it was made for (R-18, R-19);
-// answerLanguageRule: the old prompts' answer language (menu spec D.7); summaryFields: the AI summary
-// of Analysoi luku next to the author's own; chapterOutline: what Magnum Opus is told about a chapter
-import { failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText, answerLanguageRule, summaryFields, chapterOutline } from './src/services/ai/oldPaths.js';
+// answerLanguageRule: the old prompts' answer language (menu spec D.7); chapterOutline: what Magnum Opus
+// is told about a chapter
+import { failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText, answerLanguageRule, chapterOutline } from './src/services/ai/oldPaths.js';
 // When a chapter's text and its summary last changed (stampEdits, in the project setter) and the chapter
 // tree: a chapter is found by its id also under another chapter (long-manuscript stage P1)
 import { stampEdits, summaryState, flatChapters, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
@@ -67,6 +67,16 @@ import { CodexPanel, CopyToCodexButton } from './src/components/CodexPanel.js';
 import { ReviewPanel } from './src/components/ReviewPanel.js';
 import { ReviewCheckDialog, saveCustomCheck } from './src/components/ReviewCheckDialog.js';
 import { createDefaultReviewController } from './src/services/review/reviewController.js';
+// Analysoi luku and Pika-arvio are checks of Tarkistus (long-manuscript stage P3): the set and the check they
+// run, what their sigils and results say, the result of Pika-arvio under its sigil, and what stands where a
+// chapter's score used to (an old score as Vanha arvio, else the number of open findings as a link)
+import { analysisChecks, findCheck, QUICK_CHECK_ID } from './src/services/review/reviewChecks.js';
+import {
+  REVIEW_TEXT, analysisTip, quickTip, sigilTip, waitNotice, quickReport, quickDoneNotice, analysisReport, preferredCheckId
+} from './src/services/review/chapterReview.js';
+import { projectKind } from './src/services/story/codex.js';
+import { QuickCheckResult } from './src/components/QuickCheckResult.js';
+import { ChapterReviewBadge, OldAdviceSection } from './src/components/ChapterReviewBadge.js';
 import {
   TextPromptDialog, ConfirmDialog, ShortcutsDialog, ExportDialog, CollectionDialog,
   shortcut, shortcutKeys, count, countParts
@@ -163,7 +173,6 @@ const LABELS = {
   threadStatus: { planned: 'Suunniteltu', active: 'Avoin', open: 'Avoin', developing: 'Kehittyvä', resolved: 'Ratkaistu', abandoned: 'Hylätty' },
   priority: { critical: 'Kriittinen', high: 'Suuri', medium: 'Tavallinen', low: 'Pieni', info: 'Tiedoksi' },
   severity: { critical: 'Vakavia', high: 'Tärkeitä', medium: 'Lieviä', low: 'Lieviä' },
-  tempo: { slow: 'hidas', medium: 'keskinopea', fast: 'nopea' },
   placeType: {
     home: 'Koti', city: 'Kaupunki', nature: 'Luonto', building: 'Rakennus',
     vehicle: 'Ajoneuvo', fantasy: 'Fantasiamaailma', other: 'Muu'
@@ -349,42 +358,12 @@ const createDefaultProject = () => ({
       synopsisManual: '', // User override
 
       notes: '',     // Research notes, ideas
-      notesAI: {
-        characterMentions: [],  // AI-detected characters
-        locations: [],          // AI-detected places
-        timeframe: '',          // AI-detected time
-        mood: '',               // AI-analyzed mood
-        themes: [],             // AI-detected themes
-        continuityIssues: []    // AI-found problems
-      },
 
-      // Status & Quality
+      // Status. The fields the old analyses wrote (notesAI, aiQuality, structureHints, pacing) are no longer
+      // made for a new chapter: nothing writes them since the long-manuscript stage P3, and an old file's
+      // values are read as they are (src/services/review/chapterReview.js).
       status: 'draft', // draft, revised, final
       noAI: false,     // Ei tekoälylle: the text and summary go to no model
-      aiQuality: {
-        score: 0,              // 0-10 AI quality rating
-        lastAnalyzed: null,
-        issues: [],            // [{type, severity, msg}]
-        strengths: [],         // What's good
-        suggestions: [],       // How to improve
-        readiness: 'draft'     // AI recommendation
-      },
-
-      // Structure hints
-      structureHints: {
-        shouldBeSplit: false,       // AI suggests splitting
-        suggestedSceneBreaks: [],   // Positions for scene breaks
-        relatedChapters: [],        // Similar content elsewhere
-        missingTransition: false    // Needs better flow
-      },
-
-      // Pacing
-      pacing: {
-        speed: 'medium',      // slow, medium, fast (AI-analyzed)
-        tension: 0,           // 0-10
-        wordDensity: 0,       // words per concept
-        dialogueRatio: 0      // % dialogue vs narrative
-      },
 
       label: '',     // User-defined label/color
       color: '',     // For corkboard view
@@ -921,7 +900,6 @@ function FAUSTApp() {
   };
   const codexDraftsPending = () => [codexDraftsRef, summaryDraftsRef].some(ref => !!(ref.current && ref.current.pending()));
   const callAIRef = useRef(null);             // the callAIWithMode of the latest render, for long-lived services
-  const refusalRef = useRef(null);            // the last old request that main refused or stopped, see asIsNotice
   const menuHandlerRef = useRef(null);        // see the menu handler
   const quickEditRef = useRef(null);          // Pikamuokkaus (Cmd+K): the quick-edit controller, created below
   // Kielenhuolto's suspect-word guard: Voikko, else the system spell checker, else none (refreshed at start)
@@ -1510,8 +1488,9 @@ function FAUSTApp() {
   // then, the result is a notification that stays until closed instead. Never both, and never a popover
   // at the fallback place: an open result closes when its tile loses its box or the chapter changes.
   const resultPop = usePopover();
-  // { kind: 'quick', chapterId, score, suggestions } or { kind: 'summary', chapterId }: the summary's popover draws the
-  // proposal the chapter holds (stage P2), so it has nothing to carry but the chapter
+  // { kind: 'quick', chapterId, found, warning } or { kind: 'summary', chapterId }. Neither carries its content:
+  // the quick check's popover draws the findings the chapter holds (stage P3) and the summary's the proposal
+  // the chapter holds (stage P2)
   const [sigilResult, setSigilResult] = useState(null);
   // Tee tiivistelmä's notices that stay until closed, kept by kind and chapter so that none outlives what it speaks
   // of (chapterNotices.js). All of them go when another project opens.
@@ -1521,6 +1500,18 @@ function FAUSTApp() {
   const summaryNoticesRef = useRef(null);
   if (!summaryNoticesRef.current) summaryNoticesRef.current = createChapterNotices();
   const summaryNotices = summaryNoticesRef.current;
+  // The same for Pika-arvio and Analysoi luku (stage P3), by chapter:
+  //   'quick'     a finished Pika-arvio that could not open its popover, or a failed one: goes when the chapter's
+  //               next Pika-arvio starts
+  //   'analysis'  an Analysoi luku that failed or was cut short, or one that ended with findings while another
+  //               chapter was open: goes when the chapter's next one starts
+  const reviewNoticesRef = useRef(null);
+  if (!reviewNoticesRef.current) reviewNoticesRef.current = createChapterNotices();
+  const reviewNotices = reviewNoticesRef.current;
+  // Näytä of such a notice is pressed long after the render that made it: the author has opened another
+  // chapter or entered focus mode since. The press calls the openChapterFindings of the newest render.
+  const openFindingsRef = useRef(null);
+  const showFindingsAction = (chapterId) => ({ label: REVIEW_TEXT.show, onClick: () => openFindingsRef.current(chapterId) });
   useEffect(() => {
     summaryNotices.list('accepted').forEach(({ chapterId, data }) => {
       if (!sameSummary(findChapter(project.structure, chapterId), data)) summaryNotices.close('accepted', chapterId);
@@ -1533,11 +1524,18 @@ function FAUSTApp() {
       sigilBarRef.current.querySelector(`[aria-label="${kind === 'quick' ? 'Pika-arvio' : 'Tee tiivistelmä'}"]`);
     return tile && tile.getClientRects().length > 0 ? tile : null;
   };
-  const formatScore = (score) => Number(score).toLocaleString('fi-FI', { maximumFractionDigits: 1 });
   const showSigilResult = (result) => {
     if (liveContentRef.current.chapterId !== result.chapterId || !sigilTile(result.kind)) {
       if (result.kind === 'quick') {
-        notify('success', `Pika-arvio valmis. Laatuarvio: ${formatScore(result.score)}/10.`, { duration: 0 });
+        // The findings are in the chapter: the notice says how many, and Näytä opens them in Tarkistus. A run
+        // that read only a part of the chapter says so here too (result.warning)
+        const chapter = findChapter(projectRef.current.structure, result.chapterId);
+        const done = quickDoneNotice(result, chapter && chapter.title);
+        reviewNotices.put('quick', result.chapterId, notify(done.kind, done.text, {
+          detail: done.detail,
+          duration: 0,
+          action: result.found > 0 ? showFindingsAction(result.chapterId) : undefined
+        }));
       } else {
         // The proposal is in the chapter: the notice says where the author decides about it
         const chapter = findChapter(projectRef.current.structure, result.chapterId);
@@ -2392,6 +2390,8 @@ function FAUSTApp() {
     reviewRef.current.reset();
     // So do the notices of Tee tiivistelmä: a summary that waits in one of its chapters, a failed run, an offer to undo
     summaryNotices.closeAll();
+    // and those of Pika-arvio and Analysoi luku
+    reviewNotices.closeAll();
     // Uusi hahmo and Suunnittele hahmot hold the previous project's plan, answers and profile: they close, and a
     // request still running for them is dropped (its run number goes stale). Hahmot goes back to its list.
     resetCharacterBuilder();
@@ -2630,14 +2630,6 @@ function FAUSTApp() {
       synopsisManual: '',
 
       notes: '',
-      notesAI: {
-        characterMentions: [],
-        locations: [],
-        timeframe: '',
-        mood: '',
-        themes: [],
-        continuityIssues: []
-      },
 
       status: 'plan', // plan, draft, revision, final
       noAI: false, // Ei tekoälylle
@@ -2647,29 +2639,6 @@ function FAUSTApp() {
 
       // Annotations array for margin notes, highlights, and AI suggestions
       annotations: [],
-
-      aiQuality: {
-        score: 0,
-        lastAnalyzed: null,
-        issues: [],
-        strengths: [],
-        suggestions: [],
-        readiness: 'draft'
-      },
-
-      structureHints: {
-        shouldBeSplit: false,
-        suggestedSceneBreaks: [],
-        relatedChapters: [],
-        missingTransition: false
-      },
-
-      pacing: {
-        speed: 'medium',
-        tension: 0,
-        wordDensity: 0,
-        dialogueRatio: 0
-      },
 
       label: '',
       color: '',
@@ -2815,8 +2784,6 @@ function FAUSTApp() {
 
     // Call Claude API
     const response = await window.electronAPI.claudeAPI(apiParams);
-    // A stop, the switch or the wire guard: the three analyses show it as it is (R-21)
-    if (response && response.success === false) refusalRef.current = asIsNotice(response.error);
 
     // Track cost with CostOptimizer: a request that was answered (a refusal, a stop or a failure sent
     // nothing that can be counted), under the source and the model it really used. apiParams.model is
@@ -2964,167 +2931,14 @@ ${answerLanguageRule(project.language, [])}`;
     }
   };
 
-  // AI Editor Analysis - Analyze chapter/scene content
-  const analyzeChapterContent = async (chapterId) => {
-    if (!window.electronAPI) {
-      console.error('[AI Editor] Electron API not available');
-      return null;
-    }
-
-    const chapter = findChapter(project.structure, chapterId);
-    if (!chapter || !chapter.content || chapter.content.trim().length < 50) {
-      console.log('[AI Editor] Chapter too short to analyze');
-      return null;
-    }
-
-    // The author's [TODO: …] notes are not text to analyse (report section 5, as in every read-only context)
-    const prompt = `You are an expert writing analyst. Analyze this text comprehensively.
-
-TEXT:
-${stripTodos(chapter.content)}
-
-PROJECT CONTEXT:
-- Characters: ${project.characters.map(c => c.name).join(', ')}
-- Genre: ${project.genre}
-
-Provide detailed analysis in JSON format:
-{
-  "synopsis": "Brief 2-3 sentence summary",
-  "notesAI": {
-    "characterMentions": ["character names found"],
-    "locations": ["places mentioned"],
-    "timeframe": "when this takes place",
-    "mood": "overall emotional tone",
-    "themes": ["themes present"],
-    "continuityIssues": ["any contradictions or issues"]
-  },
-  "aiQuality": {
-    "score": 7.5,
-    "issues": [
-      {"type": "pacing", "severity": "medium", "msg": "Middle section drags"},
-      {"type": "dialogue", "severity": "low", "msg": "Some dialogue feels unnatural"}
-    ],
-    "strengths": ["What works well"],
-    "suggestions": ["How to improve"],
-    "readiness": "draft|needs-revision|ready-for-review|final"
-  },
-  "structureHints": {
-    "shouldBeSplit": false,
-    "suggestedSceneBreaks": [],
-    "relatedChapters": [],
-    "missingTransition": false
-  },
-  "pacing": {
-    "speed": "slow|medium|fast",
-    "tension": 7,
-    "wordDensity": 15.5,
-    "dialogueRatio": 0.35
-  }
-}
-
-Return ONLY valid JSON.
-${answerLanguageRule(project.language, ['type', 'severity', 'readiness', 'speed'])}`;
-
-    try {
-      console.log('[AI Editor] Analyzing chapter:', chapterId);
-      // Use Polish mode for analysis (precision over creativity). The answer is a long JSON
-      // object and a reasoning model spends part of max_tokens before it: room for both
-      const result = await callAIWithMode(prompt, { temperature: 0.3, max_tokens: 8000 });
-
-      if (result.success) {
-        try {
-          let data = result.data.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-          const analysis = JSON.parse(data);
-
-          // Update chapter with AI analysis
-          setProject(prev => ({
-            ...prev,
-            structure: updateChapter(prev.structure, chapterId, ch => ({
-              ...ch,
-              ...summaryFields(ch, analysis.synopsis),
-              notesAI: analysis.notesAI,
-              aiQuality: {
-                ...analysis.aiQuality,
-                lastAnalyzed: new Date().toISOString()
-              },
-              structureHints: analysis.structureHints,
-              pacing: analysis.pacing
-            }))
-          }));
-
-          setUnsavedChanges(true);
-          console.log('[AI Editor] Analysis complete:', analysis);
-          return analysis;
-        } catch (parseError) {
-          console.error('[AI Editor] Parse error:', parseError);
-          const jsonMatch = result.data.match(/\{[\s\S]*\}/);
-          if (jsonMatch) return JSON.parse(jsonMatch[0]);
-          return null;
-        }
-      } else {
-        console.error('[AI Editor] API error:', result.error);
-        return null;
-      }
-    } catch (error) {
-      console.error('[AI Editor] Exception:', error);
-      return null;
-    }
-  };
-
-  // AI Editor - Quick quality check (lighter than full analysis)
-  const quickQualityCheck = async (chapterId) => {
-    const chapter = findChapter(project.structure, chapterId);
-    if (!chapter || !chapter.content || chapter.content.trim().length < 50) {
-      return null;
-    }
-
-    if (!window.electronAPI) return null;
-
-    // The beginning of the text without the author's [TODO: …] notes (report section 5)
-    const prompt = `Rate this text quality (1-10) and give 1-2 quick improvement suggestions:
-
-${stripTodos(chapter.content).substring(0, 2000)}...
-
-Return JSON: {"score": 7.5, "suggestions": ["suggestion1", "suggestion2"]}
-${answerLanguageRule(project.language, [])}`;
-
-    try {
-      const result = await callAIWithMode(prompt);
-      if (result.success) {
-        let data = result.data.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        const quality = JSON.parse(data);
-
-        setProject(prev => ({
-          ...prev,
-          structure: updateChapter(prev.structure, chapterId, ch => ({
-            ...ch,
-            aiQuality: {
-              ...ch.aiQuality,
-              score: quality.score,
-              suggestions: quality.suggestions,
-              lastAnalyzed: new Date().toISOString()
-            }
-          }))
-        }));
-
-        setUnsavedChanges(true);
-        return quality;
-      }
-    } catch (error) {
-      console.error('[AI Quality] Error:', error);
-    }
-    return null;
-  };
-
   // ---------------------------------------------------------------------
   // Analysoi luku, Pika-arvio, Tee tiivistelmä. The sigil buttons and the menu call these.
   // Menu items cannot be disabled, so the guards a button's disabled gives stand here too:
-  // a busy guard (silent) and the 50-character guard (a notice).
-  // Analysoi luku and Pika-arvio still go the old way (runChapterAnalysis); Tee tiivistelmä goes
-  // through the request layer (runSummary below).
+  // a busy guard and the 50-character guard, each with the notice that is the disabled tile's tooltip.
+  // Analysoi luku and Pika-arvio are checks of Tarkistus (stage P3): they run through the review controller
+  // and write findings to the chapter, never a score. Tee tiivistelmä goes through the request layer
+  // (runSummary below).
   // ---------------------------------------------------------------------
-  const ANALYSIS_DETAIL = 'Tarkista tekoälyn lähde, avain ja malli tietopaneelin Tekoäly-välilehdeltä.';
-
   const chapterHasEnoughText = () => {
     if (chapterText(activeChapter).trim().length < 50) {
       notify('warning', 'Luvussa on liian vähän tekstiä. Kirjoita ensin vähintään 50 merkkiä.');
@@ -3132,54 +2946,123 @@ ${answerLanguageRule(project.language, [])}`;
     }
     return true;
   };
+  // What holds the commands of the sigil bar now (chapterReview.js waitReason): one of the three is running,
+  // Magnum Opus is writing, or a check started in Tarkistus runs
+  const sigilHeld = () => ({ busy: analysisBusy, generating: isGenerating, checkRunning: reviewRef.current.isRunning() });
+  // The busy guard: true when the command cannot start, after saying what is running
+  const sigilBusy = (tile) => {
+    if (!isGenerating && !analysisBusy) return false;
+    const reason = waitNotice(tile, sigilHeld());
+    if (reason) notify('warning', reason);
+    return true;
+  };
 
-  // Run one of the three with its busy flag and its busy notification. The notification closes before
-  // the result is shown (report); both are cleared in finally.
-  const runChapterAnalysis = async (kind, progressText, request, report) => {
-    if (isGenerating || analysisBusy || !activeChapter) return;
+  // Tarkistus with a chapter's open findings: the count link under a chapter's title and on its card
+  // (3 havaintoa), Näytä tekstissä of Pika-arvio's result (findingId: that finding at its quote) and Näytä
+  // of a notice. Opens the chapter when another one is open. It reads the state of its own render (focus
+  // mode, the open chapter), so a notice calls it through openFindingsRef, never as it was when the notice
+  // was made.
+  const openChapterFindings = (chapterId, findingId) => {
+    const chapter = findChapter(projectRef.current.structure, chapterId);
+    if (!chapter) return;
+    if (focusMode) toggleFocusMode();
+    setCorkboardEnabled(false);
+    if (!activeChapter || activeChapter.id !== chapterId) setActiveChapterId(chapterId);
+    showInspectorTab('review');
+    reviewRef.current.showFindings({ checkId: preferredCheckId(chapter), findingId });
+  };
+  openFindingsRef.current = openChapterFindings;
+
+  // What a finished run tells in a notice (chapterReview.js). One that stays until closed is kept by chapter,
+  // so the chapter's next run or another project closes it. A set that left findings offers Näytä, and when
+  // the author has opened another chapter meanwhile its notice stays until closed, as Pika-arvio's does.
+  const showReviewNotice = (kind, chapterId, report) => {
+    if (report.show !== 'notice') return;
+    const stays = report.keep || (!!report.open && liveContentRef.current.chapterId !== chapterId);
+    const notice = notify(report.kind, report.text, {
+      detail: report.detail,
+      duration: stays ? 0 : undefined,
+      action: report.open ? showFindingsAction(chapterId) : undefined
+    });
+    if (stays) reviewNotices.put(kind, chapterId, notice);
+  };
+  // The title a run's notice names its chapter by, as it is when the run ends
+  const titleOfChapter = (chapterId) => (findChapter(projectRef.current.structure, chapterId) || {}).title;
+
+  // Pika-arvio: the check `quick` on the whole chapter. Its findings open under the sigil (showSigilResult) and
+  // are in Tarkistus; a run that finds nothing says so in the same place.
+  const runQuickCheck = async () => {
+    if (!activeChapter || sigilBusy('quick')) return;
     if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
     if (!chapterHasEnoughText()) return;
     const chapterId = activeChapter.id;
-    setAnalysisBusy(kind);
-    showBusy(progressText);
-    refusalRef.current = null;
+    const epoch = projectEpochRef.current;
+    // A chapter longer than one request is read in parts: the busy notification says which. The plan is ready
+    // before runCheck returns, so the first part is told by the text the notification opens with.
+    let busyText = REVIEW_TEXT.quickBusy;
+    let busyShown = false;
+    const started = reviewRef.current.runCheck(findCheck(QUICK_CHECK_ID), {
+      onProgress: ({ batch, batches }) => {
+        busyText = batches > 1 ? `${REVIEW_TEXT.quickBusy} Osa ${batch}/${batches}.` : REVIEW_TEXT.quickBusy;
+        if (busyShown) showBusy(busyText);
+      }
+    });
+    if (!started.ok) {
+      if (started.notice) notify('warning', started.notice);
+      return;
+    }
+    // What an earlier Pika-arvio of this chapter left on screen is no longer the news
+    reviewNotices.close('quick', chapterId);
+    resultPop.close();
+    setAnalysisBusy('quick');
+    busyShown = true;
+    showBusy(busyText);
     try {
-      const result = await request(chapterId);
+      const result = await started.done;
       closeBusy();
-      const refusal = result ? null : refusalRef.current;
-      if (refusal) notify(refusal.kind, refusal.text);
-      else report(result, chapterId);
+      // Another project was opened meanwhile: the answer belongs to the one that asked
+      if (projectEpochRef.current !== epoch) return;
+      const report = quickReport(result, titleOfChapter(chapterId));
+      if (report.show === 'result') showSigilResult({ kind: 'quick', chapterId, found: result.found, warning: report.warning });
+      else showReviewNotice('quick', chapterId, report);
     } finally {
       closeBusy();
       setAnalysisBusy(null);
     }
   };
 
-  // The stored parannusehdotukset are listed on Tietopaneeli's Luku tab (R-39)
-  const runAnalyze = () => runChapterAnalysis('analyze', 'Tekoäly analysoi lukua…', analyzeChapterContent, (result) => {
-    if (result) {
-      notify('success', 'Analyysi valmis.', { detail: 'Laatuarvio näkyy luvun otsikon alla ja parannusehdotukset tietopaneelin Luku-välilehdellä.' });
-    } else {
-      notify('error', 'Analyysi epäonnistui.', { detail: ANALYSIS_DETAIL });
+  // Analysoi luku: opens Tarkistus and runs the set of checks of the project's type there, one after another.
+  // The tab shows the progress and, at the end, the outcome check by check; the notice says the same in one line.
+  const runAnalyze = async () => {
+    if (!activeChapter || sigilBusy('analyze')) return;
+    if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
+    if (!chapterHasEnoughText()) return;
+    const chapterId = activeChapter.id;
+    const epoch = projectEpochRef.current;
+    const started = reviewRef.current.runSet(analysisChecks(projectKind(project)), { label: REVIEW_TEXT.analysisLabel });
+    if (!started.ok) {
+      if (started.notice) notify('warning', started.notice);
+      return;
     }
-  });
-
-  const runQuickCheck = () => runChapterAnalysis('quick', 'Tekoäly arvioi luvun alkua…', quickQualityCheck, (result, chapterId) => {
-    const score = result ? Number(result.score) : NaN;
-    if (Number.isFinite(score)) {
-      const suggestions = Array.isArray(result.suggestions) ? result.suggestions.map(String) : [];
-      showSigilResult({ kind: 'quick', chapterId, score, suggestions });
-    } else {
-      notify('error', 'Pika-arvio epäonnistui.', { detail: ANALYSIS_DETAIL });
+    reviewNotices.close('analysis', chapterId);
+    if (focusMode) toggleFocusMode();
+    showInspectorTab('review');
+    setAnalysisBusy('analyze');
+    try {
+      const result = await started.done;
+      if (projectEpochRef.current !== epoch) return;
+      showReviewNotice('analysis', chapterId, analysisReport(result, titleOfChapter(chapterId)));
+    } finally {
+      setAnalysisBusy(null);
     }
-  });
+  };
 
   // Tee tiivistelmä (stage P2): the request layer with the role analysis (summaryPass.js). The answer is stored
   // as a proposal next to the summary in use (withProposal) and shown with Ota käyttöön and Hylkää; nothing
   // replaces the chapter's summary before the author takes the proposal into use. The proposal is as old as the
   // text it was made from: the moment the run started.
   const runSummary = async () => {
-    if (isGenerating || analysisBusy || !activeChapter) return;
+    if (!activeChapter || sigilBusy('summary')) return;
     if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
     if (!chapterHasEnoughText()) return;
     const chapterId = activeChapter.id;
@@ -3298,7 +3181,10 @@ ${answerLanguageRule(project.language, [])}`;
   // Magnum Opus, one chapter. Asks before it replaces a chapter that has text; nothing is
   // marked busy before the answer, so Peruuta and Esc leave no busy state.
   const generateChapter = async (chapterId) => {
-    if (isGenerating || analysisBusy) return;
+    if (isGenerating) return;
+    // Analysoi luku, Pika-arvio or Tee tiivistelmä runs: the stone's tile says so in its tooltip, and a
+    // command from the menu or the Tekoäly tab gets the same sentence
+    if (sigilBusy('write')) return;
     // The chapter to write, open or not, is marked "Ei tekoälylle" (R-27)
     if ((findChapter(project.structure, chapterId) || {}).noAI === true) { notify('warning', MESSAGES.noAI); return; }
     if (!window.electronAPI) {
@@ -5980,16 +5866,15 @@ ${contextPrompt}`;
                         (chapter.content.length > 100 ? chapter.content.substring(0, 100) + '…' : chapter.content))
                   : e('p', { className: 'faust-meta' }, 'Ei tiivistelmää'),      // an inline row (M B.16): the body shows the tiivistelmä
 
-                // Card foot: status, words, score
-                e('div', { className: 'faust-card__foot' },
+                // Card foot: status, words, and what stands where the score used to (stage P3): an old score as
+                // Vanha arvio, else the chapter's open findings as a link to Tarkistus, or nothing. In a narrow
+                // card the third readout takes a line of its own instead of running over the card's edge.
+                e('div', { className: 'faust-card__foot', style: { flexWrap: 'wrap', rowGap: 'var(--sp-1)' } },
                   e('span', { className: 'faust-chip ' + (STATUS_CHIP[normStatus(chapter.status)] || '') },
                     labelOf('status', normStatus(chapter.status))),
                   e('span', { className: 'faust-stat' },
                     e('b', null, countParts(chapter.wordCount || 0, 'sana')[0]), ' ', countParts(chapter.wordCount || 0, 'sana')[1]),
-                  chapter.aiQuality && chapter.aiQuality.score > 0 ? e('span', {
-                    className: 'faust-stat',
-                    title: 'Tekoälyn arvio luvun laadusta asteikolla 1–10'
-                  }, 'Laatuarvio ', e('span', null, e('b', null, formatScore(chapter.aiQuality.score)), '/10')) : null
+                  e(ChapterReviewBadge, { chapter, onOpen: openChapterFindings, tempo: false })
                 )
               )
             ),
@@ -6058,18 +5943,21 @@ ${contextPrompt}`;
 
           // The four AI verbs (MV-60): sigil and caption, the tooltip in M's words and the Latin line
           // (R-55). The first three need 50 characters of text and wait while any of the four runs.
+          // Analysoi luku and Pika-arvio are checks of Tarkistus (stage P3): they also wait while a check
+          // started on that tab runs. A tile that waits says in its tooltip what is running (sigilTip of
+          // chapterReview.js: its own run, too little text, another command, a check of Tarkistus).
           const tooShort = (activeChapter.content || '').trim().length < 50;
           const toolsOff = tooShort || isGenerating || !!analysisBusy;
+          const checkRunning = !analysisBusy && reviewRef.current.isRunning();
+          const held = { tooShort, ...sigilHeld() };
           const sigilbar = e('div', { className: 'faust-sigilbar', ref: sigilBarRef, role: 'toolbar', 'aria-label': 'Tekoälyn työkalut tälle luvulle' },
             e(SigilButton, {
               key: 'analyze',
               sigil: 'mercury',
               label: 'Analysoi luku',
-              disabled: toolsOff,
+              disabled: toolsOff || checkRunning,
               busy: analysisBusy === 'analyze',
-              tooltip: tooShort
-                ? 'Analysoi luku: kirjoita ensin vähintään 50 merkkiä tekstiä.'
-                : 'Analysoi luku: tekoäly lukee koko luvun ja antaa laatuarvion (1–10), parannusehdotukset ja tiivistelmän. Luvun teksti ei muutu.',
+              tooltip: analysisTip(analysisChecks(projectKind(project)).map(check => check.label), held),
               latin: 'Scrutinium profundum',
               onClick: () => runAnalyze()
             }),
@@ -6077,11 +5965,9 @@ ${contextPrompt}`;
               key: 'quick',
               sigil: 'alembic',
               label: 'Pika-arvio',
-              disabled: toolsOff,
+              disabled: toolsOff || checkRunning,
               busy: analysisBusy === 'quick',
-              tooltip: tooShort
-                ? 'Pika-arvio: kirjoita ensin vähintään 50 merkkiä tekstiä.'
-                : 'Pika-arvio: tekoäly lukee luvun alun (noin 2 000 merkkiä) ja antaa laatuarvion (1–10) ja pari parannusehdotusta. Luvun teksti ei muutu.',
+              tooltip: quickTip(held),
               latin: 'Examen celeriter',
               // Its result opens under it, where the tooltip would stand
               tooltipOff: resultPop.open && !!sigilResult && sigilResult.kind === 'quick',
@@ -6093,9 +5979,7 @@ ${contextPrompt}`;
               label: 'Tee tiivistelmä',
               disabled: toolsOff,
               busy: analysisBusy === 'summary',
-              tooltip: tooShort
-                ? 'Tee tiivistelmä: kirjoita ensin vähintään 50 merkkiä tekstiä.'
-                : 'Tee tiivistelmä: tekoäly lukee koko luvun ja ehdottaa sille tiivistelmää. Ehdotus tulee luvun tiivistelmäksi vasta, kun otat sen käyttöön. Luvun teksti ei muutu.',
+              tooltip: sigilTip('summary', 'Tee tiivistelmä: tekoäly lukee koko luvun ja ehdottaa sille tiivistelmää. Ehdotus tulee luvun tiivistelmäksi vasta, kun otat sen käyttöön. Luvun teksti ei muutu.', held),
               latin: 'Epitome brevis',
               tooltipOff: resultPop.open && !!sigilResult && sigilResult.kind === 'summary',
               onClick: () => runSummary()
@@ -6111,7 +5995,7 @@ ${contextPrompt}`;
               busy: isGenerating,
               tooltip: isGenerating
                 ? 'Magnum Opus on käynnissä: tekoäly kirjoittaa lukua…'
-                : MAGNUM_OPUS_TIP,
+                : sigilTip('write', MAGNUM_OPUS_TIP, held),
               latin: isGenerating ? 'Opus in progressu' : undefined,
               onClick: () => generateChapter(activeChapterId)
             })
@@ -6198,18 +6082,23 @@ ${contextPrompt}`;
               ...resultPop.popoverProps,
               key: 'sigil-result-' + sigilResult.kind,
               anchorRef: { get current() { return sigilTile(sigilResult.kind); } },
+              // The quote and the sentence about it need a wider column than the default, and more of the room below
+              width: sigilResult.kind === 'quick' ? 380 : undefined,
+              className: sigilResult.kind === 'quick' ? 'faust-popover--result' : undefined,
               title: sigilResult.kind === 'quick'
                 ? e(React.Fragment, null, icons.alembic({ size: 16 }), e('span', { className: 'faust-label' }, 'Pika-arvio'))
                 : e(React.Fragment, null, icons.sulfur({ size: 16 }), e('span', { className: 'faust-label' }, SUMMARY_TEXT.proposalTitle))
             },
               // The result block (V 4.10) without a head of its own: the popover's head carries it
               sigilResult.kind === 'quick'
-                ? e('div', { className: 'faust-result', style: { gap: 'var(--sp-3)', padding: '0 var(--sp-2) var(--sp-2)' } },
-                    e('span', { className: 'faust-stat faust-stat--hero' }, 'Laatuarvio ', e('span', null, e('b', null, formatScore(sigilResult.score)), '/10')),
-                    sigilResult.suggestions.length > 0 && e('ul', { className: 'faust-ui', style: { margin: 0, paddingLeft: 'var(--sp-5)' } },
-                      ...sigilResult.suggestions.map((suggestion, idx) => e('li', { key: idx }, suggestion))
-                    )
-                  )
+                // The findings of Pika-arvio as the chapter holds them now, each with its quote, what is wrong and
+                // Näytä tekstissä; Ei havaintoja when it found nothing (stage P3)
+                ? e(QuickCheckResult, {
+                    findings: reviewRef.current.listFor(QUICK_CHECK_ID),
+                    warning: sigilResult.warning,
+                    onShow: (findingId) => { resultPop.close(); openChapterFindings(sigilResult.chapterId, findingId); },
+                    onOpenReview: () => { resultPop.close(); openChapterFindings(sigilResult.chapterId); }
+                  })
                 // The proposal as the Luku tab shows it, with the same two buttons (stage P2)
                 : e('div', { className: 'faust-result', style: { gap: 'var(--sp-3)', padding: '0 var(--sp-2) var(--sp-2)' } },
                     e(SummaryProposal, { chapter: activeChapter, onAccept: acceptSummaryProposal, onReject: rejectSummaryProposal, bare: true }),
@@ -6250,19 +6139,10 @@ ${contextPrompt}`;
                 onClick: () => showInspectorTab('chapter')
               }, labelOf('status', normStatus(activeChapter.status))),
 
-              // Quality score of the last analysis
-              activeChapter.aiQuality && activeChapter.aiQuality.score > 0 ? e('span', {
-                className: 'faust-stat',
-                title: 'Tekoälyn arvio luvun laadusta asteikolla 1–10'
-              }, 'Laatuarvio ', e('span', null, e('b', null, formatScore(activeChapter.aiQuality.score)), '/10')) : null,
-
-              // Tempo: only after a full analysis (Pika-arvio writes neither strengths nor tension)
-              activeChapter.aiQuality && activeChapter.aiQuality.lastAnalyzed &&
-              ((activeChapter.aiQuality.strengths || []).length > 0 || ((activeChapter.pacing || {}).tension || 0) > 0) &&
-              activeChapter.pacing && ['slow', 'medium', 'fast'].includes(activeChapter.pacing.speed) ? e('span', {
-                className: 'faust-stat',
-                title: 'Tekoälyn arvio kerronnan temposta'
-              }, 'Tempo: ', labelOf('tempo', activeChapter.pacing.speed)) : null
+              // Where the score of the old analyses stood (stage P3): an old file's score and tempo as Vanha arvio
+              // until the chapter gets its first new Pika-arvio; else the chapter's open findings as a link that
+              // opens Tarkistus (3 havaintoa, Ei havaintoja), or nothing when the chapter was never checked
+              e(ChapterReviewBadge, { chapter: activeChapter, onOpen: openChapterFindings })
             )
           ),
 
@@ -7284,19 +7164,10 @@ ${contextPrompt}`;
             }, 'Kaikki luvun tiedot…')
           ),
 
-          // Parannusehdotukset: the advice stored by the last Analysoi luku or Pika-arvio, a section of its own after
-          // Kaikki luvun tiedot… (R-39, MV-66: same content, always listed, no disclosure), so the chapter's fields
-          // come first and the advice never pushes them below the fold
-          inspectorTab === 'chapter' && activeChapter && activeChapter.aiQuality &&
-            Array.isArray(activeChapter.aiQuality.suggestions) && activeChapter.aiQuality.suggestions.length > 0 &&
-          e('section', { className: 'faust-section' },
-            e('div', { className: 'faust-section__head' }, e('div', { className: 'faust-section__title' }, 'Parannusehdotukset')),
-            e('ul', { className: 'faust-serif', style: { margin: 0, paddingLeft: 'var(--sp-4)', display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
-              ...activeChapter.aiQuality.suggestions.map((suggestion, idx) =>
-                e('li', { key: idx }, String(suggestion))
-              )
-            )
-          ),
+          // The advice an old analysis stored in the chapter, a section of its own after Kaikki luvun tiedot… (R-39,
+          // MV-66), under a heading that says it is old. Nothing writes it any more (stage P3), and it goes with
+          // the old score when the chapter gets its first new Pika-arvio.
+          inspectorTab === 'chapter' && activeChapter && e(OldAdviceSection, { chapter: activeChapter }),
 
           // PROJECT TAB
           inspectorTab === 'project' && e('section', { className: 'faust-section' },

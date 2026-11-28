@@ -5,7 +5,10 @@
  * model, a model check sends one instruction with the text, and the
  * continuity check compares the text with Tarinakansio and the summaries of
  * earlier chapters. The author's own checks are model checks stored in the
- * settings. Pure functions (test/services/reviewChecks.test.js).
+ * settings. Pika-arvio (`quick`) is one of the model checks, and Analysoi
+ * luku runs a set of them (analysisChecks): the two old analyses of the
+ * toolbar are checks of this tab since the long-manuscript stage P3. Pure
+ * functions (test/services/reviewChecks.test.js).
  */
 
 const BOTH = ['fiction', 'nonfiction'];
@@ -41,6 +44,24 @@ const BUILTIN_CHECKS = Object.freeze([
     builtin: true,
     label: 'Typografian kysymykset',
     description: 'Tarkistus näyttää rivit, joista ohjelma ei voi päätellä, onko kyseessä luettelo vai vuorosana. Se toimii ilman mallia.'
+  },
+  // Pika-arvio: the few passages of the whole chapter that most need fixing, each at its quote. It
+  // has to be quick, so it is sent without reasoning (thinking 'off'), and it must be able to say that
+  // nothing needs fixing (EI HAVAINTOJA): the instruction says so twice. At most maxPerBatch findings are
+  // asked of the model for one part of a long chapter, and at most maxFindings are kept of the whole run.
+  {
+    id: 'quick',
+    kind: 'model',
+    types: BOTH,
+    suggest: false,
+    builtin: true,
+    wholeChapter: true,
+    thinking: 'off',
+    maxPerBatch: 3,
+    maxFindings: 5,
+    label: 'Pika-arvio',
+    description: 'Malli lukee koko luvun ja näyttää enintään viisi kohtaa, jotka eniten kaipaavat korjaamista. Ei arvosanaa.',
+    instruction: 'Etsi tästä tekstistä enintään kolme kohtaa, jotka eniten kaipaavat korjaamista, tärkein ensin. Lainaa jokainen kohta ja kerro huomiossa, mikä siinä on vialla ja miksi se haittaa lukijaa. Kohta kaipaa korjaamista vain, kun siinä on selvä ongelma: virke on epäselvä tai kömpelö, sama asia tai sana toistuu turhaan, jokin ei ole uskottavaa tai on ristiriidassa muun tekstin kanssa, tai kerronta pysähtyy. Makuasia ei ole ongelma, eivätkä tekstin muotoilumerkit (tähdet ja alaviivat sanan ympärillä) ole virheitä. Hyvässä tekstissä korjattavaa ei aina ole. Jos mikään kohta ei selvästi kaipaa korjaamista, vastaa EI HAVAINTOJA. Älä keksi huomautettavaa äläkä kirjoita havaintoa kohdasta, joka on kunnossa.'
   },
   {
     id: 'filler',
@@ -129,13 +150,24 @@ const BUILTIN_CHECKS = Object.freeze([
 const DEFAULT_CHECK_IDS = Object.freeze({
   fiction: Object.freeze([
     'avoid-words', 'long-sentences', 'typography-questions',
-    'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback'
+    'quick', 'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback'
   ]),
   nonfiction: Object.freeze([
     'avoid-words', 'long-sentences', 'typography-questions',
-    'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback'
+    'quick', 'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback'
   ])
 });
+
+const QUICK_CHECK_ID = 'quick';
+
+// What Analysoi luku leaves out of the default set of the project's type. The checks that work without a
+// model list their hits by themselves, and Pika-arvio is a command of its own. Jatkuvuus is left out until
+// the long-manuscript stage P5: sent as it is now (with reasoning), the model does not answer at all on a
+// chapter that has no contradictions (model trial P0, results 5.4: four runs of four ended at the answer
+// limit after three to four minutes), and that would be the usual case of every Analysoi luku. P5 sends
+// the check without reasoning and with one more rule; taking 'continuity' out of this list then puts it
+// into the set.
+const ANALYSIS_LEFT_OUT = Object.freeze([QUICK_CHECK_ID, 'continuity']);
 
 const GROUP_LABELS = Object.freeze({
   local: 'Ilman mallia',
@@ -237,6 +269,19 @@ function checksFor(projectType, options) {
     .map(entry => ({ group: entry.group, label: GROUP_LABELS[entry.group], checks: entry.checks }));
 }
 
+/**
+ * The set Analysoi luku runs on a chapter, in this order: the model checks of the default set of the
+ * project's type (ANALYSIS_LEFT_OUT says which are not in it), the reading feedback last.
+ * @param {'fiction'|'nonfiction'} projectType anything else is read as fiction
+ * @returns {Array<object>}
+ */
+function analysisChecks(projectType) {
+  const type = projectType === 'nonfiction' ? 'nonfiction' : 'fiction';
+  return DEFAULT_CHECK_IDS[type]
+    .map(builtin)
+    .filter(check => check && check.kind !== 'local' && !ANALYSIS_LEFT_OUT.includes(check.id));
+}
+
 /** A built-in check or one of the author's own, by id; null when there is none. */
 function findCheck(id, customChecks = []) {
   if (typeof id !== 'string' || !id) return null;
@@ -320,9 +365,12 @@ function validateCustomCheck(fields, existing = [], ownId = null) {
 module.exports = {
   BUILTIN_CHECKS,
   DEFAULT_CHECK_IDS,
+  QUICK_CHECK_ID,
+  ANALYSIS_LEFT_OUT,
   GROUP_LABELS,
   CUSTOM_LIMITS,
   checksFor,
+  analysisChecks,
   findCheck,
   describeCheck,
   makeCustomCheck,

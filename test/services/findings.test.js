@@ -7,7 +7,7 @@ const {
   reanchorOne, reanchorAll,
   mergeRun, shiftRanges, applyStatus, removeByCheck, storable, capStored,
   filterForList, countByStatus, highlightItems, findingSeverity,
-  runRecord, normalizeRuns, describeRun, textFingerprint, modelStats, feedbackGroups
+  runRecord, normalizeRuns, READ_OUTCOMES, normalizeRead, markRead, describeRun, textFingerprint, modelStats, feedbackGroups
 } = require('../../src/services/review/findings');
 
 // Stand-in for locateQuote of another task (src/editor/locateQuote.js): exact,
@@ -843,6 +843,35 @@ describe('run records', () => {
       broken: 'teksti',
       'custom:a': record({ outcome: 'failed' })
     })).toEqual({ filler: good, 'custom:a': record({ outcome: 'failed' }) });
+  });
+
+  test('normalizeRead keeps the checks that have a time, and nothing of a value of the wrong shape', () => {
+    expect(normalizeRead({ quick: T2, filler: '', cliche: null, dialogue: 5, 'custom:a': T2 })).toEqual({ quick: T2, 'custom:a': T2 });
+    for (const odd of [null, undefined, 'quick', 7, [T2], true]) expect(normalizeRead(odd)).toEqual({});
+  });
+
+  test('markRead: the first run that read the text is remembered, a later run of any outcome leaves it as it is', () => {
+    expect(READ_OUTCOMES).toEqual(['ok', 'partial']);
+    // An old file has no such field: the first reading makes it
+    expect(markRead(undefined, 'quick', 'ok', T2)).toEqual({ quick: T2 });
+    expect(markRead(undefined, 'quick', 'partial', T2)).toEqual({ quick: T2 });
+    // A run that did not read the text leaves no mark, and nothing is stored for a chapter without one
+    for (const outcome of ['failed', 'stopped', 'blocked', 'jotain', undefined]) expect(markRead(undefined, 'quick', outcome, T2)).toBeNull();
+    expect(markRead('rikki', 'quick', 'failed', T2)).toBeNull();
+    // The first time is the one that stays; the other checks keep theirs
+    const later = '2026-12-01T08:00:00.000Z';
+    for (const outcome of ['ok', 'partial', 'failed', 'stopped', 'blocked']) {
+      expect(markRead({ quick: T2, filler: T2 }, 'quick', outcome, later)).toEqual({ quick: T2, filler: T2 });
+    }
+    expect(markRead({ filler: T2 }, 'quick', 'ok', later)).toEqual({ filler: T2, quick: later });
+    // The stored map is never changed in place, and a broken entry is dropped on the way
+    const stored = { filler: T2, cliche: 3 };
+    expect(markRead(stored, 'quick', 'ok', later)).toEqual({ filler: T2, quick: later });
+    expect(stored).toEqual({ filler: T2, cliche: 3 });
+    // Not a check: nothing is added
+    for (const odd of ['', null, undefined, 7]) expect(markRead({ filler: T2 }, odd, 'ok', later)).toEqual({ filler: T2 });
+    // Without a time the mark still gets one
+    expect(typeof markRead(undefined, 'quick', 'ok', undefined).quick).toBe('string');
   });
 
   test('describeRun: never run', () => {

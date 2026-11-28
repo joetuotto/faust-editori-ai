@@ -8,18 +8,23 @@
  * env.updateProject, and nothing reaches the manuscript: "Näytä ehdotus"
  * only proposes pending suggestions.
  *
+ * Since the long-manuscript stage P3 the two analyses of the toolbar run here
+ * too: Pika-arvio is one check started from outside the panel (runCheck), and
+ * Analysoi luku a set of checks run one after another (runSet). Both answer
+ * with a promise of what the run came to, so the caller can show its result.
+ *
  * No DOM and no React. The text modules, the request layer, the context
  * builder and the typography checker are injected; the defaults of
  * createDefaultReviewController are required inside that function, so this
  * file's tests do not need them (test/services/reviewController.test.js).
  */
 
-const { BUILTIN_CHECKS } = require('./reviewChecks.js');
+const { BUILTIN_CHECKS, QUICK_CHECK_ID } = require('./reviewChecks.js');
 const { runLocalCheck, clampLimit } = require('./localChecks.js');
 const {
   STATUSES, createFinding, normalizeFindings, statusesFor, reanchorOne, reanchorAll, mergeRun, shiftRanges,
   applyStatus, removeByCheck, storable, capStored, filterForList, countByStatus, highlightItems, runRecord,
-  normalizeRuns, describeRun, textFingerprint, modelStats, feedbackGroups
+  normalizeRuns, markRead, describeRun, textFingerprint, modelStats, feedbackGroups
 } = require('./findings.js');
 const {
   REVIEW, planReview, runReview, renderReviewRequest, buildReviewTask, fixChanges, contextSources, nothingToCompare
@@ -90,8 +95,19 @@ const freshState = () => ({
   // The selected hit of a local check as it was last listed: { id, from, to, text } (see followSelectedHit)
   selectedHit: null,
   notice: null,
-  run: null
+  run: null,
+  // The last finished set of checks (Analysoi luku), until the next run starts or the author closes it
+  setResult: null
 });
+
+// The request layer's codes (utils/aiRequest.js classifyAIError) for a gateway that cannot be reached, a key
+// it rejects and a model it does not have: the next request would meet the same
+const NO_SERVICE_CODES = Object.freeze(['unreachable', 'auth', 'model_not_found']);
+
+// A failure after which the other checks of a set would only fail the same way: no model, no bridge, the
+// Tekoäly pois switch (the request layer's codes), no service to ask, a chapter that was removed or marked
+// Ei tekoälylle
+const SET_ENDING_REASONS = Object.freeze([...REVIEW.FATAL_CODES, ...NO_SERVICE_CODES, 'noAI', 'no-chapter']);
 
 // The part of a text that one edit changed: the common start and end are left out
 function changedSpan(before, after) {
@@ -197,7 +213,9 @@ function createReviewController(deps) {
     return state.check;
   }
 
-  const scopeOf = (check) => (check.feedback ? 'chapter' : state.scope);
+  // The reading feedback and Pika-arvio always read the whole chapter
+  const wholeOnly = (check) => !!(check && (check.feedback || check.wholeChapter));
+  const scopeOf = (check) => (wholeOnly(check) ? 'chapter' : state.scope);
 
   // -------------------------------------------------------------------------
   // The view
@@ -268,8 +286,8 @@ function createReviewController(deps) {
       blocked: isBlocked(project, chapterId, chapter),
       check,
       scope,
-      // The reading feedback is always about the whole chapter
-      scopeLocked: !!check.feedback,
+      // The reading feedback and Pika-arvio are always about the whole chapter
+      scopeLocked: wholeOnly(check),
       hasSelection: selection !== null,
       running: run ? {
         here: run.chapterId === chapterId,
@@ -279,8 +297,12 @@ function createReviewController(deps) {
         // The part being worked on
         batch: run.batches > 0 ? Math.min(run.completed + 1, run.batches) : 0,
         batches: run.batches,
-        found: run.found
+        found: run.found,
+        // A set of checks (Analysoi luku): which of them this is
+        set: run.set ? { label: run.set.label, index: run.set.index + 1, total: run.set.checks.length } : undefined
       } : null,
+      // The last finished set, on the chapter it was run in
+      set: state.setResult && state.setResult.chapterId === chapterId ? state.setResult : null,
       lastRun,
       localMessage,
       findings,
@@ -461,10 +483,13 @@ function createReviewController(deps) {
   // the plain layout is used; a protected chapter is refused either way.
   function builderFor(chapterId, text, options) {
     const { exclude, include } = options || {};
-    return (task) => {
+    // measure: the run's own measurement of characters per token (reviewPass planReview), so that every
+    // part of a run is counted by the one its plan was made with
+    return (task, measure) => {
       const project = latestProject();
       if (given.context && typeof given.context.build === 'function') {
-        return given.context.build({ task, project, chapterId, text, role: 'analysis', answerTokens: task.answerTokens, exclude, include });
+        const args = { task, project, chapterId, text, role: 'analysis', answerTokens: task.answerTokens, exclude, include };
+        return given.context.build(measure ? { ...args, measure } : args);
       }
       const chapter = findChapter(project, chapterId);
       if (!chapter) return { blocked: 'no-chapter' };
@@ -536,10 +561,34 @@ function createReviewController(deps) {
     return value;
   }
 
+  // What a run came to, for whoever started it from outside the panel (runCheck, runSet). `dropped`: another
+  // project opened meanwhile and nothing was written.
+  const summaryOf = (run, result, counts) => {
+    const failed = result && Array.isArray(result.failed) ? result.failed : [];
+    return {
+      checkId: run.check.id,
+      checkLabel: run.check.label,
+      chapterId: run.chapterId,
+      chapterTitle: run.chapterTitle,
+      runId: result ? result.runId : null,
+      outcome: counts.outcome || (result ? result.outcome : 'failed'),
+      found: counts.found || 0,
+      unlocated: counts.unlocated || 0,
+      suppressed: counts.suppressed || 0,
+      message: result && result.message ? result.message : null,
+      reasons: failed.map(entry => entry.reason)
+    };
+  };
+
   // The run has ended: one write to the chapter it was started in, as that chapter is then
   function finishRun(run, result) {
     // Another project was opened meanwhile: its chapters are not this run's
-    if (run.epoch !== epoch) return;
+    if (run.epoch !== epoch) {
+      const dropped = summaryOf(run, result, { outcome: 'dropped' });
+      if (run.set) run.set.resolve({ label: run.set.label, chapterId: run.chapterId, outcome: 'dropped', found: 0, rows: [] });
+      run.resolve(dropped);
+      return;
+    }
     if (state.run === run) state.run = null;
 
     const { chapterId, check, text: runText } = run;
@@ -568,78 +617,81 @@ function createReviewController(deps) {
     const ids = new Set(base.map(finding => finding.id));
     const wholeChapter = run.scope === 'chapter';
 
+    // The chapter with the run in it, and what of the run reached its list
+    const apply = (chapter) => {
+      const content = asText(chapter.content);
+      const next = { ...chapter };
+      let suppressed = 0;
+      let found = 0;
+      let unlocated = 0;
+
+      if (writesFindings) {
+        const existing = reanchorAll(content, normalizeFindings(chapter.findings), textDeps).findings;
+        // Onto the text the chapter has now: the author may have typed during the run
+        const incoming = base.map(finding => reanchorOne(content, finding, textDeps));
+        // A whole chapter that was read completely replaces every open finding of the check;
+        // otherwise only those in the parts that were read
+        const ranges = wholeChapter && result.outcome === 'ok' ? null : shiftRanges(result.covered || [], runText, content);
+        const merged = mergeRun(existing, incoming, { checkId: check.id, ranges });
+        next.findings = storable(merged.findings);
+        suppressed = merged.suppressed;
+        const kept = merged.findings.filter(finding => ids.has(finding.id));
+        found = kept.length;
+        unlocated = kept.filter(finding => !finding.located).length;
+      }
+
+      next.reviewRuns = {
+        ...normalizeRuns(chapter.reviewRuns),
+        [check.id]: runRecord(result, {
+          at,
+          scope: wholeChapter ? 'chapter' : 'selection',
+          suppressed,
+          found,
+          unlocated,
+          model,
+          fingerprint: textFingerprint(runText)
+        })
+      };
+      // The record above is the last run's. That the check has read the chapter is kept for good: a later
+      // run that fails, or Tyhjennä, does not undo it (findings.js markRead)
+      const read = markRead(chapter.reviewRead, check.id, result.outcome, at);
+      if (read) next.reviewRead = read;
+      return { next, found, unlocated, suppressed };
+    };
+
+    // The counts for the run's summary are taken from the chapter as it is now; the update function counts
+    // them again on the chapter it is given (the app may hand it a newer one)
+    const now = findChapter(latestProject(), chapterId);
+    const counts = isRecord(now) ? apply(now) : { found: 0, unlocated: 0, suppressed: 0 };
     if (env && typeof env.updateChapter === 'function') {
-      env.updateChapter(chapterId, (chapter) => {
-        if (!isRecord(chapter)) return chapter;
-        const content = asText(chapter.content);
-        const next = { ...chapter };
-        let suppressed = 0;
-        let found = 0;
-        let unlocated = 0;
-
-        if (writesFindings) {
-          const existing = reanchorAll(content, normalizeFindings(chapter.findings), textDeps).findings;
-          // Onto the text the chapter has now: the author may have typed during the run
-          const incoming = base.map(finding => reanchorOne(content, finding, textDeps));
-          // A whole chapter that was read completely replaces every open finding of the check;
-          // otherwise only those in the parts that were read
-          const ranges = wholeChapter && result.outcome === 'ok' ? null : shiftRanges(result.covered || [], runText, content);
-          const merged = mergeRun(existing, incoming, { checkId: check.id, ranges });
-          next.findings = storable(merged.findings);
-          suppressed = merged.suppressed;
-          const kept = merged.findings.filter(finding => ids.has(finding.id));
-          found = kept.length;
-          unlocated = kept.filter(finding => !finding.located).length;
-        }
-
-        next.reviewRuns = {
-          ...normalizeRuns(chapter.reviewRuns),
-          [check.id]: runRecord(result, {
-            at,
-            scope: wholeChapter ? 'chapter' : 'selection',
-            suppressed,
-            found,
-            unlocated,
-            model,
-            fingerprint: textFingerprint(runText)
-          })
-        };
-        return next;
-      });
+      env.updateChapter(chapterId, chapter => (isRecord(chapter) ? apply(chapter).next : chapter));
     }
     touch(true);
+
+    const summary = summaryOf(run, result, counts);
+    if (run.set) advanceSet(run, summary);
+    run.resolve(summary);
     notify();
   }
 
-  /**
-   * Start the selected model or continuity check on the open chapter.
-   * @param {{exclude?: string[], include?: string[]}} [options] from the "Mitä malli näkee" row
-   * @returns {boolean} true when a run was started
-   */
-  function run(options) {
-    if (!env) return false;
-    const check = ensureCheck();
-    if (check.kind === 'local') return false;
-
-    const refuse = (notice) => {
-      state.notice = notice;
-      touch();
-      notify();
-      return false;
-    };
+  // Start one check on a chapter: the same refusals for the panel's Tarkista, Pika-arvio and a set
+  function start(check, how) {
+    const { scope = 'chapter', exclude, include, onProgress, set = null } = how || {};
+    const refuse = (notice) => ({ ok: false, notice, active: null, done: null });
+    if (!env || !isRecord(check) || typeof check.id !== 'string' || check.id === '' || check.kind === 'local') return refuse(null);
     if (state.run) return refuse(NOTICES.running);
     if (env.aiOff) return refuse(AI_OFF_SENTENCE);
 
     const project = latestProject();
-    const chapterId = env.activeChapterId;
+    const chapterId = how && how.chapterId !== undefined ? how.chapterId : env.activeChapterId;
     const chapter = findChapter(project, chapterId);
-    if (!chapter) return false;
+    if (!chapter) return refuse(null);
     if (isBlocked(project, chapterId, chapter)) return refuse(noAIMessage());
 
-    const text = liveTextOf(chapter);
+    // A set goes on in its own chapter also after the author has opened another one
+    const text = chapterId === env.activeChapterId ? liveTextOf(chapter) : asText(chapter.content);
     if (text.trim() === '') return refuse(NOTICES.empty);
 
-    const scope = scopeOf(check);
     let range = null;
     if (scope === 'selection') {
       // Read now, not from an earlier render: the selection may have moved since
@@ -658,10 +710,17 @@ function createReviewController(deps) {
       completed: 0,
       batches: 0,
       found: 0,
-      handle: null
+      handle: null,
+      set,
+      resolve: null
     };
+    const done = new Promise((resolve) => {
+      active.resolve = resolve;
+    });
     state.run = active;
     state.notice = null;
+    // The lines of an earlier set would speak of runs that this one replaces
+    state.setResult = null;
     touch();
 
     active.handle = runReview({
@@ -670,7 +729,7 @@ function createReviewController(deps) {
       range,
       note: asText(project.keepNote),
       folderName: folderOf(project),
-      build: builderFor(chapterId, text, options),
+      build: builderFor(chapterId, text, { exclude, include }),
       // retryOnEmpty: when a reasoning model used the whole limit before its first word, the request
       // layer sends once more with a doubled limit (CLIENT_CONSTANTS.RETRY_ON_REASONING_EXHAUSTED)
       request: (request) => given.ai.request({ role: 'analysis', ...request, retryOnEmpty: true }),
@@ -686,16 +745,166 @@ function createReviewController(deps) {
         active.found = progress.found;
         touch();
         notify();
+        if (typeof onProgress === 'function') {
+          try {
+            onProgress({ batch: Math.min(progress.batch + 1, progress.batches), batches: progress.batches, found: progress.found });
+          } catch (error) {
+            // A broken listener must not end the run
+          }
+        }
       }
     });
     active.handle.done.then(result => finishRun(active, result));
     notify();
-    return true;
+    return { ok: true, notice: null, active, done };
   }
 
-  /** Cancel the running check. Findings of finished batches are kept. */
+  /**
+   * Start the selected model or continuity check on the open chapter.
+   * @param {{exclude?: string[], include?: string[]}} [options] from the "Mitä malli näkee" row
+   * @returns {boolean} true when a run was started
+   */
+  function run(options) {
+    if (!env) return false;
+    const check = ensureCheck();
+    if (check.kind === 'local') return false;
+    const { exclude, include } = options || {};
+    const started = start(check, { scope: scopeOf(check), exclude, include });
+    if (!started.ok && started.notice) {
+      state.notice = started.notice;
+      touch();
+      notify();
+    }
+    return started.ok;
+  }
+
+  // The picker shows this check: where the run's progress and its findings are
+  function showCheck(check) {
+    if (state.check === check) return;
+    state.check = check;
+    state.selectedId = null;
+    state.selectedBy = null;
+  }
+
+  /**
+   * Run one model check on the whole open chapter, whatever the panel has selected: Pika-arvio of the
+   * toolbar and the menu. The check becomes the panel's selected one, so its progress and its findings
+   * are there too. A refusal is not written to the panel: the caller tells it where the command was given.
+   * @param {object} check
+   * @param {{exclude?: string[], include?: string[], onProgress?: Function}} [options] onProgress gets
+   *   { batch, batches, found } when the plan is ready and after every part; batch is the part being read
+   * @returns {{ok: boolean, notice: string|null, done: Promise<object>|null}} done resolves, never rejects, with
+   *   { checkId, checkLabel, chapterId, chapterTitle, runId, outcome, found, unlocated, suppressed, message, reasons }.
+   *   outcome is the run's ('ok' | 'partial' | 'failed' | 'stopped' | 'blocked') or 'dropped' when another project
+   *   opened meanwhile; found counts what reached the chapter's list.
+   */
+  function runCheck(check, options) {
+    const { exclude, include, onProgress } = options || {};
+    const started = start(check, { scope: 'chapter', exclude, include, onProgress });
+    if (!started.ok) return { ok: false, notice: started.notice, done: null };
+    showCheck(check);
+    touch(true);
+    notify();
+    return { ok: true, notice: null, done: started.done };
+  }
+
+  // The set has ended: its summary for the panel and for whoever started it
+  function endSet(set) {
+    const rows = set.rows.slice();
+    for (const check of set.checks.slice(rows.length)) {
+      rows.push({ checkId: check.id, label: check.label, outcome: 'skipped', found: 0, message: null });
+    }
+    const ran = rows.filter(row => row.outcome !== 'skipped');
+    const sent = ran.filter(row => row.outcome !== 'blocked');
+    let outcome = 'ok';
+    if (rows.some(row => row.outcome === 'stopped')) outcome = 'stopped';
+    else if (sent.length === 0) outcome = 'blocked';
+    else if (sent.every(row => row.outcome === 'failed')) outcome = 'failed';
+    else if (rows.some(row => row.outcome === 'failed' || row.outcome === 'partial' || row.outcome === 'skipped')) outcome = 'partial';
+
+    const summary = {
+      label: set.label,
+      chapterId: set.chapterId,
+      at: nowIso(),
+      outcome,
+      found: rows.reduce((sum, row) => sum + row.found, 0),
+      rows
+    };
+    state.setResult = summary;
+    touch();
+    set.resolve(summary);
+  }
+
+  // One check of a set has ended: the next one starts in the same chapter, or the set ends
+  function advanceSet(run, summary) {
+    const set = run.set;
+    set.rows.push({ checkId: summary.checkId, label: summary.checkLabel, outcome: summary.outcome, found: summary.found, message: summary.message });
+
+    const ends = summary.outcome === 'stopped' || summary.reasons.some(reason => SET_ENDING_REASONS.includes(reason));
+    const next = ends ? null : set.checks[set.index + 1];
+    if (!next) {
+      endSet(set);
+      return;
+    }
+    set.index += 1;
+    const started = start(next, { scope: 'chapter', set, chapterId: set.chapterId, exclude: set.exclude, include: set.include });
+    if (!started.ok) {
+      // The chapter was emptied, removed or marked Ei tekoälylle, or the switch was turned: the rest would be refused too
+      set.rows.push({ checkId: next.id, label: next.label, outcome: 'blocked', found: 0, message: started.notice });
+      endSet(set);
+      return;
+    }
+    // The panel follows the set, unless the author has picked another check meanwhile
+    if (state.check === run.check) showCheck(next);
+  }
+
+  /**
+   * Run several model checks on the whole open chapter, one after another: Analysoi luku. The panel
+   * lists the open findings of every check while the set runs and shows the check being run. Pysäytä
+   * ends the whole set, and so does a failure the other checks would meet too (SET_ENDING_REASONS).
+   * @param {Array<object>} checks in the order they run
+   * @param {{label?: string, exclude?: string[], include?: string[]}} [options] label: the command's name
+   * @returns {{ok: boolean, notice: string|null, done: Promise<object>|null}} done resolves, never rejects, with
+   *   { label, chapterId, at, outcome, found, rows: [{ checkId, label, outcome, found, message }] }. A row's
+   *   outcome is its run's, or 'skipped' for a check the set never came to; the set's is 'ok', 'partial' (a
+   *   check failed, was cut short or was not run), 'failed' (none gave an answer), 'stopped', 'blocked'
+   *   (nothing could be sent) or 'dropped' (another project opened meanwhile).
+   */
+  function runSet(checks, options) {
+    const list = (Array.isArray(checks) ? checks : []).filter(check => isRecord(check) && typeof check.id === 'string' && check.kind !== 'local');
+    if (list.length === 0) return { ok: false, notice: null, done: null };
+    const { label, exclude, include } = options || {};
+    const set = { label: asText(label), checks: list, index: 0, rows: [], chapterId: null, exclude, include, resolve: null };
+    const done = new Promise((resolve) => {
+      set.resolve = resolve;
+    });
+    const started = start(list[0], { scope: 'chapter', set, exclude, include });
+    if (!started.ok) return { ok: false, notice: started.notice, done: null };
+    set.chapterId = started.active.chapterId;
+    showCheck(list[0]);
+    // Everything the set finds is listed, not only the findings of the check the picker shows
+    state.filter = { status: 'open', onlyCheck: false };
+    touch(true);
+    notify();
+    return { ok: true, notice: null, done };
+  }
+
+  /** Cancel the running check. Findings of finished batches are kept. A set ends with it. */
   function stop() {
     if (state.run && state.run.handle) state.run.handle.cancel();
+  }
+
+  /** True while a check runs, in any chapter. Cheap: nothing of the view is computed. */
+  function isRunning() {
+    return state.run !== null;
+  }
+
+  /** Close the lines of the last finished set. */
+  function dismissSet() {
+    if (state.setResult === null) return;
+    state.setResult = null;
+    touch();
+    notify();
   }
 
   // -------------------------------------------------------------------------
@@ -764,6 +973,39 @@ function createReviewController(deps) {
       if (typeof editor.focus === 'function') editor.focus();
     }
     notify();
+  }
+
+  /**
+   * List the open findings of the open chapter, of every check: the count link of a chapter (3 havaintoa)
+   * and Näytä tekstissä of Pika-arvio's result. A check that works without a model would add its own fresh
+   * hits to that list, so when one is selected the built-in check `checkId` (Pika-arvio without one) takes
+   * its place; with `findingId` that finding is selected and shown in the text, and its check is the one
+   * the picker shows.
+   * @param {{checkId?: string, findingId?: string}} [options]
+   */
+  function showFindings(options) {
+    const { checkId, findingId } = options || {};
+    state.filter = { status: 'open', onlyCheck: false };
+    state.notice = null;
+    const finding = findingId ? normalizeFindings((current().chapter || {}).findings).find(entry => entry.id === findingId) : null;
+    const wanted = builtinCheck(finding ? finding.checkId : checkId);
+    const model = wanted && wanted.kind !== 'local' ? wanted : builtinCheck(QUICK_CHECK_ID);
+    // With "Tekoäly pois" the picker holds only the checks that work without a model (bind)
+    if (!(env && env.aiOff) && (finding ? !!wanted : ensureCheck().kind === 'local')) showCheck(model);
+    touch(true);
+    if (finding) select(findingId);
+    else notify();
+  }
+
+  /**
+   * The findings of one check in the open chapter as they are now (their places follow the text), in the
+   * order of the text. For a view outside the panel: the result of Pika-arvio.
+   * @param {string} checkId
+   * @param {string} [status] one of the four statuses or 'all'; 'open' when left out
+   */
+  function listFor(checkId, status = 'open') {
+    if (!env) return [];
+    return filterForList(current().all, { status, checkId });
   }
 
   /** From the editor: the author clicked a highlighted passage. The text is not scrolled. */
@@ -958,6 +1200,12 @@ function createReviewController(deps) {
     setNote,
     setLongSentenceWords,
     run,
+    runCheck,
+    runSet,
+    isRunning,
+    dismissSet,
+    showFindings,
+    listFor,
     preview,
     stop,
     setStatus,

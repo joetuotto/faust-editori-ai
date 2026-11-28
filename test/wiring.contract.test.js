@@ -70,11 +70,13 @@ const MODULES = {
   'src/services/language/voikkoCheck.js': ['tokenizeWords', 'buildVoikkoInput', 'voikkoFindings', 'nameHits'],
   'src/editor/plainView.js': ['plainView', 'PLAIN_PATTERNS'],
   // I-08's review fixes add canAddCustomCheck (the 30-check limit of review.customChecks)
-  'src/services/review/reviewChecks.js': ['BUILTIN_CHECKS', 'DEFAULT_CHECK_IDS', 'GROUP_LABELS', 'CUSTOM_LIMITS', 'checksFor', 'findCheck', 'describeCheck', 'makeCustomCheck', 'validateCustomCheck', 'normalizeCustomChecks', 'canAddCustomCheck'],
+  // Long-manuscript stage P3 adds the check Pika-arvio (QUICK_CHECK_ID) and the set of Analysoi luku
+  'src/services/review/reviewChecks.js': ['BUILTIN_CHECKS', 'DEFAULT_CHECK_IDS', 'QUICK_CHECK_ID', 'ANALYSIS_LEFT_OUT', 'GROUP_LABELS', 'CUSTOM_LIMITS', 'checksFor', 'analysisChecks', 'findCheck', 'describeCheck', 'makeCustomCheck', 'validateCustomCheck', 'normalizeCustomChecks', 'canAddCustomCheck'],
   // I-08's review fixes add nothingToCompare (the panel's preview says Ei vertailtavaa before a run)
-  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'resolveSource', 'anchorReference', 'fixChanges', 'runReview', 'nothingToCompare'],
+  // Stage P3 adds pickAcrossBatches (a check with a limit for the whole run: Pika-arvio keeps five findings)
+  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare'],
   'src/services/review/localChecks.js': ['LOCAL', 'avoidWordFindings', 'longSentenceFindings', 'typographyQuestionFindings', 'runLocalCheck', 'sentenceWordCount', 'clampLimit'],
-  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'runRecord', 'normalizeRuns', 'describeRun', 'textFingerprint', 'modelStats', 'feedbackGroups'],
+  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'textFingerprint', 'modelStats', 'feedbackGroups'],
   'src/services/review/reviewController.js': ['createReviewController', 'createDefaultReviewController'],
   'src/editor/reviewHighlightsCore.js': ['createReviewHighlightsKit'],
   'utils/importFolder.js': ['CHAPTER_EXTENSIONS', 'naturalCompare', 'fileStem', 'cleanImportTitle', 'pairSynopsisFiles', 'classifyEntries', 'readImportFolder', 'resolveSubfolder'],
@@ -83,8 +85,8 @@ const MODULES = {
   // I-02 review: what the old AI paths of app.js share
   // Final pass, package E: the old prompts' answer language (T-096) and the summary next to the author's own (T-010)
   // Long-manuscript stage P1 adds chapterOutline (what Magnum Opus is told about a chapter); P2 takes Tee tiivistelmä's
-  // old path away (SUMMARY_NOTES, summaryNote)
-  'src/services/ai/oldPaths.js': ['failureReason', 'asIsNotice', 'bookRunPlan', 'sentTarget', 'placeSentText', 'answerLanguageRule', 'ownSummary', 'summaryFields', 'chapterOutline'],
+  // old path away (SUMMARY_NOTES, summaryNote); P3 takes away the summary Analysoi luku wrote (ownSummary, summaryFields)
+  'src/services/ai/oldPaths.js': ['failureReason', 'asIsNotice', 'bookRunPlan', 'sentTarget', 'placeSentText', 'answerLanguageRule', 'chapterOutline'],
   // contracts.md 2.2: existing files that a stage extended (I-01, I-03)
   'utils/manuscript.js': ['decodeText', 'splitIntoChapters', 'importDocument'],
   'src/editor/textTools.js': ['WORD_CHAR', 'TODO_PATTERN_SOURCE', 'UNDERLINE_PATTERN_SOURCE', 'continueList', 'buildSearchPattern', 'countWords'],
@@ -104,7 +106,10 @@ const MODULES = {
   'src/services/project/chapterSummary.js': ['SUMMARY_FIELDS', 'SUMMARY_TEXT', 'readSummary', 'summaryText', 'summarySource', 'proposedSummary', 'withOwnSummary', 'withProposal', 'acceptProposal', 'rejectProposal', 'summaryFieldsOf', 'restoreSummary', 'sameSummary', 'replacedOwnNote', 'summaryLine'],
   'src/services/project/summaryDraft.js': ['WRITE_DELAY', 'createSummaryDraft'],
   'src/services/project/chapterNotices.js': ['createChapterNotices'],
-  'src/services/ai/summaryPass.js': ['SUMMARY', 'REASONS', 'summaryRules', 'mergeRules', 'summaryTask', 'mergeTask', 'mergePayload', 'planSummary', 'cleanSummary', 'judgeAnswer', 'runSummary', 'runChapterSummary']
+  'src/services/ai/summaryPass.js': ['SUMMARY', 'REASONS', 'summaryRules', 'mergeRules', 'summaryTask', 'mergeTask', 'mergePayload', 'planSummary', 'cleanSummary', 'judgeAnswer', 'runSummary', 'runChapterSummary'],
+  // Stage P3: what a chapter shows of its checks outside Tarkistus (an old score as Vanha arvio, else the open
+  // findings as a link) and what Analysoi luku and Pika-arvio tell when their run ends
+  'src/services/review/chapterReview.js': ['REVIEW_TEXT', 'TEMPO_LABELS', 'formatScore', 'findingCount', 'hasQuickRun', 'oldReview', 'openFindingCount', 'wasChecked', 'chapterBadge', 'preferredCheckId', 'SIGIL_NAMES', 'waitReason', 'waitNotice', 'sigilTip', 'analysisTip', 'quickTip', 'quickReport', 'quickDoneNotice', 'describeSet', 'analysisReport']
 };
 
 // The editor cores: the factory is called with CodeMirror and must return these names.
@@ -176,7 +181,9 @@ const RETIRED_WORDINGS = [
   'Malli ajatteli',
   'Malli kirjoittaa…',
   'Kirjan kansio',
-  'Kirjan ydin'
+  'Kirjan ydin',
+  // Long-manuscript stage P3 (contract decision 2.2): the numeric score went; an old one reads Vanha arvio
+  'Laatuarvio'
 ];
 
 // contracts.md section 2.2: names that a later stage adds to an existing file and that a module of a P task

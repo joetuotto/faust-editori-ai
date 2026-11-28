@@ -5,6 +5,10 @@ const { createReviewController, createDefaultReviewController } = require('../..
 const { BUILTIN_CHECKS } = require('../../src/services/review/reviewChecks');
 const { renderReviewRequest } = require('../../src/services/ai/reviewPass');
 const { textFingerprint } = require('../../src/services/review/findings');
+// The tree helpers the app writes a chapter with (app.js binds updateChapter of this module), so that a
+// chapter under another chapter is found and written here as it is there
+const { findChapter: findInTree, updateChapter: updateInTree } = require('../../src/services/project/chapterTimes');
+const { chapterBadge, oldReview, hasQuickRun } = require('../../src/services/review/chapterReview');
 
 // ---------------------------------------------------------------------------
 // Stand-ins for the modules of other tasks: the text modules, the avoid-list
@@ -353,7 +357,7 @@ function setup(options = {}) {
     aiOff: false
   };
   const counters = { notify: 0, updateChapter: 0, updateProject: 0 };
-  const chapter = (id = store.chapterId) => store.project.structure.find(entry => entry.id === id);
+  const chapter = (id = store.chapterId) => findInTree(store.project.structure, id) || undefined;
 
   const editor = {
     selectionStart: 0,
@@ -387,7 +391,7 @@ function setup(options = {}) {
 
   const context = options.context === null ? null : {
     build: jest.fn(({ task, project, chapterId }) => {
-      const target = project.structure.find(entry => entry.id === chapterId);
+      const target = findInTree(project.structure, chapterId);
       if (!target) return { system: '', messages: [], parts: [], blocked: 'no-chapter' };
       if (target.noAI) return { system: '', messages: [], parts: [], blocked: 'noAI' };
       const request = renderReviewRequest(task, task.payload, project.language);
@@ -401,7 +405,7 @@ function setup(options = {}) {
         ...(options.built || {})
       };
     }),
-    isBlocked: (project, chapterId) => !!(project.structure.find(entry => entry.id === chapterId) || {}).noAI,
+    isBlocked: (project, chapterId) => !!(findInTree(project.structure, chapterId) || {}).noAI,
     noAIMessage: NO_AI,
     describeParts: (built) => ({ dropped: built.dropped && built.dropped.length > 0 ? 'Ei mahtunut: tiivistelmät' : '' })
   };
@@ -438,7 +442,7 @@ function setup(options = {}) {
       getProject: () => store.project,
       updateChapter: (chapterId, fn) => {
         counters.updateChapter += 1;
-        store.project = { ...store.project, structure: store.project.structure.map(entry => (entry.id === chapterId ? fn(entry) : entry)) };
+        store.project = { ...store.project, structure: updateInTree(store.project.structure, chapterId, fn) };
         // deferRender: the app has not rendered again yet (two clicks in one frame)
         if (!options.deferRender) render();
       },
@@ -473,7 +477,7 @@ function setup(options = {}) {
     view: () => controller.view(),
     // The author types: the open chapter gets a new text and the app renders
     type(next) {
-      store.project = { ...store.project, structure: store.project.structure.map(entry => (entry.id === store.chapterId ? { ...entry, content: next } : entry)) };
+      store.project = { ...store.project, structure: updateInTree(store.project.structure, store.chapterId, entry => ({ ...entry, content: next })) };
       render();
     },
     open(chapterId) {
@@ -1986,6 +1990,840 @@ describe('the session', () => {
     // A value that is not a filter changes nothing
     h.controller.setFilter({ status: 'kaikki', onlyCheck: 'ehkä' });
     expect(h.view().filter).toEqual({ status: 'all', onlyCheck: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Long-manuscript stage P3: Pika-arvio and Analysoi luku run here
+// ---------------------------------------------------------------------------
+
+const QUICK_ANSWER = [
+  'LAINAUS: Aamu oli jotenkin harmaa.',
+  'HUOMIO: Jotenkin vesittää luvun ensimmäisen virkkeen.',
+  '',
+  'LAINAUS: Aika tuntui pysähtyvän.',
+  'HUOMIO: Kulunut kielikuva juuri käännekohdassa.'
+].join('\n');
+
+describe('Pika-arvio: one check started from outside the panel (runCheck)', () => {
+  test('it runs the check on the whole open chapter, without reasoning, and answers with what the run came to', async () => {
+    const h = setup();
+    // The panel shows another check and the scope Valinta: neither matters
+    h.controller.selectCheck(check('cliche'));
+    h.controller.setScope('selection');
+    h.queue.push(answer(QUICK_ANSWER));
+
+    const started = h.controller.runCheck(check('quick'));
+    expect(started).toMatchObject({ ok: true, notice: null });
+    expect(h.controller.isRunning()).toBe(true);
+    // The picker shows the check that runs, so its progress and its findings are there too
+    expect(h.view().check).toBe(check('quick'));
+    expect(h.view().running).toEqual({ here: true, chapterId: 'c1', chapterTitle: 'Laituri', checkLabel: 'Pika-arvio', batch: 1, batches: 1, found: 0 });
+
+    const summary = await started.done;
+    h.render();
+    expect(summary).toEqual({
+      checkId: 'quick',
+      checkLabel: 'Pika-arvio',
+      chapterId: 'c1',
+      chapterTitle: 'Laituri',
+      runId: 'r-1',
+      outcome: 'ok',
+      found: 2,
+      unlocated: 0,
+      suppressed: 0,
+      message: null,
+      reasons: []
+    });
+    expect(h.controller.isRunning()).toBe(false);
+
+    // One request: the whole chapter, the role analysis, no reasoning
+    expect(h.ai.request).toHaveBeenCalledTimes(1);
+    const sent = h.ai.request.mock.calls[0][0];
+    expect(payloadOf(sent)).toBe(CHAPTER_1);
+    expect(sent).toMatchObject({ role: 'analysis', thinking: 'off', temperature: 0, retryOnEmpty: true });
+    expect(sent.meta).toMatchObject({ action: 'review', actionLabel: 'Tarkistus: Pika-arvio', chapterId: 'c1' });
+    expect(sent.system).toContain('- Enintään 3 havaintoa. Valitse tärkeimmät.');
+
+    // The findings are the chapter's, each at its quote, and the run is recorded under the check's id
+    expect(h.chapter().findings.map(finding => [finding.checkId, finding.checkLabel, finding.kind, finding.quote, finding.located])).toEqual([
+      ['quick', 'Pika-arvio', 'model', 'Aamu oli jotenkin harmaa.', true],
+      ['quick', 'Pika-arvio', 'model', 'Aika tuntui pysähtyvän.', true]
+    ]);
+    for (const finding of h.chapter().findings) expect(CHAPTER_1.slice(finding.from, finding.to)).toBe(finding.quote);
+    expect(h.chapter().reviewRuns.quick).toMatchObject({ outcome: 'ok', scope: 'chapter', found: 2, unlocated: 0 });
+    // Nothing else of the chapter was written: no score, no advice, no summary, and the text is as it was.
+    // reviewRead: the lasting mark that the check has read the chapter (findings.js markRead)
+    expect(Object.keys(h.chapter()).sort()).toEqual(['content', 'findings', 'id', 'reviewRead', 'reviewRuns', 'title']);
+    expect(h.chapter().reviewRead).toEqual({ quick: '2026-11-16T17:02:00.000Z' });
+    expect(h.chapter().content).toBe(CHAPTER_1);
+  });
+
+  test('EI HAVAINTOJA is a finished run with no findings', async () => {
+    const h = setup();
+    h.queue.push(answer('EI HAVAINTOJA'));
+    const summary = await h.controller.runCheck(check('quick')).done;
+    h.render();
+    expect(summary).toMatchObject({ outcome: 'ok', found: 0, message: null, reasons: [] });
+    expect(h.chapter().findings).toEqual([]);
+    expect(h.chapter().reviewRuns.quick).toMatchObject({ outcome: 'ok', found: 0 });
+    expect(h.view().lastRun).toMatchObject({ kind: 'ok', lines: ['Tarkistettu <17:02>. Ei havaintoja.'] });
+    expect(h.controller.listFor('quick')).toEqual([]);
+  });
+
+  test('a finding whose quote is not in the text is kept and marked as not located', async () => {
+    const h = setup();
+    h.queue.push(answer('LAINAUS: Ilta oli jotenkin synkkä ja pimeä.\nHUOMIO: Tätä virkettä ei ole luvussa.\n\nLAINAUS: Hän vain katsoi merta.\nHUOMIO: Löytyy.'));
+    const summary = await h.controller.runCheck(check('quick')).done;
+    h.render();
+    expect(summary).toMatchObject({ outcome: 'ok', found: 2, unlocated: 1 });
+    // In the order of the text; the one without a place last
+    expect(h.controller.listFor('quick').map(finding => [finding.quote, finding.located])).toEqual([
+      ['Hän vain katsoi merta.', true],
+      ['Ilta oli jotenkin synkkä ja pimeä.', false]
+    ]);
+  });
+
+  test('a refusal is told to the caller and not written to the panel', async () => {
+    const h = setup();
+    const pending = deferred();
+    h.queue.push(pending);
+    expect(h.controller.runCheck(check('quick')).ok).toBe(true);
+
+    // One run at a time, whoever started it
+    expect(h.controller.runCheck(check('quick'))).toEqual({ ok: false, notice: 'Edellinen tarkistus on vielä käynnissä.', done: null });
+    expect(h.controller.runSet([check('filler')])).toEqual({ ok: false, notice: 'Edellinen tarkistus on vielä käynnissä.', done: null });
+    expect(h.view().notice).toBeNull();
+    pending.resolve(answer('EI HAVAINTOJA'));
+    await settle();
+
+    h.set({ aiOff: true });
+    expect(h.controller.runCheck(check('quick'))).toEqual({ ok: false, notice: 'Tekoäly pois -asetus on päällä.', done: null });
+    h.set({ aiOff: false });
+
+    // A check that works without a model is not run this way, nor is something that is not a check
+    for (const odd of [check('long-sentences'), null, undefined, 'quick', {}]) {
+      const refused = h.controller.runCheck(odd);
+      expect(refused.ok).toBe(false);
+      expect(refused.done).toBeNull();
+    }
+    expect(h.ai.request).toHaveBeenCalledTimes(1);
+    expect(h.view().notice).toBeNull();
+  });
+
+  test('a chapter marked Ei tekoälylle and an empty chapter are refused, and nothing is sent', async () => {
+    const project = makeProject();
+    project.structure[0].noAI = true;
+    project.structure[1].content = '  \n ';
+    const h = setup({ project });
+    expect(h.controller.runCheck(check('quick'))).toEqual({ ok: false, notice: NO_AI, done: null });
+    // The picker stays where it was: nothing ran
+    expect(h.view().check.id).toBe('avoid-words');
+    h.open('c2');
+    expect(h.controller.runCheck(check('quick'))).toEqual({ ok: false, notice: 'Luvussa ei ole tekstiä.', done: null });
+    expect(h.ai.request).not.toHaveBeenCalled();
+    expect(h.counters.updateChapter).toBe(0);
+    expect(h.controller.isRunning()).toBe(false);
+  });
+
+  test('found counts what reached the list: a passage the author has decided on is not reported again', async () => {
+    const h = setup();
+    h.queue.push(answer(QUICK_ANSWER));
+    await h.controller.runCheck(check('quick')).done;
+    h.render();
+    const first = h.controller.listFor('quick')[0];
+    h.controller.setStatus(first.id, 'disagree');
+
+    h.queue.push(answer(QUICK_ANSWER));
+    const again = await h.controller.runCheck(check('quick')).done;
+    h.render();
+    expect(again).toMatchObject({ outcome: 'ok', found: 1, suppressed: 1 });
+    expect(h.controller.listFor('quick').map(finding => finding.quote)).toEqual(['Aika tuntui pysähtyvän.']);
+    expect(h.controller.listFor('quick', 'disagree').map(finding => finding.quote)).toEqual(['Aamu oli jotenkin harmaa.']);
+    expect(h.controller.listFor('quick', 'all')).toHaveLength(2);
+  });
+
+  test('a failed run answers with its outcome, its message and the reason codes, and changes no findings', async () => {
+    const h = setup();
+    h.queue.push(answer(QUICK_ANSWER));
+    await h.controller.runCheck(check('quick')).done;
+    h.render();
+
+    h.queue.push(failure('http_502', 'Yhdyskäytävä ei vastannut (502).'));
+    const failed = await h.controller.runCheck(check('quick')).done;
+    h.render();
+    expect(failed).toMatchObject({ outcome: 'failed', found: 0, message: 'Yhdyskäytävä ei vastannut (502).', reasons: ['http_502'] });
+    // The earlier findings stand; the record says the last run failed
+    expect(h.controller.listFor('quick')).toHaveLength(2);
+    expect(h.chapter().reviewRuns.quick.outcome).toBe('failed');
+  });
+
+  test('a stop answers with stopped', async () => {
+    const h = setup();
+    const pending = deferred();
+    h.queue.push(pending);
+    const started = h.controller.runCheck(check('quick'));
+    h.controller.stop();
+    expect(await started.done).toMatchObject({ outcome: 'stopped', found: 0 });
+    expect(h.controller.isRunning()).toBe(false);
+  });
+
+  // Decision 2.2 of the long-manuscript contract: an old score is shown until the chapter's first run of the new
+  // quick check; after that it is not shown, whatever the later runs come to
+  describe('a chapter with an old score, after its first Pika-arvio', () => {
+    const OLD = {
+      aiQuality: { score: 7.5, lastAnalyzed: '2026-11-01T10:00:00.000Z', strengths: ['Tunnelma'], suggestions: ['Tiivistä keskikohtaa.'] },
+      pacing: { speed: 'medium', tension: 5 }
+    };
+    const oldProject = () => {
+      const project = makeProject();
+      project.structure[0] = { ...project.structure[0], ...OLD };
+      return project;
+    };
+    const badge = (h) => (chapterBadge(h.chapter()) || {}).text;
+    const firstRun = async (h, answerText = QUICK_ANSWER) => {
+      h.queue.push(answer(answerText));
+      const summary = await h.controller.runCheck(check('quick')).done;
+      h.render();
+      return summary;
+    };
+
+    test('ok, then a run that fails: the old score does not come back and the findings stay reachable', async () => {
+      const h = setup({ project: oldProject() });
+      expect(badge(h)).toBe('Vanha arvio 7,5/10 · tempo keskinopea');
+      expect(await firstRun(h)).toMatchObject({ outcome: 'ok', found: 2 });
+      expect(badge(h)).toBe('2 havaintoa');
+
+      h.queue.push(failure('unreachable', 'Cherry Studioon ei saada yhteyttä.'));
+      expect(await h.controller.runCheck(check('quick')).done).toMatchObject({ outcome: 'failed', found: 0 });
+      h.render();
+      // The record is the failed run's; the mark of the first reading is as it was written
+      expect(h.chapter().reviewRuns.quick.outcome).toBe('failed');
+      expect(h.chapter().reviewRead).toEqual({ quick: '2026-11-16T17:02:00.000Z' });
+      expect(hasQuickRun(h.chapter())).toBe(true);
+      expect(oldReview(h.chapter())).toBeNull();
+      expect(chapterBadge(h.chapter())).toMatchObject({ kind: 'findings', count: 2, text: '2 havaintoa' });
+      // The old values are still in the file, unread and unwritten
+      expect(h.chapter().aiQuality).toEqual(OLD.aiQuality);
+      expect(h.chapter().pacing).toEqual(OLD.pacing);
+    });
+
+    test('ok with no findings, then a run that is stopped', async () => {
+      const h = setup({ project: oldProject() });
+      expect(await firstRun(h, 'EI HAVAINTOJA')).toMatchObject({ outcome: 'ok', found: 0 });
+      expect(badge(h)).toBe('Ei havaintoja');
+
+      h.queue.push(deferred());
+      const again = h.controller.runCheck(check('quick'));
+      h.controller.stop();
+      expect(await again.done).toMatchObject({ outcome: 'stopped' });
+      h.render();
+      expect(h.chapter().reviewRuns.quick.outcome).toBe('stopped');
+      expect(oldReview(h.chapter())).toBeNull();
+      expect(badge(h)).toBe('Ei havaintoja');
+    });
+
+    test('ok, then an answer that cannot be read, then a run that is refused for want of text to check', async () => {
+      const h = setup({ project: oldProject() });
+      await firstRun(h);
+      h.queue.push(answer('Tässä on arvioni luvusta, toivottavasti siitä on apua.'));
+      expect(await h.controller.runCheck(check('quick')).done).toMatchObject({ outcome: 'failed', reasons: ['unparsed'] });
+      h.render();
+      expect(badge(h)).toBe('2 havaintoa');
+
+      // Only a heading is left: the run ends blocked, and its record replaces the one before
+      h.type('# Laituri');
+      expect(await h.controller.runCheck(check('quick')).done).toMatchObject({ outcome: 'blocked' });
+      h.render();
+      expect(h.chapter().reviewRuns.quick.outcome).toBe('blocked');
+      expect(oldReview(h.chapter())).toBeNull();
+      expect(chapterBadge(h.chapter()).kind).toBe('findings');
+    });
+
+    test('Tyhjennä tämän tarkistuksen havainnot on Pika-arvio does not bring the old score back either', async () => {
+      const h = setup({ project: oldProject() });
+      await firstRun(h);
+      h.controller.selectCheck(check('quick'));
+      expect(await h.controller.clearCheck()).toBe(true);
+      h.render();
+      expect(h.chapter().findings).toEqual([]);
+      expect(h.chapter().reviewRuns).toEqual({});
+      expect(h.chapter().reviewRead).toEqual({ quick: '2026-11-16T17:02:00.000Z' });
+      expect(oldReview(h.chapter())).toBeNull();
+      expect(badge(h)).toBe('Ei havaintoja');
+    });
+
+    test('a first Pika-arvio that fails or is stopped leaves no mark: the old score stays until a run reads the chapter', async () => {
+      const h = setup({ project: oldProject() });
+      h.queue.push(failure('http_502', 'Yhdyskäytävä ei vastannut (502).'));
+      await h.controller.runCheck(check('quick')).done;
+      h.render();
+      expect(h.chapter()).not.toHaveProperty('reviewRead');
+      expect(badge(h)).toBe('Vanha arvio 7,5/10 · tempo keskinopea');
+
+      h.queue.push(deferred());
+      const stopped = h.controller.runCheck(check('quick'));
+      h.controller.stop();
+      await stopped.done;
+      h.render();
+      expect(h.chapter()).not.toHaveProperty('reviewRead');
+      expect(badge(h)).toBe('Vanha arvio 7,5/10 · tempo keskinopea');
+
+      await firstRun(h);
+      expect(badge(h)).toBe('2 havaintoa');
+    });
+
+    test('Analysoi luku alone keeps the old score, with the link to its findings beside it', async () => {
+      const h = setup({ project: oldProject() });
+      h.queue.push(answer(FILLER_ANSWER), answer('EI HAVAINTOJA'));
+      const summary = await h.controller.runSet(['filler', 'cliche'].map(check), { label: 'Analysoi luku' }).done;
+      h.render();
+      expect(summary).toMatchObject({ outcome: 'ok', found: 2 });
+      expect(Object.keys(h.chapter().reviewRead)).toEqual(['filler', 'cliche']);
+      expect(chapterBadge(h.chapter())).toMatchObject({
+        kind: 'old', text: 'Vanha arvio 7,5/10 · tempo keskinopea', findings: { kind: 'findings', count: 2, text: '2 havaintoa' }
+      });
+      // The first Pika-arvio then ends the old state: the count of every open finding
+      await firstRun(h);
+      expect(chapterBadge(h.chapter())).toMatchObject({ kind: 'findings', count: 4, text: '4 havaintoa' });
+    });
+  });
+
+  // A chapter under another chapter (scenes under a chapter, an imported tree): found by walking children and
+  // written through the tree-aware updateChapter, as app.js binds it
+  describe('a chapter under another chapter', () => {
+    const nestedProject = () => makeProject({
+      structure: [
+        {
+          id: 'osa', title: 'Ensimmäinen osa', content: 'Osan oma johdanto on lyhyt.',
+          children: [
+            { id: 'c1', title: 'Laituri', content: CHAPTER_1 },
+            { id: 'c2', title: 'Mökki', content: CHAPTER_2 }
+          ]
+        },
+        { id: 'c3', title: 'Loppu', content: 'Loppu tuli nopeasti.' }
+      ]
+    });
+
+    test('Pika-arvio reads the nested chapter and writes its findings and its run to that chapter only', async () => {
+      const h = setup({ project: nestedProject(), chapterId: 'c1' });
+      h.queue.push(answer(QUICK_ANSWER));
+      const summary = await h.controller.runCheck(check('quick')).done;
+      h.render();
+      expect(summary).toMatchObject({ chapterId: 'c1', chapterTitle: 'Laituri', outcome: 'ok', found: 2, unlocated: 0 });
+      expect(payloadOf(h.ai.request.mock.calls[0][0])).toBe(CHAPTER_1);
+
+      const nested = h.store.project.structure[0].children[0];
+      expect(nested.id).toBe('c1');
+      expect(nested.findings.map(finding => [finding.checkId, finding.quote])).toEqual([
+        ['quick', 'Aamu oli jotenkin harmaa.'], ['quick', 'Aika tuntui pysähtyvän.']
+      ]);
+      for (const finding of nested.findings) expect(CHAPTER_1.slice(finding.from, finding.to)).toBe(finding.quote);
+      expect(nested.reviewRuns.quick).toMatchObject({ outcome: 'ok', found: 2 });
+      expect(nested.reviewRead).toEqual({ quick: '2026-11-16T17:02:00.000Z' });
+      expect(h.controller.listFor('quick')).toHaveLength(2);
+      expect(chapterBadge(nested)).toMatchObject({ kind: 'findings', count: 2, text: '2 havaintoa' });
+
+      // The parent, the sibling and the chapter after them are as they were
+      const [parent, last] = h.store.project.structure;
+      for (const other of [parent, parent.children[1], last]) {
+        expect(other).not.toHaveProperty('findings');
+        expect(other).not.toHaveProperty('reviewRuns');
+        expect(other).not.toHaveProperty('reviewRead');
+      }
+      expect(parent.content).toBe('Osan oma johdanto on lyhyt.');
+      expect(parent.children).toHaveLength(2);
+    });
+
+    test('Analysoi luku runs its set on the nested chapter, also after the author has opened its parent', async () => {
+      const h = setup({ project: nestedProject(), chapterId: 'c2' });
+      const answers = [deferred(), deferred()];
+      h.queue.push(...answers);
+      const started = h.controller.runSet(['filler', 'cliche'].map(check), { label: 'Analysoi luku' });
+      expect(started.ok).toBe(true);
+      h.open('osa');
+      expect(h.view().running).toMatchObject({ here: false, chapterId: 'c2', chapterTitle: 'Mökki' });
+      answers[0].resolve(answer('LAINAUS: Antti vain istui.\nHUOMIO: Vain on täytesana.'));
+      await settle();
+      h.render();
+      // The second check reads the nested chapter's text, not the open parent's
+      expect(payloadOf(h.ai.request.mock.calls[1][0])).toBe(CHAPTER_2);
+      answers[1].resolve(answer('EI HAVAINTOJA'));
+      const summary = await started.done;
+      h.render();
+      expect(summary).toMatchObject({ chapterId: 'c2', outcome: 'ok', found: 1 });
+      expect(summary.rows.map(row => [row.checkId, row.outcome, row.found])).toEqual([['filler', 'ok', 1], ['cliche', 'ok', 0]]);
+
+      const [parent] = h.store.project.structure;
+      expect(parent.children[1].findings.map(finding => [finding.checkId, finding.quote, finding.located])).toEqual([['filler', 'Antti vain istui.', true]]);
+      expect(Object.keys(parent.children[1].reviewRuns)).toEqual(['filler', 'cliche']);
+      expect(parent).not.toHaveProperty('findings');
+      expect(parent.children[0]).not.toHaveProperty('findings');
+      // The set's outcome is shown on the chapter it belongs to
+      expect(h.view().set).toBeNull();
+      h.open('c2');
+      expect(h.view().set).toBe(summary);
+      expect(h.quotes()).toEqual(['Antti vain istui.']);
+    });
+
+    test('a nested chapter marked Ei tekoälylle is refused, and one removed during the run writes nothing', async () => {
+      const project = nestedProject();
+      project.structure[0].children[0].noAI = true;
+      const h = setup({ project, chapterId: 'c1' });
+      expect(h.controller.runCheck(check('quick'))).toEqual({ ok: false, notice: NO_AI, done: null });
+      expect(h.ai.request).not.toHaveBeenCalled();
+
+      h.open('c2');
+      const pending = deferred();
+      h.queue.push(pending);
+      const started = h.controller.runCheck(check('quick'));
+      // The author deletes the nested chapter while the answer is on its way
+      h.store.project = { ...h.store.project, structure: [{ ...h.store.project.structure[0], children: [h.store.project.structure[0].children[0]] }, h.store.project.structure[1]] };
+      h.store.chapterId = 'osa';
+      h.render();
+      pending.resolve(answer(QUICK_ANSWER));
+      const summary = await started.done;
+      expect(summary).toMatchObject({ chapterId: 'c2', found: 0 });
+      expect(JSON.stringify(h.store.project.structure)).not.toContain('"findings"');
+    });
+  });
+
+  test('another project opened during the run: the promise still resolves, as dropped, and nothing is written', async () => {
+    const h = setup();
+    const pending = deferred();
+    h.queue.push(pending);
+    const started = h.controller.runCheck(check('quick'));
+    const writes = h.counters.updateChapter;
+
+    h.controller.reset();
+    h.set({ project: makeProject({ title: 'Toinen kirja' }) });
+    const summary = await started.done;
+    expect(summary).toMatchObject({ checkId: 'quick', chapterId: 'c1', outcome: 'dropped', found: 0 });
+    expect(h.counters.updateChapter).toBe(writes);
+    expect(h.chapter().findings).toBeUndefined();
+    expect(h.chapter().reviewRuns).toBeUndefined();
+  });
+
+  test('the caller hears of the progress: the part being read of how many', async () => {
+    const long = ['Yksi virke on tässä.', 'Toinen virke on tässä.', 'Kolmas virke on tässä.'].map(line => `${line} ${'sana '.repeat(280)}loppu.`).join('\n\n');
+    const project = makeProject();
+    project.structure[0].content = long;
+    // A window so small that every paragraph is a part of its own
+    const h = setup({ project, built: { budgetTokens: 400, charsPerToken: 3 } });
+    h.queue.push(answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'));
+    const progress = [];
+    const summary = await h.controller.runCheck(check('quick'), { onProgress: (step) => progress.push(step) }).done;
+    expect(summary.outcome).toBe('ok');
+    expect(h.ai.request).toHaveBeenCalledTimes(3);
+    expect(progress).toEqual([
+      { batch: 1, batches: 3, found: 0 },
+      { batch: 2, batches: 3, found: 0 },
+      { batch: 3, batches: 3, found: 0 },
+      { batch: 3, batches: 3, found: 0 }
+    ]);
+    // A listener that throws does not end the run
+    h.queue.push(answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'));
+    const second = await h.controller.runCheck(check('quick'), { onProgress: () => { throw new Error('rikki'); } }).done;
+    expect(second.outcome).toBe('ok');
+  });
+
+  test('while Pika-arvio is selected the scope is the chapter and it is locked, as for the reading feedback', () => {
+    const h = setup();
+    h.controller.setScope('selection');
+    h.set({ selection: { from: 0, to: 10 } });
+    h.controller.selectCheck(check('filler'));
+    expect(h.view()).toMatchObject({ scope: 'selection', scopeLocked: false });
+    h.controller.selectCheck(check('quick'));
+    expect(h.view()).toMatchObject({ scope: 'chapter', scopeLocked: true, hasSelection: true });
+    // Tarkista of the panel reads the whole chapter too
+    h.editor.selectionStart = 0;
+    h.editor.selectionEnd = 10;
+    h.queue.push(answer('EI HAVAINTOJA'));
+    expect(h.controller.run()).toBe(true);
+    expect(payloadOf(h.ai.request.mock.calls[0][0])).toBe(CHAPTER_1);
+  });
+
+  test('a run in parts is built with one measurement of characters per token, the plan\'s', async () => {
+    const long = ['Yksi virke on tässä.', 'Toinen virke on tässä.'].map(line => `${line} ${'sana '.repeat(280)}loppu.`).join('\n\n');
+    const project = makeProject();
+    project.structure[0].content = long;
+    let builds = 0;
+    const h = setup({ project });
+    // The session reports the measurement it counted with; the client's own moves with every answer
+    h.context.build.mockImplementation(({ task, project: given }) => {
+      builds += 1;
+      const request = renderReviewRequest(task, task.payload, given.language);
+      return {
+        ...request, parts: [], blocked: null, overBudget: false, dropped: [], totalChars: 100,
+        budgetTokens: 400, charsPerToken: 3, budget: { charsPerToken: 3 + builds, calibrated: false }
+      };
+    });
+    h.controller.selectCheck(check('quick'));
+    h.queue.push(answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'));
+    await h.controller.runCheck(check('quick')).done;
+    const runBuilds = h.context.build.mock.calls.slice(-3).map(call => call[0]);
+    // The probe without a measurement, both parts with the probe's
+    expect(runBuilds[0]).not.toHaveProperty('measure');
+    expect(runBuilds[1].measure).toEqual(runBuilds[2].measure);
+    expect(runBuilds[1].measure.calibrated).toBe(false);
+    expect(runBuilds[1].measure.charsPerToken).toBe(runBuilds[2].measure.charsPerToken);
+  });
+});
+
+describe('Analysoi luku: a set of checks run one after another (runSet)', () => {
+  const SET = ['filler', 'cliche', 'reading-feedback'].map(check);
+  const CLICHE_ANSWER = 'LAINAUS: Aika tuntui pysähtyvän.\nHUOMIO: Kulunut kielikuva.';
+  const FEEDBACK_ANSWER = 'LAINAUS: Lopuksi hän vain lähti kotiin.\nHUOMIO: Loppu jää ilmaan.\nVAKAVUUS: keskisuuri';
+
+  test('the checks run in order in the same chapter, the panel follows, and the set answers with a row for each', async () => {
+    const h = setup();
+    const answers = [deferred(), deferred(), deferred()];
+    h.queue.push(...answers);
+    h.controller.setFilter({ status: 'done', onlyCheck: true });
+
+    const started = h.controller.runSet(SET, { label: 'Analysoi luku' });
+    expect(started).toMatchObject({ ok: true, notice: null });
+    // Everything the set finds is listed
+    expect(h.view().filter).toEqual({ status: 'open', onlyCheck: false });
+    expect(h.view().check).toBe(check('filler'));
+    expect(h.view().running).toMatchObject({ here: true, chapterId: 'c1', checkLabel: 'Täytesanat', set: { label: 'Analysoi luku', index: 1, total: 3 } });
+    expect(h.view().set).toBeNull();
+    expect(h.ai.request).toHaveBeenCalledTimes(1);
+
+    answers[0].resolve(answer(FILLER_ANSWER));
+    await settle();
+    h.render();
+    // The next check started by itself, and the picker shows it
+    expect(h.ai.request).toHaveBeenCalledTimes(2);
+    expect(h.view().check).toBe(check('cliche'));
+    expect(h.view().running).toMatchObject({ checkLabel: 'Kliseet', set: { label: 'Analysoi luku', index: 2, total: 3 } });
+    expect(h.quotes()).toEqual(['Hän vain katsoi merta.', 'Lopuksi hän vain lähti kotiin.']);
+
+    answers[1].resolve(answer(CLICHE_ANSWER));
+    await settle();
+    h.render();
+    expect(h.view().running).toMatchObject({ checkLabel: 'Lukupalaute', set: { index: 3, total: 3 } });
+
+    answers[2].resolve(answer(FEEDBACK_ANSWER));
+    const summary = await started.done;
+    h.render();
+    expect(summary).toEqual({
+      label: 'Analysoi luku',
+      chapterId: 'c1',
+      at: '2026-11-16T17:02:00.000Z',
+      outcome: 'ok',
+      found: 4,
+      rows: [
+        { checkId: 'filler', label: 'Täytesanat', outcome: 'ok', found: 2, message: null },
+        { checkId: 'cliche', label: 'Kliseet', outcome: 'ok', found: 1, message: null },
+        { checkId: 'reading-feedback', label: 'Lukupalaute', outcome: 'ok', found: 1, message: null }
+      ]
+    });
+    expect(h.view().running).toBeNull();
+    expect(h.controller.isRunning()).toBe(false);
+    // The panel keeps the outcome until the next run or Sulje
+    expect(h.view().set).toBe(summary);
+    // Every request carried the whole chapter; only the checks differ
+    expect(h.ai.request.mock.calls.map(call => payloadOf(call[0]))).toEqual([CHAPTER_1, CHAPTER_1, CHAPTER_1]);
+    expect(h.ai.request.mock.calls.map(call => call[0].meta.actionLabel)).toEqual(['Tarkistus: Täytesanat', 'Tarkistus: Kliseet', 'Tarkistus: Lukupalaute']);
+    // These checks reason as before: no thinking field
+    for (const call of h.ai.request.mock.calls) expect(call[0]).not.toHaveProperty('thinking');
+    // Findings and run records of all three, and nothing but them
+    expect(h.chapter().findings.map(finding => finding.checkId)).toEqual(['filler', 'filler', 'cliche', 'reading-feedback']);
+    expect(Object.keys(h.chapter().reviewRuns)).toEqual(['filler', 'cliche', 'reading-feedback']);
+    expect(Object.keys(h.chapter().reviewRead)).toEqual(['filler', 'cliche', 'reading-feedback']);
+    expect(Object.keys(h.chapter()).sort()).toEqual(['content', 'findings', 'id', 'reviewRead', 'reviewRuns', 'title']);
+    // The picker rests on the last check: its two groups first, the other checks' findings after them
+    expect(h.view().check).toBe(check('reading-feedback'));
+    expect(h.view().feedback.concerns.map(finding => finding.quote)).toEqual(['Lopuksi hän vain lähti kotiin.']);
+    expect(h.view().feedback.others).toHaveLength(3);
+  });
+
+  test('a check the author picked meanwhile stays picked', async () => {
+    const h = setup();
+    const answers = [deferred(), deferred()];
+    h.queue.push(...answers);
+    const started = h.controller.runSet(SET.slice(0, 2), { label: 'Analysoi luku' });
+    h.controller.selectCheck(check('long-sentences'));
+    answers[0].resolve(answer('EI HAVAINTOJA'));
+    await settle();
+    h.render();
+    expect(h.view().check.id).toBe('long-sentences');
+    expect(h.view().running).toMatchObject({ checkLabel: 'Kliseet', set: { index: 2, total: 2 } });
+    answers[1].resolve(answer('EI HAVAINTOJA'));
+    expect(await started.done).toMatchObject({ outcome: 'ok', found: 0 });
+    expect(h.view().check.id).toBe('long-sentences');
+  });
+
+  test('a check that fails does not end the set: the others run, and the set is partial', async () => {
+    const h = setup();
+    h.queue.push(answer(FILLER_ANSWER), failure('http_502', 'Yhdyskäytävä ei vastannut (502).'), answer(FEEDBACK_ANSWER));
+    const summary = await h.controller.runSet(SET, { label: 'Analysoi luku' }).done;
+    h.render();
+    expect(h.ai.request).toHaveBeenCalledTimes(3);
+    expect(summary).toMatchObject({ outcome: 'partial', found: 3 });
+    expect(summary.rows.map(row => [row.label, row.outcome, row.found, row.message])).toEqual([
+      ['Täytesanat', 'ok', 2, null],
+      ['Kliseet', 'failed', 0, 'Yhdyskäytävä ei vastannut (502).'],
+      ['Lukupalaute', 'ok', 1, null]
+    ]);
+  });
+
+  test('Pysäytä ends the whole set: the checks after the stopped one are not run', async () => {
+    const h = setup();
+    const answers = [deferred(), deferred()];
+    h.queue.push(...answers);
+    const started = h.controller.runSet(SET, { label: 'Analysoi luku' });
+    answers[0].resolve(answer(FILLER_ANSWER));
+    await settle();
+    h.controller.stop();
+    const summary = await started.done;
+    h.render();
+    expect(h.ai.request).toHaveBeenCalledTimes(2);
+    expect(summary).toMatchObject({ outcome: 'stopped', found: 2 });
+    expect(summary.rows.map(row => [row.checkId, row.outcome])).toEqual([['filler', 'ok'], ['cliche', 'stopped'], ['reading-feedback', 'skipped']]);
+    // What was found before the stop is kept
+    expect(h.chapter().findings.map(finding => finding.checkId)).toEqual(['filler', 'filler']);
+    expect(h.controller.isRunning()).toBe(false);
+  });
+
+  test('a failure that every other check would meet too ends the set at once', async () => {
+    for (const [code, message] of [['no_model', 'Mallia ei ole valittu.'], ['ai_off', 'Tekoäly pois -asetus on päällä.'], ['no_bridge', 'Sovellus ei saa yhteyttä pääprosessiin.']]) {
+      const h = setup();
+      h.queue.push(failure(code, message), answer('EI HAVAINTOJA'));
+      const summary = await h.controller.runSet(SET, { label: 'Analysoi luku' }).done;
+      expect(h.ai.request).toHaveBeenCalledTimes(1);
+      expect(summary.outcome).toBe('failed');
+      expect(summary.rows.map(row => [row.checkId, row.outcome, row.message])).toEqual([
+        ['filler', 'failed', message], ['cliche', 'skipped', null], ['reading-feedback', 'skipped', null]
+      ]);
+    }
+  });
+
+  test('no service to ask ends the set too: a gateway that cannot be reached, a rejected key, a model that is not there', async () => {
+    const cases = [
+      ['unreachable', 'Cherry Studioon ei saada yhteyttä (http://127.0.0.1:23333). Varmista, että Cherry Studio on käynnissä ja sen API Gateway päällä.'],
+      ['auth', 'Cherry Studio hylkäsi API-avaimen.'],
+      ['model_not_found', 'Mallia ”deepseek-test” ei löydy Cherry Studiosta. Valitse malli uudelleen tietopaneelin Tekoäly-välilehdellä.']
+    ];
+    for (const [code, message] of cases) {
+      // The first check meets it: one request, one failure, the rest not run
+      const first = setup();
+      first.queue.push(failure(code, message), answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'));
+      const failed = await first.controller.runSet(SET, { label: 'Analysoi luku' }).done;
+      expect(first.ai.request).toHaveBeenCalledTimes(1);
+      expect(failed.outcome).toBe('failed');
+      expect(failed.rows.map(row => [row.checkId, row.outcome, row.message])).toEqual([
+        ['filler', 'failed', message], ['cliche', 'skipped', null], ['reading-feedback', 'skipped', null]
+      ]);
+
+      // The service goes away after a check that worked: what was found is kept, the rest is not sent
+      const later = setup();
+      later.queue.push(answer(FILLER_ANSWER), failure(code, message), answer('EI HAVAINTOJA'));
+      const cut = await later.controller.runSet(SET, { label: 'Analysoi luku' }).done;
+      later.render();
+      expect(later.ai.request).toHaveBeenCalledTimes(2);
+      expect(cut).toMatchObject({ outcome: 'partial', found: 2 });
+      expect(cut.rows.map(row => [row.checkId, row.outcome])).toEqual([['filler', 'ok'], ['cliche', 'failed'], ['reading-feedback', 'skipped']]);
+      expect(later.chapter().findings.map(finding => finding.checkId)).toEqual(['filler', 'filler']);
+      expect(later.controller.isRunning()).toBe(false);
+    }
+  });
+
+  test('a failure that is the one request\'s own does not end the set: a busy server, a timeout, an answer that cannot be read', async () => {
+    for (const second of [failure('overloaded', 'Palvelin ei pysty juuri nyt vastaamaan (virhe 503).'), failure('timeout', 'Malli ei vastannut ajoissa.'), failure('rate_limit', 'Palvelin rajoittaa pyyntöjä juuri nyt.'), answer('En löytänyt mitään erityistä.')]) {
+      const h = setup();
+      h.queue.push(answer(FILLER_ANSWER), second, answer(FEEDBACK_ANSWER));
+      const summary = await h.controller.runSet(SET, { label: 'Analysoi luku' }).done;
+      expect(h.ai.request).toHaveBeenCalledTimes(3);
+      expect(summary.rows.map(row => row.outcome)).toEqual(['ok', 'failed', 'ok']);
+    }
+  });
+
+  test('the set goes on in its own chapter after the author has opened another one', async () => {
+    const h = setup();
+    const answers = [deferred(), deferred()];
+    h.queue.push(...answers);
+    const started = h.controller.runSet(SET.slice(0, 2), { label: 'Analysoi luku' });
+    h.open('c2');
+    expect(h.view().running).toMatchObject({ here: false, chapterId: 'c1', chapterTitle: 'Laituri' });
+    answers[0].resolve(answer(FILLER_ANSWER));
+    await settle();
+    h.render();
+    // The second check reads the first chapter's text, not the open one's
+    expect(payloadOf(h.ai.request.mock.calls[1][0])).toBe(CHAPTER_1);
+    expect(h.view().running).toMatchObject({ here: false, chapterId: 'c1', checkLabel: 'Kliseet' });
+    answers[1].resolve(answer(CLICHE_ANSWER));
+    const summary = await started.done;
+    h.render();
+    expect(summary).toMatchObject({ chapterId: 'c1', outcome: 'ok', found: 3 });
+    expect(h.chapter('c1').findings.map(finding => finding.checkId)).toEqual(['filler', 'filler', 'cliche']);
+    expect(h.chapter('c2').findings).toBeUndefined();
+    // The outcome is shown on the chapter it belongs to
+    expect(h.view().set).toBeNull();
+    h.open('c1');
+    expect(h.view().set).toBe(summary);
+  });
+
+  test('a chapter marked Ei tekoälylle between two checks: the rest is not sent, and the row says why', async () => {
+    const h = setup();
+    const first = deferred();
+    h.queue.push(first, answer('EI HAVAINTOJA'));
+    const started = h.controller.runSet(SET, { label: 'Analysoi luku' });
+    h.store.project = { ...h.store.project, structure: h.store.project.structure.map(entry => (entry.id === 'c1' ? { ...entry, noAI: true } : entry)) };
+    h.render();
+    first.resolve(answer(FILLER_ANSWER));
+    const summary = await started.done;
+    expect(h.ai.request).toHaveBeenCalledTimes(1);
+    expect(summary.outcome).toBe('partial');
+    expect(summary.rows.map(row => [row.checkId, row.outcome, row.message])).toEqual([
+      ['filler', 'ok', null], ['cliche', 'blocked', NO_AI], ['reading-feedback', 'skipped', null]
+    ]);
+  });
+
+  test('a set is refused like a single check, and a list without a model check is no set', async () => {
+    const project = makeProject();
+    project.structure[0].noAI = true;
+    const h = setup({ project });
+    expect(h.controller.runSet(SET, { label: 'Analysoi luku' })).toEqual({ ok: false, notice: NO_AI, done: null });
+    h.open('c2');
+    h.set({ aiOff: true });
+    expect(h.controller.runSet(SET)).toEqual({ ok: false, notice: 'Tekoäly pois -asetus on päällä.', done: null });
+    h.set({ aiOff: false });
+    for (const odd of [[], null, undefined, [check('avoid-words'), check('long-sentences')], ['filler'], [null, {}]]) {
+      expect(h.controller.runSet(odd)).toEqual({ ok: false, notice: null, done: null });
+    }
+    expect(h.ai.request).not.toHaveBeenCalled();
+    // The filter is not touched by a set that never started
+    expect(h.view().filter).toEqual({ status: 'open', onlyCheck: true });
+    // Checks that work without a model are left out of a mixed list
+    h.queue.push(answer('EI HAVAINTOJA'));
+    const mixed = await h.controller.runSet([check('avoid-words'), check('filler')], { label: 'Analysoi luku' }).done;
+    expect(mixed.rows.map(row => row.checkId)).toEqual(['filler']);
+  });
+
+  test('another project opened during the set: the promise resolves as dropped and nothing more is sent', async () => {
+    const h = setup();
+    const pending = deferred();
+    h.queue.push(pending, answer('EI HAVAINTOJA'));
+    const started = h.controller.runSet(SET, { label: 'Analysoi luku' });
+    h.controller.reset();
+    h.set({ project: makeProject({ title: 'Toinen kirja' }) });
+    expect(await started.done).toEqual({ label: 'Analysoi luku', chapterId: 'c1', outcome: 'dropped', found: 0, rows: [] });
+    await settle();
+    expect(h.ai.request).toHaveBeenCalledTimes(1);
+    expect(h.view().set).toBeNull();
+    expect(h.chapter().findings).toBeUndefined();
+  });
+
+  test('the outcome of a set is closed by Sulje and by the next run', async () => {
+    const h = setup();
+    h.queue.push(answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'));
+    await h.controller.runSet(SET.slice(0, 2), { label: 'Analysoi luku' }).done;
+    h.render();
+    expect(h.view().set).toMatchObject({ outcome: 'ok', found: 0 });
+    const notified = h.counters.notify;
+    h.controller.dismissSet();
+    expect(h.view().set).toBeNull();
+    expect(h.counters.notify).toBe(notified + 1);
+    // Nothing to close: no notification
+    h.controller.dismissSet();
+    expect(h.counters.notify).toBe(notified + 1);
+
+    h.queue.push(answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'));
+    await h.controller.runSet(SET.slice(0, 2), { label: 'Analysoi luku' }).done;
+    h.render();
+    expect(h.view().set).not.toBeNull();
+    // A single check run afterwards replaces one of the set's runs: its lines would be stale
+    h.controller.selectCheck(check('filler'));
+    await h.runWith(answer(FILLER_ANSWER));
+    expect(h.view().set).toBeNull();
+  });
+});
+
+describe('opening the findings from outside the panel (showFindings, listFor)', () => {
+  test('the count link lists every open finding, and a check without a model gives way to the named one', async () => {
+    const h = await withFillerFindings();
+    h.controller.setFilter({ status: 'done', onlyCheck: true });
+    h.controller.selectCheck(check('avoid-words'));
+    expect(h.view().findings.every(finding => finding.kind === 'local')).toBe(true);
+
+    h.controller.showFindings({ checkId: 'filler' });
+    expect(h.view().filter).toEqual({ status: 'open', onlyCheck: false });
+    expect(h.view().check).toBe(check('filler'));
+    // The stored open findings and nothing else: no fresh hits of a local check among them
+    expect(h.view().findings.map(finding => finding.id)).toEqual(['f-1', 'f-2']);
+  });
+
+  test('without a name, or with one that is not a built-in model check, Pika-arvio is shown', async () => {
+    for (const options of [undefined, {}, { checkId: 'custom:pov' }, { checkId: 'long-sentences' }, { checkId: 7 }]) {
+      const h = await withFillerFindings();
+      h.controller.selectCheck(check('long-sentences'));
+      h.controller.showFindings(options);
+      expect(h.view().check).toBe(check('quick'));
+      expect(h.view().findings.map(finding => finding.id)).toEqual(['f-1', 'f-2']);
+    }
+  });
+
+  test('a model check that is selected stays selected', async () => {
+    const h = await withFillerFindings();
+    h.controller.selectCheck(check('cliche'));
+    h.controller.showFindings({ checkId: 'quick' });
+    expect(h.view().check).toBe(check('cliche'));
+    expect(h.view().filter).toEqual({ status: 'open', onlyCheck: false });
+    expect(h.view().findings).toHaveLength(2);
+  });
+
+  test('Näytä tekstissä: the finding is selected, the caret goes to its quote and the picker shows its check', async () => {
+    const h = setup();
+    h.queue.push(answer(QUICK_ANSWER));
+    await h.controller.runCheck(check('quick')).done;
+    h.render();
+    h.controller.selectCheck(check('avoid-words'));
+    const second = h.controller.listFor('quick')[1];
+
+    h.controller.showFindings({ findingId: second.id });
+    expect(h.view().check).toBe(check('quick'));
+    expect(h.view()).toMatchObject({ selectedId: second.id, selectedBy: 'list', filter: { status: 'open', onlyCheck: false } });
+    const at = CHAPTER_1.indexOf('Aika tuntui pysähtyvän.');
+    expect(h.editor.setSelectionRange).toHaveBeenLastCalledWith(at, at);
+    expect(h.editor.scrollToPos).toHaveBeenLastCalledWith(at);
+    expect(h.editor.focus).toHaveBeenCalled();
+    // The mark in the text is the active one once the tab is on screen
+    expect(h.controller.highlightProps()).toMatchObject({ activeId: second.id });
+    // A finding that is not there selects nothing and breaks nothing
+    h.controller.showFindings({ findingId: 'ei-ole' });
+    expect(h.view().filter).toEqual({ status: 'open', onlyCheck: false });
+  });
+
+  test('with Tekoäly pois the picker keeps its check without a model', async () => {
+    const h = await withFillerFindings();
+    h.set({ aiOff: true });
+    h.controller.showFindings({ checkId: 'filler' });
+    expect(h.view().check.kind).toBe('local');
+    expect(h.view().filter).toEqual({ status: 'open', onlyCheck: false });
+  });
+
+  test('listFor follows the text: a finding keeps its quote\'s place while the author types above it', async () => {
+    const h = setup();
+    h.queue.push(answer(QUICK_ANSWER));
+    await h.controller.runCheck(check('quick')).done;
+    h.render();
+    const before = h.controller.listFor('quick').map(finding => finding.from);
+
+    h.type(`Öinen lisäys alkuun. ${CHAPTER_1}`);
+    const after = h.controller.listFor('quick');
+    expect(after.map(finding => finding.from)).toEqual(before.map(from => from + 'Öinen lisäys alkuun. '.length));
+    expect(after.every(finding => finding.located)).toBe(true);
+    // The quoted passage rewritten: the finding stays and says it has no place
+    h.type(h.chapter().content.replace('Aika tuntui pysähtyvän.', 'Kello löi kahdesti.'));
+    expect(h.controller.listFor('quick').map(finding => [finding.quote, finding.located])).toEqual([
+      ['Aamu oli jotenkin harmaa.', true],
+      ['Aika tuntui pysähtyvän.', false]
+    ]);
+    // Another check's findings are not in the list, and an unknown check has none
+    expect(h.controller.listFor('filler')).toEqual([]);
+    expect(h.controller.listFor('ei-ole')).toEqual([]);
   });
 });
 
