@@ -418,6 +418,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         const chapter = currentProject.structure[chapterIndex];
         const mode = args.mode || 'replace';
+        const textBefore = chapter.content || '';
 
         switch (mode) {
           case 'append':
@@ -430,7 +431,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             chapter.content = args.content;
         }
 
-        chapter.modified = new Date().toISOString();
+        const writtenAt = new Date().toISOString();
+        chapter.modified = writtenAt;
+        // FAUST compares this time with the summary's (synopsisAt) to say that a summary is older than the
+        // chapter's text: every writer of the text sets it (src/services/project/chapterTimes.js)
+        if ((chapter.content || '') !== textBefore) chapter.textModified = writtenAt;
 
         // Update word count
         const wordCount = chapter.content.split(/\s+/).filter(w => w).length;
@@ -566,14 +571,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           currentProject.structure = [];
         }
 
+        const createdAt = new Date().toISOString();
         const newChapter = {
           id: `chapter-${Date.now()}`,
           title: args.title,
           synopsis: args.synopsis || '',
           content: args.content || '',
-          created: new Date().toISOString(),
-          modified: new Date().toISOString(),
+          created: createdAt,
+          modified: createdAt,
         };
+        // The times FAUST reads (src/services/project/chapterTimes.js): a text and a summary that arrive
+        // together are of the same moment, as in an import (stampImported)
+        if (String(newChapter.content).trim()) newChapter.textModified = createdAt;
+        if (String(newChapter.synopsis).trim()) newChapter.synopsisAt = createdAt;
 
         const insertIndex = typeof args.afterChapter === 'number'
           ? args.afterChapter + 1

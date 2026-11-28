@@ -318,6 +318,37 @@ describe('followEdits: the project after an update', () => {
     spy.mockRestore();
   });
 
+  // Long-manuscript stage P1: a file made elsewhere may hold chapters under a chapter (children)
+  test('the marks and bookmarks of a chapter under another chapter follow its text', () => {
+    const marks = [mark(TEXT, 'laukkunsa')];
+    const scene = chapter('scene-1', TEXT, marks);
+    const parentMarks = [point(3)];
+    const prev = { ...projectOf(chapter('a', 'Eka luku.', []), { ...chapter('b', 'Toinen luku.', parentMarks), children: [scene] }),
+      bookmarks: [{ id: 'k1', chapterId: 'scene-1', position: TEXT.indexOf('laukkunsa') }, { id: 'k2', chapterId: 'b', position: 3 }] };
+    const changes = [{ from: 0, to: 0, insert: 'Oli jo ilta. ' }];
+    const next = {
+      ...prev,
+      structure: [prev.structure[0], { ...prev.structure[1], children: [{ ...scene, content: 'Oli jo ilta. ' + TEXT }] }]
+    };
+
+    const out = M.followEdits(prev, next, { chapterId: 'scene-1', changes });
+    const moved = out.structure[1].children[0];
+    expect(under(moved.content, moved.annotations[0])).toBe('laukkunsa');
+    expect(moved.content.slice(out.bookmarks[0].position).startsWith('laukkunsa')).toBe(true);
+    // The parent's own marks and bookmark, and the other chapter, are the same objects
+    expect(out.structure[1].annotations).toBe(parentMarks);
+    expect(out.bookmarks[1]).toBe(prev.bookmarks[1]);
+    expect(out.structure[0]).toBe(prev.structure[0]);
+    expect(marks[0].position).toBe(TEXT.indexOf('laukkunsa'));     // the state before is not changed
+
+    // Without the change list the two texts decide, as for a top-level chapter
+    const plain = M.followEdits(prev, next);
+    expect(under(plain.structure[1].children[0].content, plain.structure[1].children[0].annotations[0])).toBe('laukkunsa');
+    // A nested chapter whose text did not change costs nothing
+    const renamed = { ...prev, structure: [prev.structure[0], { ...prev.structure[1], children: [{ ...scene, title: 'Ranta' }] }] };
+    expect(M.followEdits(prev, renamed)).toBe(renamed);
+  });
+
   test('chapters that changed places are found by their id', () => {
     const marks = [mark(TEXT, 'laukkunsa')];
     const prev = projectOf(chapter('a', 'Eka luku.', [point(2)]), chapter('b', TEXT, marks));

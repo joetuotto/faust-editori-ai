@@ -20,6 +20,22 @@ const isPartId = (id) => typeof id === 'string' && contextBuilder.DROP_ORDER.inc
 
 const taskIdOf = (task) => (typeof task === 'string' ? task : task && typeof task.id === 'string' ? task.id : '');
 
+// The model's budget counted by a measurement of characters per token that the caller holds, instead of
+// the one the client has now. The client's measurement moves with every answer; a run that cut a long
+// text into parts by one measurement builds each part by it, so a part cut to fit still fits at its turn.
+function withMeasure(budget, measure) {
+  const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!isRecord(budget) || !isRecord(measure)) return budget;
+  if (typeof measure.charsPerToken !== 'number' || !(measure.charsPerToken > 0)) return budget;
+  const held = { ...budget, charsPerToken: measure.charsPerToken, calibrated: measure.calibrated === true };
+  if (typeof budget.promptBudgetTokens === 'number' && Number.isFinite(budget.promptBudgetTokens)) {
+    held.promptBudgetChars = Math.floor(budget.promptBudgetTokens * measure.charsPerToken);
+  } else {
+    delete held.promptBudgetChars;
+  }
+  return held;
+}
+
 /**
  * @param {object} deps
  * @param {object} deps.aiClient needs modelFor(role) and budgetFor(model, answerTokens)
@@ -46,14 +62,17 @@ function createContextSession({ aiClient, settings }) {
   /**
    * buildContext with the model's budget and the remembered exclusions.
    * An explicit model wins over the role's model. The answer size comes from
-   * the call, else from the task, else it is 1024 tokens.
+   * the call, else from the task, else it is 1024 tokens. `measure`
+   * ({ charsPerToken, calibrated }, from the `budget` of an earlier build of
+   * the same run) counts the room by that measurement instead of the client's
+   * present one (withMeasure).
    * @returns Built plus { model, role, budget }
    */
   function build(args = {}) {
-    const { task, project, chapterId, text, cursor, selection, exclude, include, role, answerTokens } = args;
+    const { task, project, chapterId, text, cursor, selection, exclude, include, role, answerTokens, measure } = args;
     const model = args.model || aiClient.modelFor(role);
     const answer = answerTokens || (task && task.answerTokens) || DEFAULT_ANSWER_TOKENS;
-    const budget = aiClient.budgetFor(model, answer);
+    const budget = withMeasure(aiClient.budgetFor(model, answer), measure);
 
     const built = contextBuilder.buildContext({
       task,

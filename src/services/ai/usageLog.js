@@ -126,7 +126,9 @@ function normalizeLog(value, nowIso) {
  * One finished request. `fields` may leave anything out: missing strings
  * become '', missing numbers null. `contextUsed` is the share of the model's
  * window the prompt took; it is computed from `tokensIn` and `window` when
- * it is not given.
+ * it is not given. `role` is the role the request was sent with (`prose`,
+ * `edit` or `analysis`: which of the author's model choices served it); null
+ * when the caller named none, and missing in rows written before the field.
  */
 function requestRow(fields, nowIso, id) {
   const f = isPlainObject(fields) ? fields : {};
@@ -147,6 +149,7 @@ function requestRow(fields, nowIso, id) {
     source: 'faust',
     provider: textOf(f.provider),
     model: textOf(f.model),
+    role: textOrNull(f.role),
     outcome: OUTCOMES.includes(f.outcome) ? f.outcome : 'ok',
     reason: textOrNull(f.reason),
     stopReason: textOf(f.stopReason),
@@ -338,6 +341,7 @@ function mergeRequestRows(older, newer) {
     stopReason: from.stopReason,
     provider: newer.provider || older.provider,
     model: newer.model || older.model,
+    role: textOrNull(older.role) || textOrNull(newer.role),
     requests: Math.max(1, amount(older.requests)) + Math.max(1, amount(newer.requests)),
     tokensIn: addNullable(older.tokensIn, newer.tokensIn),
     tokensOut: addNullable(older.tokensOut, newer.tokensOut),

@@ -74,7 +74,8 @@ describe('the wiring of app.js and FaustEditor.js', () => {
   test('there is one project setter, and every update goes through followEdits in it', () => {
     expect(app).toContain("import { followEdits, mapAnnotationsBetween } from './src/editor/annotationMapping.js';");
     expect(app).toMatch(/const \[project, setProjectState\] = useState\(createDefaultProject\);/);
-    expect(app).toMatch(/const setProject = useRef\(\(update, edit\) => setProjectState\(prev =>\s*followEdits\(prev, typeof update === 'function' \? update\(prev\) : update, edit\)\)\)\.current;/);
+    // The times of the change are written in the same pass, on what followEdits returned (stampEdits, stage P1)
+    expect(app).toMatch(/const setProject = useRef\(\(update, edit\) => setProjectState\(prev =>\s*stampEdits\(prev, followEdits\(prev, typeof update === 'function' \? update\(prev\) : update, edit\), edit\)\)\)\.current;/);
     // React's own setter is used nowhere else: no write of the project can pass the marks by
     expect(app.match(/setProjectState\(/g)).toHaveLength(1);
   });
@@ -116,7 +117,8 @@ describe('the wiring of app.js and FaustEditor.js', () => {
     expect(app).toContain("const context = chapter ? excerptAround(chapter.content, bookmark.position) : stripMarkers(bookmark.context).trim();");
     // The words kept with the bookmark are read the same way when it is made
     expect(app).toContain('const context = excerptAround(activeChapter.content, position);');
-    expect(app).toMatch(/const jumpToBookmark = \(bookmark\) => \{[^}]*if \(!\(project\.structure \|\| \[\]\)\.some\(ch => ch\.id === bookmark\.chapterId\)\) \{\s*notify\('warning', 'Kirjanmerkin luku on poistettu\.'\);\s*return;/);
+    // (the chapter is looked up through the tree since the long-manuscript stage P1: a chapter under a chapter counts)
+    expect(app).toMatch(/const jumpToBookmark = \(bookmark\) => \{[^}]*if \(!findChapter\(project\.structure, bookmark\.chapterId\)\) \{\s*notify\('warning', 'Kirjanmerkin luku on poistettu\.'\);\s*return;/);
     // No path of the app writes a bookmark's position itself: the list is only added to and filtered
     expect(app.match(/bookmarks: /g)).toHaveLength(3);
   });

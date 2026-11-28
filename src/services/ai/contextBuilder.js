@@ -18,6 +18,9 @@
 const { folderName, selectForContext, formatEntry, normalizeCodex } = require('../story/codex.js');
 const { parseTerm, parseTermList, todoRanges } = require('../../editor/termMatch.js');
 const { formatCount } = require('../format.fi.js');
+// Which summary field is read is decided in one place, chapterSummary.js; readSummary is still exported here
+const { readSummary } = require('../project/chapterSummary.js');
+const { summaryState, flatChapters } = require('../project/chapterTimes.js');
 
 // While a model's characters per token are not measured from its own usage,
 // only this share of the budget is spent (2.7 × 0.9 is under the lowest
@@ -45,9 +48,13 @@ const LANGUAGE_RULES = {
   en: 'Write and answer in English.'
 };
 
-// The one wording for a blocked chapter
+// After the label of a summary whose chapter text has changed since (Mitä malli näkee)
+const STALE_WORD = 'vanhentunut';
+
+// The one wording for a blocked chapter, and what the word after a summary's label means
 const MESSAGES = {
-  noAI: 'Tämä luku on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.'
+  noAI: 'Tämä luku on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.',
+  staleSummary: 'Vanhentunut: luvun teksti on muuttunut tiivistelmän tekemisen jälkeen.'
 };
 
 const STANDARD_PARTS = ['style', 'brief', 'avoid', 'codexAlways', 'codexMentioned', 'summaries', 'before', 'after'];
@@ -84,6 +91,16 @@ const TASK_PROFILES = {
     role: 'Olet kustannustoimittaja. Luet tekstin ja raportoit havaintosi.',
     parts: ['style', 'brief', 'avoid', 'codexAlways', 'codexMentioned', 'summaries'],
     limits: { summaries: 6000 },
+    payloadTag: 'luku',
+    payloadLabel: 'luku'
+  },
+  // Tee tiivistelmä (summaryPass.js): the language rule, the book's core, the names as they are spelled
+  // and the chapter's text. A summary is not written in the book's style, so the style guide stays out.
+  summary: {
+    role: 'Olet kustannustoimittaja. Tiivistät käsikirjoituksen luvun lyhyesti ja tarkasti.',
+    parts: ['brief', 'names'],
+    limits: {},
+    namesLead: 'Erisnimet ja termit kirjoitetaan näin',
     payloadTag: 'luku',
     payloadLabel: 'luku'
   },
@@ -125,18 +142,7 @@ const asText = (value) => (typeof value === 'string' ? value : '');
 // ---------------------------------------------------------------------------
 
 // Every item of the structure in document order, children after their parent
-function allItems(project) {
-  const items = [];
-  const walk = (list) => {
-    for (const item of Array.isArray(list) ? list : []) {
-      if (!isRecord(item)) continue;
-      items.push(item);
-      walk(item.children);
-    }
-  };
-  walk(project && project.structure);
-  return items;
-}
+const allItems = (project) => flatChapters(project && project.structure);
 
 // A folder without text of its own is a heading, not a chapter
 const isChapter = (item) => item.type !== 'folder' || asText(item.content).trim() !== '';
@@ -150,15 +156,6 @@ function chaptersInOrder(project) {
 function isChapterBlocked(project, chapterId) {
   const chapter = allItems(project).find(item => item.id === chapterId);
   return Boolean(chapter && chapter.noAI === true);
-}
-
-/** The one place that decides which summary field is read. */
-function readSummary(chapter) {
-  for (const field of ['synopsis', 'synopsisManual', 'synopsisAI']) {
-    const value = chapter ? asText(chapter[field]).trim() : '';
-    if (value) return value;
-  }
-  return '';
 }
 
 /** Repair the context fields of a loaded project file. */
@@ -550,7 +547,9 @@ function buildContext({
 
   if (wanted.has('names')) {
     const names = [...chosen.always, ...chosen.mentioned, ...chosen.manual].map(entry => entry.name.trim());
-    if (names.length > 0) whole('names', 'system', 'erisnimet', `Erisnimet ja termit, joita ei korjata: ${names.join(', ')}`);
+    // The proofreader is told to leave them alone; another task (a summary) how they are spelled
+    const lead = profile.namesLead || 'Erisnimet ja termit, joita ei korjata';
+    if (names.length > 0) whole('names', 'system', 'erisnimet', `${lead}: ${names.join(', ')}`);
   }
 
   if (wanted.has('summaries') && limits.summaries > 0) {
@@ -573,7 +572,9 @@ function buildContext({
       if (!summary || excluded.has(`summary:${item.id}`)) return;
       const title = asText(item.title).trim();
       const label = title ? `Luku ${number}: ${title}` : `Luku ${number}`;
-      lines.push({ key: `summary:${item.id}`, label, number, text: `${label} – ${summary}` });
+      // The chapter's text has changed after its summary: the row says so (the model reads the summary as it is)
+      const stale = summaryState(item) === 'stale';
+      lines.push({ key: `summary:${item.id}`, label, number, stale, text: `${label} – ${summary}` });
     });
 
     if (lines.length > 0) {
@@ -589,7 +590,10 @@ function buildContext({
 
   if (wanted.has('chapterSummary')) {
     const own = headLines(summaryLine(chapter), CHAPTER_SUMMARY_MAX_CHARS);
-    if (own) whole('chapterSummary', 'user', 'luvun tiivistelmä', own);
+    if (own) {
+      whole('chapterSummary', 'user', 'luvun tiivistelmä', own);
+      parts.chapterSummary.stale = summaryState(chapter) === 'stale';
+    }
   }
 
   // --- Layout ---
@@ -676,6 +680,14 @@ function buildContext({
     if (id === 'summaries') {
       if (part.items.length > 0) label = `${label} ${numberRanges(part.items.map(item => item.number))}`;
       extra.skippedNoAI = part.skippedNoAI;
+      // The summaries that are older than their chapter's text, named after the label
+      const stale = part.items.filter(item => item.stale).map(item => item.number);
+      extra.staleChapters = stale;
+      if (stale.length > 0) label = `${label} (${STALE_WORD}: ${stale.length === 1 ? 'luku' : 'luvut'} ${numberRanges(stale)})`;
+    }
+    if (id === 'chapterSummary' && part.stale && part.items.length > 0) {
+      extra.stale = true;
+      label = `${label} (${STALE_WORD})`;
     }
     push(id, label, part.where, itemsText(part.items), part.full, part.state, false, extra);
   };

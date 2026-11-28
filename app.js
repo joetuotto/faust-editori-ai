@@ -10,7 +10,7 @@ import { ErrorBoundary } from './src/components/ErrorBoundary.js';
 import { ImportPreviewDialog } from './src/components/ImportPreviewDialog.js';
 import { buildChapterDocs, applyImport, replaceBlockedReason } from './src/services/project/importPlan.js';
 // One request layer, the settings store and the smallest context builder (stage I-02)
-import { getAIClient } from './src/services/ai/aiClient.js';
+import { getAIClient, reasonText } from './src/services/ai/aiClient.js';
 import { useSetting } from './src/components/useSetting.js';
 import { AiModelBadge } from './src/components/AiModelSettings.js';
 import { BookBriefFields, ChapterNoAIField, useNoAIGuard } from './src/components/ContextFields.js';
@@ -19,9 +19,21 @@ import { modelLabel } from './src/services/format.fi.js';
 // failureReason: the reason in '<Toiminto> epäonnistui: <syy>.'; asIsNotice: a stop, the switch and
 // the wire guard shown as they are (R-21); bookRunPlan: Magnum Opus without "Ei tekoälylle" chapters;
 // sentTarget / placeSentText: an old path's result goes back to the text it was made for (R-18, R-19);
-// answerLanguageRule: the old prompts' answer language (menu spec D.7); summaryFields / summaryNote: the
-// AI summary next to the author's own and Tee tiivistelmä's line about the card
-import { failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText, answerLanguageRule, summaryFields, summaryNote } from './src/services/ai/oldPaths.js';
+// answerLanguageRule: the old prompts' answer language (menu spec D.7); summaryFields: the AI summary
+// of Analysoi luku next to the author's own; chapterOutline: what Magnum Opus is told about a chapter
+import { failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText, answerLanguageRule, summaryFields, chapterOutline } from './src/services/ai/oldPaths.js';
+// When a chapter's text and its summary last changed (stampEdits, in the project setter) and the chapter
+// tree: a chapter is found by its id also under another chapter (long-manuscript stage P1)
+import { stampEdits, summaryState, flatChapters, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
+// The chapter's summary: the text in use, whose it is, the AI's proposal; Tee tiivistelmä on the request
+// layer; the summary field of the Luku tab and the proposal with Ota käyttöön and Hylkää (stage P2)
+import {
+  readSummary, summaryText, summarySource, proposedSummary, withOwnSummary, withProposal, acceptProposal, rejectProposal,
+  summaryFieldsOf, restoreSummary, sameSummary, replacedOwnNote, SUMMARY_TEXT
+} from './src/services/project/chapterSummary.js';
+import { createChapterNotices } from './src/services/project/chapterNotices.js';
+import { runChapterSummary } from './src/services/ai/summaryPass.js';
+import { ChapterSummaryField, SummaryProposal } from './src/components/ChapterSummaryField.js';
 // The suggestion layer, the undo history from the first keystroke and the usage log (stage I-03)
 import { SuggestionBar } from './src/components/SuggestionBar.js';
 import { AiUsageLogSection } from './src/components/AiUsageLogSection.js';
@@ -77,6 +89,14 @@ import {
 
 // Why a tekoäly command is disabled while no model is chosen (menu spec B.8: <Verb> ensin …)
 const NO_MODEL_REASON = 'Valitse ensin malli';
+
+// What Magnum Opus writes a chapter from (menu spec A.1, with the summary and the notes the prompt now gets: stage P1)
+const MAGNUM_OPUS_TIP = 'Magnum Opus – kirjoita luku tekoälyllä: tekoäly kirjoittaa koko luvun ja käyttää pohjana luvun otsikkoa, tiivistelmää, muistiinpanoja ja aiempia lukuja. Jos luvussa on jo tekstiä, se korvataan; tästä kysytään ensin.';
+
+// Magnum Opus, all chapters (Kirjoita kaikki luvut…): hidden everywhere by the owner's decision of the
+// long-manuscript plan (contract 2.3) until writing from the outline replaces Magnum Opus (stage P8). The code
+// stays; electron.js leaves the menu item out by its own constant of the same name.
+const BOOK_RUN_SHOWN = false;
 
 const { createElement: e, useState, useEffect, useLayoutEffect, useRef, useMemo } = React;
 
@@ -497,8 +517,11 @@ function FAUSTApp() {
   // `edit` is what the writer knows about its change of one chapter ({ chapterId, changes, restore }): the editor's
   // precise change list, and for an undo or a redo the marks as they stood (UpdateContentCommand). One function
   // for the life of the app, like React's own setter.
+  // The same pass writes the times (P1, stampEdits in src/services/project/chapterTimes.js): a chapter whose text an
+  // update changed gets textModified, one whose summary changed gets synopsisAt. `edit.opened` says the update is
+  // another project (openProject), whose chapters are not compared with this one's.
   const setProject = useRef((update, edit) => setProjectState(prev =>
-    followEdits(prev, typeof update === 'function' ? update(prev) : update, edit))).current;
+    stampEdits(prev, followEdits(prev, typeof update === 'function' ? update(prev) : update, edit), edit))).current;
   const [currentFilePath, setCurrentFilePath] = useState(null);
   const [activeChapterId, setActiveChapterId] = useState('chapter-1');
   const [unsavedChanges, setUnsavedChanges] = useState(false);
@@ -568,24 +591,23 @@ function FAUSTApp() {
   const [importSource, setImportSource] = useState(null); // open import preview, see beginImport
   const [importPickError, setImportPickError] = useState(null); // a folder the open preview could not read
 
-  // Handler to save chapter data from modal
-  // A tiivistelmä the author edits here is theirs: it goes to synopsisManual too, so that
-  // Analysoi luku and Tee tiivistelmä (summaryFields: synopsisManual before their own) keep it next time.
+  // The author's own words as a chapter's summary: the one save path of the chapter form's Tiivistelmä field and
+  // of the same field on the Luku tab (withOwnSummary: an unchanged text changes nothing, so an AI summary the
+  // author did not touch stays the AI's)
+  const saveChapterSummary = (chapterId, text) => {
+    setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, ch => withOwnSummary(ch, text)) }));
+    setUnsavedChanges(true);
+  };
+
+  // Handler to save chapter data from modal. The form's Tiivistelmä is saved by the summary's own rule.
   const handleChapterSheetSave = (chapterData) => {
+    const { synopsis, ...fields } = chapterData;
     setProject(prev => ({
       ...prev,
-      structure: prev.structure.map(ch =>
-        ch.id === activeChapterId
-          ? {
-              ...ch,
-              ...chapterData,
-              ...(chapterData.synopsis !== undefined
-                ? { synopsisManual: chapterData.synopsis !== ch.synopsisAI ? chapterData.synopsis : ch.synopsisManual }
-                : {}),
-              modified: new Date().toISOString()
-            }
-          : ch
-      )
+      structure: updateChapter(prev.structure, activeChapterId, ch => {
+        const saved = { ...ch, ...fields, modified: new Date().toISOString() };
+        return synopsis !== undefined ? withOwnSummary(saved, synopsis) : saved;
+      })
     }));
     setUnsavedChanges(true);
     setShowChapterSheetModal(false);
@@ -891,9 +913,13 @@ function FAUSTApp() {
   const projectRef = useRef(null);            // the project of the latest render, for timers and async saves
   // Tarinakansio's form writes typed text 300 ms after the last key: a save writes that batch first
   // ({ flush, pending }, set by CodexPanel), so the file and the "saved" state never miss it
+  // The Tiivistelmä field of the Luku tab does the same after its own pause (ChapterSummaryField, stage P2)
   const codexDraftsRef = useRef(null);
-  const flushCodexDrafts = () => { if (codexDraftsRef.current) ReactDOM.flushSync(() => codexDraftsRef.current.flush()); };
-  const codexDraftsPending = () => !!(codexDraftsRef.current && codexDraftsRef.current.pending());
+  const summaryDraftsRef = useRef(null);
+  const flushCodexDrafts = () => {
+    [codexDraftsRef, summaryDraftsRef].forEach(ref => { if (ref.current) ReactDOM.flushSync(() => ref.current.flush()); });
+  };
+  const codexDraftsPending = () => [codexDraftsRef, summaryDraftsRef].some(ref => !!(ref.current && ref.current.pending()));
   const callAIRef = useRef(null);             // the callAIWithMode of the latest render, for long-lived services
   const refusalRef = useRef(null);            // the last old request that main refused or stopped, see asIsNotice
   const menuHandlerRef = useRef(null);        // see the menu handler
@@ -952,8 +978,8 @@ function FAUSTApp() {
   const plotThreadTrackerRef = useRef(null);
   const consistencyCheckerRef = useRef(null);
 
-  // Get active chapter
-  const activeChapter = project.structure.find(ch => ch.id === activeChapterId) || project.structure[0];
+  // Get active chapter (by its id wherever it stands: a file made elsewhere may hold chapters under a chapter)
+  const activeChapter = findChapter(project.structure, activeChapterId) || project.structure[0];
 
   // "Tekoäly pois" and "Ei tekoälylle" (contracts.md section 6), defined once:
   // aiDisabled hides every AI entry point (also while the setting is not known yet); aiHidden adds
@@ -1007,7 +1033,7 @@ function FAUSTApp() {
   // nothing: the editor then showed the first chapter while edits were written
   // to the missing id and silently lost.
   useEffect(() => {
-    if (project.structure.length > 0 && !project.structure.some(ch => ch.id === activeChapterId)) {
+    if (project.structure.length > 0 && !findChapter(project.structure, activeChapterId)) {
       setActiveChapterId(project.structure[0].id);
     }
   }, [project.structure, activeChapterId]);
@@ -1231,7 +1257,8 @@ function FAUSTApp() {
       case 'ai-quick-check': runQuickCheck(); break;
       case 'ai-summary': runSummary(); break;
       case 'magnum-opus-chapter': if (activeChapter) generateChapter(activeChapter.id); break;
-      case 'magnum-opus-all': askAndGenerateAllChapters(); break;
+      // Kirjoita kaikki luvut… is hidden until writing from the outline replaces it (BOOK_RUN_SHOWN)
+      case 'magnum-opus-all': if (BOOK_RUN_SHOWN) askAndGenerateAllChapters(); break;
       case 'show-ai-writing': openAiWriting(); break;
       case 'voice-edit': if (voiceState === 'idle') handleVoiceEdit(); break;
       case 'show-ai-settings': openAISettings(); break;
@@ -1298,11 +1325,7 @@ function FAUSTApp() {
       const words = newContent.trim().split(/\s+/).filter(w => w.length > 0);
       setProject(prev => ({
         ...prev,
-        structure: prev.structure.map(ch =>
-          ch.id === activeChapter.id
-            ? { ...ch, content: newContent, wordCount: words.length }
-            : ch
-        )
+        structure: updateChapter(prev.structure, activeChapter.id, ch => ({ ...ch, content: newContent, wordCount: words.length }))
       }), { chapterId: activeChapter.id, changes });
     }
 
@@ -1487,7 +1510,22 @@ function FAUSTApp() {
   // then, the result is a notification that stays until closed instead. Never both, and never a popover
   // at the fallback place: an open result closes when its tile loses its box or the chapter changes.
   const resultPop = usePopover();
-  const [sigilResult, setSigilResult] = useState(null); // { kind: 'quick' | 'summary', chapterId, score, suggestions, synopsis, note }
+  // { kind: 'quick', chapterId, score, suggestions } or { kind: 'summary', chapterId }: the summary's popover draws the
+  // proposal the chapter holds (stage P2), so it has nothing to carry but the chapter
+  const [sigilResult, setSigilResult] = useState(null);
+  // Tee tiivistelmä's notices that stay until closed, kept by kind and chapter so that none outlives what it speaks
+  // of (chapterNotices.js). All of them go when another project opens.
+  //   'done'      a finished run that could not open its popover: goes when the proposal it names is decided
+  //   'failed'    a failed run: goes when the next run of that chapter starts
+  //   'accepted'  Ota käyttöön with its Kumoa: goes when the chapter's summary is no longer what the acceptance left
+  const summaryNoticesRef = useRef(null);
+  if (!summaryNoticesRef.current) summaryNoticesRef.current = createChapterNotices();
+  const summaryNotices = summaryNoticesRef.current;
+  useEffect(() => {
+    summaryNotices.list('accepted').forEach(({ chapterId, data }) => {
+      if (!sameSummary(findChapter(project.structure, chapterId), data)) summaryNotices.close('accepted', chapterId);
+    });
+  }, [project.structure]);
   const sigilBarRef = useRef(null);
   const resultFocusRef = useRef(null);
   const sigilTile = (kind) => {
@@ -1501,10 +1539,13 @@ function FAUSTApp() {
       if (result.kind === 'quick') {
         notify('success', `Pika-arvio valmis. Laatuarvio: ${formatScore(result.score)}/10.`, { duration: 0 });
       } else {
-        notify('success', 'Tiivistelmä valmis', {
-          detail: result.synopsis + '\n\n' + result.note,
+        // The proposal is in the chapter: the notice says where the author decides about it
+        const chapter = findChapter(projectRef.current.structure, result.chapterId);
+        summaryNotices.close('done');
+        summaryNotices.put('done', result.chapterId, notify('success', 'Tekoälyn tiivistelmä on valmis.', {
+          detail: `Ota se käyttöön tai hylkää se tietopaneelin Luku-välilehdellä luvussa ”${(chapter && chapter.title) || SUMMARY_TEXT.untitled}”.`,
           duration: 0
-        });
+        }));
       }
       return;
     }
@@ -1522,7 +1563,9 @@ function FAUSTApp() {
     else keep.focus();
   }, [resultPop.open, sigilResult]);
   useEffect(() => {
-    if (resultPop.open && (!sigilResult || sigilResult.chapterId !== (activeChapter && activeChapter.id) || !sigilTile(sigilResult.kind))) {
+    if (resultPop.open && (!sigilResult || sigilResult.chapterId !== (activeChapter && activeChapter.id) || !sigilTile(sigilResult.kind) ||
+        // The summary's popover shows the proposal: once it is taken into use or dropped (here or on the Luku tab), it goes
+        (sigilResult.kind === 'summary' && !proposedSummary(activeChapter)))) {
       resultPop.close();
     }
   });
@@ -1688,7 +1731,7 @@ function FAUSTApp() {
     getEditor: () => editorRef.current,
     getProject: () => projectRef.current,
     updateChapter: (chapterId, fn) => {
-      setProject(prev => ({ ...prev, structure: prev.structure.map(ch => (ch.id === chapterId ? fn(ch) : ch)) }));
+      setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, fn) }));
       setUnsavedChanges(true);
     },
     updateProject: (fn) => { setProject(fn); setUnsavedChanges(true); },
@@ -1729,7 +1772,7 @@ function FAUSTApp() {
     const stack = direction === 'undo' ? manager.undoStack : manager.redoStack;
     const step = stack[stack.length - 1];
     if (step && step.chapterId && step.chapterId !== activeChapterId &&
-        project.structure.some(ch => ch.id === step.chapterId)) {
+        findChapter(project.structure, step.chapterId)) {
       setActiveChapterId(step.chapterId);
     }
 
@@ -1762,7 +1805,8 @@ function FAUSTApp() {
     const options = searchOptions();
     const results = [];
 
-    const chapters = searchInAllChapters ? project.structure : [activeChapter];
+    // Kaikki luvut: every chapter of the tree, the chapters under a chapter too
+    const chapters = searchInAllChapters ? flatChapters(project.structure) : [activeChapter];
     chapters.forEach(chapter => {
       if (!chapter) return;
       const content = chapterText(chapter);
@@ -1923,7 +1967,7 @@ function FAUSTApp() {
   // one in the project now is the place to go to
   const jumpToBookmark = (bookmark) => {
     // A bookmark whose chapter was deleted has no place: say so and stay where the author is
-    if (!(project.structure || []).some(ch => ch.id === bookmark.chapterId)) {
+    if (!findChapter(project.structure, bookmark.chapterId)) {
       notify('warning', 'Kirjanmerkin luku on poistettu.');
       return;
     }
@@ -2034,7 +2078,7 @@ function FAUSTApp() {
     if (!snapshot) return;
 
     // Find the same chapter in snapshot
-    const snapshotChapter = snapshot.structure.find(ch => ch.id === activeChapterId);
+    const snapshotChapter = findChapter(snapshot.structure, activeChapterId);
     if (!snapshotChapter) {
       notify('warning', 'Tätä lukua ei ole valitussa tilannekuvassa.');
       return;
@@ -2161,9 +2205,7 @@ function FAUSTApp() {
     } else {
       setProject(prev => ({
         ...prev,
-        structure: prev.structure.map(ch =>
-          ch.id === chapterId ? { ...ch, content: newContent, wordCount: countWords(newContent) } : ch
-        )
+        structure: updateChapter(prev.structure, chapterId, ch => ({ ...ch, content: newContent, wordCount: countWords(newContent) }))
       }), { chapterId, changes });
     }
     setUnsavedChanges(true);
@@ -2206,7 +2248,7 @@ function FAUSTApp() {
     if (!term) return;
 
     const options = searchOptions();
-    const chapters = (searchInAllChapters ? project.structure : [activeChapter]).filter(Boolean);
+    const chapters = (searchInAllChapters ? flatChapters(project.structure) : [activeChapter]).filter(Boolean);
     const changes = [];
     let total = 0;
 
@@ -2348,6 +2390,8 @@ function FAUSTApp() {
     explainCacheRef.current.clear();
     // A running check, the selected finding and the failure details belong to the previous project
     reviewRef.current.reset();
+    // So do the notices of Tee tiivistelmä: a summary that waits in one of its chapters, a failed run, an offer to undo
+    summaryNotices.closeAll();
     // Uusi hahmo and Suunnittele hahmot hold the previous project's plan, answers and profile: they close, and a
     // request still running for them is dropped (its run number goes stale). Hahmot goes back to its list.
     resetCharacterBuilder();
@@ -2363,7 +2407,8 @@ function FAUSTApp() {
       prev.resolve(false);
       return null;
     });
-    setProject(data);
+    // Another project: its chapters are not this one's with a changed text, so no time is written (stampEdits)
+    setProject(data, { opened: true });
     setCurrentFilePath(filePath || null);
     setActiveChapterId(data.structure[0]?.id || 'chapter-1');
     // The sidebar shows the opened project's chapter list from its top: the scroll position was the
@@ -2926,7 +2971,7 @@ ${answerLanguageRule(project.language, [])}`;
       return null;
     }
 
-    const chapter = project.structure.find(ch => ch.id === chapterId);
+    const chapter = findChapter(project.structure, chapterId);
     if (!chapter || !chapter.content || chapter.content.trim().length < 50) {
       console.log('[AI Editor] Chapter too short to analyze');
       return null;
@@ -2994,21 +3039,17 @@ ${answerLanguageRule(project.language, ['type', 'severity', 'readiness', 'speed'
           // Update chapter with AI analysis
           setProject(prev => ({
             ...prev,
-            structure: prev.structure.map(ch =>
-              ch.id === chapterId
-                ? {
-                    ...ch,
-                    ...summaryFields(ch, analysis.synopsis),
-                    notesAI: analysis.notesAI,
-                    aiQuality: {
-                      ...analysis.aiQuality,
-                      lastAnalyzed: new Date().toISOString()
-                    },
-                    structureHints: analysis.structureHints,
-                    pacing: analysis.pacing
-                  }
-                : ch
-            )
+            structure: updateChapter(prev.structure, chapterId, ch => ({
+              ...ch,
+              ...summaryFields(ch, analysis.synopsis),
+              notesAI: analysis.notesAI,
+              aiQuality: {
+                ...analysis.aiQuality,
+                lastAnalyzed: new Date().toISOString()
+              },
+              structureHints: analysis.structureHints,
+              pacing: analysis.pacing
+            }))
           }));
 
           setUnsavedChanges(true);
@@ -3030,50 +3071,9 @@ ${answerLanguageRule(project.language, ['type', 'severity', 'readiness', 'speed'
     }
   };
 
-  // AI Editor - Generate auto-synopsis for chapter
-  const generateSynopsis = async (chapterId) => {
-    const chapter = project.structure.find(ch => ch.id === chapterId);
-    if (!chapter || !chapter.content || chapter.content.trim().length < 50) {
-      return null;
-    }
-
-    if (!window.electronAPI) return null;
-
-    // Without the author's [TODO: …] notes (report section 5)
-    const prompt = `Summarize this chapter in 2-3 sentences:
-
-${stripTodos(chapter.content)}
-
-Return ONLY the summary, no extra text. ${answerLanguageRule(project.language)}`;
-
-    try {
-      const result = await callAIWithMode(prompt);
-      if (result.success) {
-        const synopsis = result.data.trim();
-        if (!synopsis) return null;
-        // The note says whether the card shows this summary or keeps the author's own (lead decision,
-        // final pass): read from the chapter as it is when the answer arrives, as the write below is
-        const live = (projectRef.current || project).structure.find(ch => ch.id === chapterId);
-
-        setProject(prev => ({
-          ...prev,
-          structure: prev.structure.map(ch =>
-            ch.id === chapterId ? { ...ch, ...summaryFields(ch, synopsis) } : ch
-          )
-        }));
-
-        setUnsavedChanges(true);
-        return { synopsis, note: summaryNote(live) };
-      }
-    } catch (error) {
-      console.error('[AI Synopsis] Error:', error);
-    }
-    return null;
-  };
-
   // AI Editor - Quick quality check (lighter than full analysis)
   const quickQualityCheck = async (chapterId) => {
-    const chapter = project.structure.find(ch => ch.id === chapterId);
+    const chapter = findChapter(project.structure, chapterId);
     if (!chapter || !chapter.content || chapter.content.trim().length < 50) {
       return null;
     }
@@ -3096,19 +3096,15 @@ ${answerLanguageRule(project.language, [])}`;
 
         setProject(prev => ({
           ...prev,
-          structure: prev.structure.map(ch =>
-            ch.id === chapterId
-              ? {
-                  ...ch,
-                  aiQuality: {
-                    ...ch.aiQuality,
-                    score: quality.score,
-                    suggestions: quality.suggestions,
-                    lastAnalyzed: new Date().toISOString()
-                  }
-                }
-              : ch
-          )
+          structure: updateChapter(prev.structure, chapterId, ch => ({
+            ...ch,
+            aiQuality: {
+              ...ch.aiQuality,
+              score: quality.score,
+              suggestions: quality.suggestions,
+              lastAnalyzed: new Date().toISOString()
+            }
+          }))
         }));
 
         setUnsavedChanges(true);
@@ -3124,6 +3120,8 @@ ${answerLanguageRule(project.language, [])}`;
   // Analysoi luku, Pika-arvio, Tee tiivistelmä. The sigil buttons and the menu call these.
   // Menu items cannot be disabled, so the guards a button's disabled gives stand here too:
   // a busy guard (silent) and the 50-character guard (a notice).
+  // Analysoi luku and Pika-arvio still go the old way (runChapterAnalysis); Tee tiivistelmä goes
+  // through the request layer (runSummary below).
   // ---------------------------------------------------------------------
   const ANALYSIS_DETAIL = 'Tarkista tekoälyn lähde, avain ja malli tietopaneelin Tekoäly-välilehdeltä.';
 
@@ -3176,13 +3174,98 @@ ${answerLanguageRule(project.language, [])}`;
     }
   });
 
-  const runSummary = () => runChapterAnalysis('summary', 'Tekoäly tekee tiivistelmää…', generateSynopsis, (result, chapterId) => {
-    if (result) {
-      showSigilResult({ kind: 'summary', chapterId, synopsis: result.synopsis, note: result.note });
-    } else {
-      notify('error', 'Tiivistelmän tekeminen epäonnistui.', { detail: ANALYSIS_DETAIL });
+  // Tee tiivistelmä (stage P2): the request layer with the role analysis (summaryPass.js). The answer is stored
+  // as a proposal next to the summary in use (withProposal) and shown with Ota käyttöön and Hylkää; nothing
+  // replaces the chapter's summary before the author takes the proposal into use. The proposal is as old as the
+  // text it was made from: the moment the run started.
+  const runSummary = async () => {
+    if (isGenerating || analysisBusy || !activeChapter) return;
+    if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
+    if (!chapterHasEnoughText()) return;
+    const chapterId = activeChapter.id;
+    const epoch = projectEpochRef.current;
+    const startedAt = new Date().toISOString();
+    // What an earlier run of this chapter failed with is no longer the news
+    summaryNotices.close('failed', chapterId);
+    setAnalysisBusy('summary');
+    showBusy('Tekoäly tekee tiivistelmää…');
+    try {
+      const run = runChapterSummary({
+        getProject: () => projectRef.current,
+        chapterId,
+        text: chapterText(activeChapter),
+        // A chapter longer than the model's window is read in parts
+        onProgress: ({ step, steps }) => { if (steps > 1) showBusy(`Tekoäly tekee tiivistelmää: pyyntö ${step}/${steps}…`); }
+      });
+      const result = await run.done;
+      closeBusy();
+      // Another project was opened meanwhile: the answer belongs to the one that asked
+      if (projectEpochRef.current !== epoch) return;
+      if (result.outcome === 'ok') {
+        const chapter = findChapter(projectRef.current.structure, chapterId);
+        if (!chapter) return;
+        if (readSummary(chapter) === result.summary) {
+          notify('info', 'Tekoälyn tiivistelmä on sama kuin luvun nykyinen tiivistelmä.');
+          return;
+        }
+        setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, ch => withProposal(ch, result.summary, startedAt)) }));
+        setUnsavedChanges(true);
+        showSigilResult({ kind: 'summary', chapterId });
+      } else if (result.outcome === 'stopped') {
+        notify('info', reasonText('cancelled'));
+      } else if (result.reason === 'noAI') {
+        notify('warning', result.message);
+      } else {
+        // A stop, the switch and the wire guard are shown as they are (R-21); anything else is the failure's reason.
+        // The notice stays until closed: it is kept, so that the chapter's next run or another project closes it.
+        const asIs = asIsNotice(result.message);
+        summaryNotices.put('failed', chapterId, asIs
+          ? notify(asIs.kind, asIs.text)
+          : notify('error', 'Tiivistelmän tekeminen epäonnistui: ' + failureReason(result.message) + '.'));
+      }
+    } finally {
+      closeBusy();
+      setAnalysisBusy(null);
     }
-  });
+  };
+
+  // Ota käyttöön and Hylkää of the AI's proposed summary (the Luku tab and the result popover). The summary a
+  // proposal replaces comes back with Kumoa in the notice. When it was the author's own, the notice says so and
+  // stays until it is closed: the author's words are not lost to a timer. Kumoa is offered, and acts, only while
+  // the chapter's summary is what the acceptance left (the effect above closes the notice otherwise): after an
+  // edit or a new proposal, putting the earlier fields back would destroy the newer text.
+  const acceptSummaryProposal = (chapterId) => {
+    const chapter = findChapter(projectRef.current.structure, chapterId);
+    if (!chapter || !proposedSummary(chapter)) return;
+    const replaced = summarySource(chapter);      // 'own', 'ai' or null: whose summary the proposal takes the place of
+    const saved = summaryFieldsOf(chapter);
+    const accepted = acceptProposal(chapter);
+    const epoch = projectEpochRef.current;
+    setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, acceptProposal) }));
+    setUnsavedChanges(true);
+    summaryNotices.close('done', chapterId);
+    if (!replaced) return;
+    summaryNotices.put('accepted', chapterId, notify('success', SUMMARY_TEXT.accepted, {
+      detail: replaced === 'own' ? replacedOwnNote(chapter) : undefined,
+      duration: replaced === 'own' ? 0 : 8000,
+      action: {
+        label: SUMMARY_TEXT.undo,
+        onClick: () => {
+          if (projectEpochRef.current !== epoch) return;
+          setProject(prev => ({
+            ...prev,
+            structure: updateChapter(prev.structure, chapterId, ch => (sameSummary(ch, accepted) ? restoreSummary(ch, saved) : ch))
+          }));
+          setUnsavedChanges(true);
+        }
+      }
+    }), accepted);
+  };
+  const rejectSummaryProposal = (chapterId) => {
+    setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, rejectProposal) }));
+    setUnsavedChanges(true);
+    summaryNotices.close('done', chapterId);
+  };
 
   // BUG-18: before tekoäly replaces a chapter, the author's text is kept. When the text differs
   // from the chapter's current version (or there is none), it is added to the versions as
@@ -3217,7 +3300,7 @@ ${answerLanguageRule(project.language, [])}`;
   const generateChapter = async (chapterId) => {
     if (isGenerating || analysisBusy) return;
     // The chapter to write, open or not, is marked "Ei tekoälylle" (R-27)
-    if ((project.structure.find(ch => ch.id === chapterId) || {}).noAI === true) { notify('warning', MESSAGES.noAI); return; }
+    if ((findChapter(project.structure, chapterId) || {}).noAI === true) { notify('warning', MESSAGES.noAI); return; }
     if (!window.electronAPI) {
       console.error('[Generate] Electron API not available');
       return;
@@ -3229,7 +3312,7 @@ ${answerLanguageRule(project.language, [])}`;
       return;
     }
 
-    const target = project.structure.find(ch => ch.id === chapterId);
+    const target = findChapter(project.structure, chapterId);
     if (!target) return;
     const targetText = chapterText(target);
     if (targetText.trim()) {
@@ -3250,7 +3333,8 @@ ${answerLanguageRule(project.language, [])}`;
     showBusy('Magnum Opus: valmistellaan…');
 
     try {
-      // Find chapter index
+      // Find chapter index. BatchProcessor numbers the chapter by its place among the top-level chapters and reads
+      // the ones before it, so a chapter under another chapter cannot be written this way.
       const chapterIndex = project.structure.findIndex(ch => ch.id === chapterId);
       if (chapterIndex === -1) {
         throw new Error('lukua ei löytynyt');
@@ -3261,8 +3345,10 @@ ${answerLanguageRule(project.language, [])}`;
       // Use BatchProcessor to generate chapter
       showBusy('Magnum Opus: tekoäly kirjoittaa lukua…');
 
+      // The processor reads the chapter's title, its summary in use and its notes (chapterOutline). It used to be
+      // handed the bare title, so the prompt read "CHAPTER n: undefined" and had no summary (stage P1).
       const result = await batchProcessorRef.current.generateChapter(
-        chapter.title,
+        chapterOutline(chapter),
         chapterIndex,
         project.ai.currentMode
       );
@@ -3281,9 +3367,7 @@ ${answerLanguageRule(project.language, [])}`;
         // Update chapter content with version history
         setProject(prev => ({
           ...prev,
-          structure: prev.structure.map(ch => {
-            if (ch.id !== chapterId) return ch;
-
+          structure: updateChapter(prev.structure, chapterId, ch => {
             const versions = versionsKeepingOwnText(ch);
 
             // Create version object
@@ -3422,11 +3506,9 @@ ${answerLanguageRule(project.language, [])}`;
         }
       };
 
-      // Get chapter outlines (a protected chapter's place is kept, it is never written)
-      const outlineChapters = plan.lent.structure.map(ch => ({
-        title: ch.title,
-        outline: ch.synopsis || ch.title
-      }));
+      // Get chapter outlines (a protected chapter's place is kept, it is never written). The same shape as for
+      // one chapter: the prompt reads `synopsis`, and the field written here used to be `outline` (stage P1).
+      const outlineChapters = plan.lent.structure.map(chapterOutline);
 
       // Process the unprotected chapters, one run of neighbours at a time; a failed run ends it
       const results = { success: true, results: [], errors: [] };
@@ -3563,7 +3645,7 @@ ${answerLanguageRule(project.language, [])}`;
     if (!feedback) return;
 
     const base = projectRef.current || project;
-    const chapter = base.structure.find(ch => ch.id === activeChapterId);
+    const chapter = findChapter(base.structure, activeChapterId);
     if (!chapter) return;
     const mode = base.ai.currentMode;
 
@@ -3579,7 +3661,7 @@ ${answerLanguageRule(project.language, [])}`;
       }
       refinementManagerRef.current.project = {
         ...base,
-        structure: base.structure.map(ch => (ch.id === chapter.id ? prepared : ch))
+        structure: updateChapter(base.structure, chapter.id, () => prepared)
       };
 
       showBusy('Tekoäly kirjoittaa lukua uudelleen…');
@@ -4536,11 +4618,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
 
     setProject(prev => ({
       ...prev,
-      structure: prev.structure.map(ch =>
-        ch.id === activeChapterId
-          ? { ...ch, annotations: [...(ch.annotations || []), newAnnotation] }
-          : ch
-      )
+      structure: updateChapter(prev.structure, activeChapterId, ch => ({ ...ch, annotations: [...(ch.annotations || []), newAnnotation] }))
     }));
 
     setUnsavedChanges(true);
@@ -4552,18 +4630,14 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
 
     setProject(prev => ({
       ...prev,
-      structure: prev.structure.map(ch =>
-        ch.id === activeChapterId
-          ? {
-              ...ch,
-              annotations: (ch.annotations || []).map(ann =>
-                ann.id === annotationId
-                  ? window.AnnotationUtils.updateAnnotation(ann, updates)
-                  : ann
-              )
-            }
-          : ch
-      )
+      structure: updateChapter(prev.structure, activeChapterId, ch => ({
+        ...ch,
+        annotations: (ch.annotations || []).map(ann =>
+          ann.id === annotationId
+            ? window.AnnotationUtils.updateAnnotation(ann, updates)
+            : ann
+        )
+      }))
     }));
 
     setUnsavedChanges(true);
@@ -4575,14 +4649,10 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
 
     setProject(prev => ({
       ...prev,
-      structure: prev.structure.map(ch =>
-        ch.id === activeChapterId
-          ? {
-              ...ch,
-              annotations: (ch.annotations || []).filter(ann => ann.id !== annotationId)
-            }
-          : ch
-      )
+      structure: updateChapter(prev.structure, activeChapterId, ch => ({
+        ...ch,
+        annotations: (ch.annotations || []).filter(ann => ann.id !== annotationId)
+      }))
     }));
 
     setUnsavedChanges(true);
@@ -5902,10 +5972,11 @@ ${contextPrompt}`;
                   e('span', { className: 'faust-meta' }, String(idx + 1))
                 ),
 
-                // Synopsis preview, upright and clamped to three lines
-                (chapter.synopsis || chapter.synopsisAI || chapter.content)
+                // Synopsis preview, upright and clamped to three lines: the summary in use (readSummary; an AI
+                // proposal the author has not taken into use is not shown as the chapter's summary)
+                (readSummary(chapter) || chapter.content)
                   ? e('p', { className: 'faust-card__body faust-clamp-3' },
-                      chapter.synopsis || chapter.synopsisAI ||
+                      readSummary(chapter) ||
                         (chapter.content.length > 100 ? chapter.content.substring(0, 100) + '…' : chapter.content))
                   : e('p', { className: 'faust-meta' }, 'Ei tiivistelmää'),      // an inline row (M B.16): the body shows the tiivistelmä
 
@@ -6024,7 +6095,7 @@ ${contextPrompt}`;
               busy: analysisBusy === 'summary',
               tooltip: tooShort
                 ? 'Tee tiivistelmä: kirjoita ensin vähintään 50 merkkiä tekstiä.'
-                : 'Tee tiivistelmä: tekoäly tekee luvusta 2–3 lauseen tiivistelmän, joka näkyy korttinäkymässä ja jaetun näkymän tiivistelmissä. Luvun teksti ei muutu.',
+                : 'Tee tiivistelmä: tekoäly lukee koko luvun ja ehdottaa sille tiivistelmää. Ehdotus tulee luvun tiivistelmäksi vasta, kun otat sen käyttöön. Luvun teksti ei muutu.',
               latin: 'Epitome brevis',
               tooltipOff: resultPop.open && !!sigilResult && sigilResult.kind === 'summary',
               onClick: () => runSummary()
@@ -6040,7 +6111,7 @@ ${contextPrompt}`;
               busy: isGenerating,
               tooltip: isGenerating
                 ? 'Magnum Opus on käynnissä: tekoäly kirjoittaa lukua…'
-                : 'Magnum Opus – kirjoita luku tekoälyllä: tekoäly kirjoittaa koko luvun ja käyttää pohjana luvun otsikkoa ja aiempia lukuja. Jos luvussa on jo tekstiä, se korvataan; tästä kysytään ensin.',
+                : MAGNUM_OPUS_TIP,
               latin: isGenerating ? 'Opus in progressu' : undefined,
               onClick: () => generateChapter(activeChapterId)
             })
@@ -6129,7 +6200,7 @@ ${contextPrompt}`;
               anchorRef: { get current() { return sigilTile(sigilResult.kind); } },
               title: sigilResult.kind === 'quick'
                 ? e(React.Fragment, null, icons.alembic({ size: 16 }), e('span', { className: 'faust-label' }, 'Pika-arvio'))
-                : e(React.Fragment, null, icons.sulfur({ size: 16 }), e('span', { className: 'faust-label' }, 'Tiivistelmä valmis'))
+                : e(React.Fragment, null, icons.sulfur({ size: 16 }), e('span', { className: 'faust-label' }, SUMMARY_TEXT.proposalTitle))
             },
               // The result block (V 4.10) without a head of its own: the popover's head carries it
               sigilResult.kind === 'quick'
@@ -6139,9 +6210,10 @@ ${contextPrompt}`;
                       ...sigilResult.suggestions.map((suggestion, idx) => e('li', { key: idx }, suggestion))
                     )
                   )
+                // The proposal as the Luku tab shows it, with the same two buttons (stage P2)
                 : e('div', { className: 'faust-result', style: { gap: 'var(--sp-3)', padding: '0 var(--sp-2) var(--sp-2)' } },
-                    e('p', { className: 'faust-serif', style: { margin: 0, whiteSpace: 'pre-wrap' } }, sigilResult.synopsis),
-                    e('div', { className: 'faust-meta' }, sigilResult.note)
+                    e(SummaryProposal, { chapter: activeChapter, onAccept: acceptSummaryProposal, onReject: rejectSummaryProposal, bare: true }),
+                    e('div', { className: 'faust-meta' }, SUMMARY_TEXT.proposalPlace)
                   )
             )
           );
@@ -6157,9 +6229,7 @@ ${contextPrompt}`;
               onChange: (ev) => {
                 setProject(prev => ({
                   ...prev,
-                  structure: prev.structure.map(ch =>
-                    ch.id === activeChapterId ? { ...ch, title: ev.target.value } : ch
-                  )
+                  structure: updateChapter(prev.structure, activeChapterId, ch => ({ ...ch, title: ev.target.value }))
                 }));
                 setUnsavedChanges(true);
               },
@@ -6243,7 +6313,7 @@ ${contextPrompt}`;
                   )
                 : (project.bookmarks || []).map(bookmark => {
                     // The chapter line shows the chapter's current title
-                    const chapter = (project.structure || []).find(ch => ch.id === bookmark.chapterId);
+                    const chapter = findChapter(project.structure, bookmark.chapterId);
                     const chapterTitle = (chapter ? chapter.title : bookmark.chapterTitle) || 'Nimetön luku';
                     // The words at the bookmark as they are now: the bookmark follows the text, and so does its row
                     const context = chapter ? excerptAround(chapter.content, bookmark.position) : stripMarkers(bookmark.context).trim();
@@ -6883,7 +6953,7 @@ ${contextPrompt}`;
                 viewTitle('Lukujen tiivistelmät'),
                 e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' } },
                   project.structure.map((ch, idx) => {
-                    const summary = ch.synopsis || ch.synopsisAI;
+                    const summary = readSummary(ch);
                     return e('div', {
                       key: ch.id,
                       className: ch.id === activeChapterId ? 'faust-card faust-card--compact is-selected' : 'faust-card faust-card--compact',
@@ -7092,9 +7162,7 @@ ${contextPrompt}`;
                 onChange: (ev) => {
                   setProject(prev => ({
                     ...prev,
-                    structure: prev.structure.map(ch =>
-                      ch.id === activeChapter.id ? { ...ch, status: ev.target.value } : ch
-                    )
+                    structure: updateChapter(prev.structure, activeChapter.id, ch => ({ ...ch, status: ev.target.value }))
                   }));
                   setUnsavedChanges(true);
                 }
@@ -7109,9 +7177,22 @@ ${contextPrompt}`;
             e(ChapterNoAIField, {
               chapter: activeChapter,
               onChange: (noAI) => {
-                setProject(prev => ({ ...prev, structure: prev.structure.map(ch => ch.id === activeChapter.id ? { ...ch, noAI } : ch) }));
+                setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, activeChapter.id, ch => ({ ...ch, noAI })) }));
                 setUnsavedChanges(true);
               }
+            }),
+
+            // Tiivistelmä (stage P2): the summary in use, whose it is and whether the text has changed since; under
+            // it the AI's proposal with Ota käyttöön and Hylkää. Shown also with "Tekoäly pois": it is the author's data.
+            e(ChapterSummaryField, {
+              chapter: activeChapter,
+              onSave: saveChapterSummary,
+              onAccept: acceptSummaryProposal,
+              onReject: rejectSummaryProposal,
+              onDirty: () => setUnsavedChanges(true),
+              draftsRef: summaryDraftsRef,
+              // Typed text that was not saved yet stays with the project it was typed in
+              scope: projectEpoch
             }),
 
             // POV Character
@@ -7124,9 +7205,7 @@ ${contextPrompt}`;
                 onChange: (ev) => {
                   setProject(prev => ({
                     ...prev,
-                    structure: prev.structure.map(ch =>
-                      ch.id === activeChapter.id ? { ...ch, povCharacter: ev.target.value || null } : ch
-                    )
+                    structure: updateChapter(prev.structure, activeChapter.id, ch => ({ ...ch, povCharacter: ev.target.value || null }))
                   }));
                   setUnsavedChanges(true);
                 }
@@ -7152,9 +7231,7 @@ ${contextPrompt}`;
                 onChange: (ev) => {
                   setProject(prev => ({
                     ...prev,
-                    structure: prev.structure.map(ch =>
-                      ch.id === activeChapter.id ? { ...ch, storyTimestamp: ev.target.value } : ch
-                    )
+                    structure: updateChapter(prev.structure, activeChapter.id, ch => ({ ...ch, storyTimestamp: ev.target.value }))
                   }));
                   setUnsavedChanges(true);
                 },
@@ -7173,9 +7250,7 @@ ${contextPrompt}`;
                 onChange: (ev) => {
                   setProject(prev => ({
                     ...prev,
-                    structure: prev.structure.map(ch =>
-                      ch.id === activeChapter.id ? { ...ch, mood: ev.target.value } : ch
-                    )
+                    structure: updateChapter(prev.structure, activeChapter.id, ch => ({ ...ch, mood: ev.target.value }))
                   }));
                   setUnsavedChanges(true);
                 },
@@ -7193,9 +7268,7 @@ ${contextPrompt}`;
                 onChange: (ev) => {
                   setProject(prev => ({
                     ...prev,
-                    structure: prev.structure.map(ch =>
-                      ch.id === activeChapter.id ? { ...ch, notes: ev.target.value } : ch
-                    )
+                    structure: updateChapter(prev.structure, activeChapter.id, ch => ({ ...ch, notes: ev.target.value }))
                   }));
                   setUnsavedChanges(true);
                 },
@@ -7412,7 +7485,8 @@ ${contextPrompt}`;
                 // No link: the card stands on the tab the link opens (the model is chosen at the top of it)
                 e(AiModelBadge, { role: 'default', config: aiSource }),
                 // A count is a key-value row, as in Tekoälyn kustannukset below
-                e('div', { className: 'faust-kv' }, e('span', null, 'Lukuja:'), e('span', null, project.structure.length.toLocaleString('fi-FI'))),
+                // The number of chapters is the whole-book run's: not shown while that command is hidden
+                BOOK_RUN_SHOWN && e('div', { className: 'faust-kv' }, e('span', null, 'Lukuja:'), e('span', null, project.structure.length.toLocaleString('fi-FI'))),
                 // Without a model there is no model whose price could be estimated: the line is left out
                 !noDefaultModel && e('div', { className: 'faust-meta' },
                   aiSource && aiSource.provider === 'cherry'
@@ -7430,11 +7504,11 @@ ${contextPrompt}`;
                   : !activeChapter ? 'Avaa ensin luku'
                   : !batchProcessorRef.current ? notReadyTip
                   : noDefaultModel ? NO_MODEL_REASON
-                  : 'Magnum Opus – kirjoita luku tekoälyllä: tekoäly kirjoittaa koko luvun ja käyttää pohjana luvun otsikkoa ja aiempia lukuja. Jos luvussa on jo tekstiä, se korvataan; tästä kysytään ensin.'
+                  : MAGNUM_OPUS_TIP
               }, oneRunning ? busyFace : icons.stone({ size: 14, className: 'faust-icon--sigil' }), oneRunning ? 'Kirjoitetaan lukua…' : 'Kirjoita luku…'),
 
-              // Magnum Opus, all chapters
-              e('button', {
+              // Magnum Opus, all chapters: not shown (BOOK_RUN_SHOWN)
+              BOOK_RUN_SHOWN && e('button', {
                 className: 'faust-btn faust-btn--block',
                 style: { marginTop: 'var(--sp-2)' },
                 onClick: () => askAndGenerateAllChapters(),
@@ -9379,7 +9453,9 @@ ${contextPrompt}`;
     // ChapterSheet Modal (Edit Chapter Details)
     e(ErrorBoundary, { label: 'Luvun tiedot', onDismiss: () => setShowChapterSheetModal(false) }, showChapterSheetModal && window.ChapterSheetModal && e(window.ChapterSheetModal, {
       isOpen: showChapterSheetModal,
-      chapter: activeChapter,
+      // The form's Tiivistelmä shows the summary in use, as the Luku tab's field does (summaryText): a form saved
+      // as it was opened then changes nothing (withOwnSummary)
+      chapter: activeChapter && { ...activeChapter, synopsis: summaryText(activeChapter) },
       mode: 'edit',
       onSave: handleChapterSheetSave,
       onClose: () => setShowChapterSheetModal(false)

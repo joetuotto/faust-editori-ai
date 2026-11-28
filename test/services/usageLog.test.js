@@ -113,6 +113,7 @@ describe('requestRow', () => {
       source: 'faust',
       provider: 'cherry',
       model: MODEL,
+      role: null,
       outcome: 'ok',
       reason: null,
       stopReason: 'end_turn',
@@ -125,6 +126,32 @@ describe('requestRow', () => {
       promptChars: 3300,
       sawThinking: false
     });
+  });
+
+  // Review C-05 of long-manuscript stage P1-P2: the log itself says which role a request was sent with
+  test('requestRow keeps the role the request was sent with; none given is null', () => {
+    expect(request({ role: 'analysis' }).role).toBe('analysis');
+    expect(request({ role: 'prose' }).role).toBe('prose');
+    [undefined, null, '', 5, {}].forEach(role => expect(request({ role }).role).toBeNull());
+  });
+
+  test('the requests of one run keep their role when they are merged, and an older log without the field still reads', () => {
+    const run = build([
+      request({ runId: 'run-9', role: 'analysis', action: 'summary', actionLabel: 'Tee tiivistelmä' }, at(19, 2)),
+      request({ runId: 'run-9', role: 'analysis', action: 'summary', actionLabel: 'Tee tiivistelmä' }, at(19, 3))
+    ]);
+    expect(run.rows).toHaveLength(1);
+    expect(run.rows[0]).toMatchObject({ actionLabel: 'Tee tiivistelmä', role: 'analysis', requests: 2 });
+
+    // A row written before the field has no role: it is counted and printed as before
+    const { role, ...old } = request({ runId: 'run-10' }, at(19, 4));
+    const mixed = appendRow({ version: 1, startedAt: START, rows: [old], archived: null }, request({ runId: 'run-10', role: 'analysis' }, at(19, 5)), START);
+    expect(mixed.rows).toHaveLength(1);
+    expect(mixed.rows[0].role).toBe('analysis');
+    const untouched = normalizeLog({ version: 1, startedAt: START, rows: [old], archived: null }, START);
+    expect(untouched.rows[0]).toEqual(old);
+    expect(summarize(untouched).requests).toBe(1);
+    expect(exportText(untouched, { now: new Date(2026, 10, 16, 20, 0) })).toContain('· Pyyntö · Tiivistä · malli glm-5.3-flash · valmis');
   });
 
   test('requestRow may be called with the fields alone: the time and a fresh id are filled in', () => {

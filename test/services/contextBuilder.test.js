@@ -1220,7 +1220,8 @@ describe('inputs', () => {
 
   test('MESSAGES.noAI is the Finnish sentence of section 6', () => {
     expect(MESSAGES.noAI).toBe('Tämä luku on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.');
-    expect(MESSAGES).toEqual({ noAI: 'Tämä luku on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.' });
+    // The second sentence explains the word after a stale summary's label (long-manuscript stage P2)
+    expect(Object.keys(MESSAGES)).toEqual(['noAI', 'staleSummary']);
     expect(MENTION_DETECTION).toBe(true);
   });
 
@@ -1478,5 +1479,152 @@ describe('normalizeContextFields', () => {
     // The builder also copes with a project that was not repaired
     const project = makeProject({ avoidWords: 'jotenkin, ”vain”; hehku' });
     expect(buildFixture({ project }).system).toContain('Älä käytä näitä sanoja tai ilmauksia: jotenkin, vain, hehku');
+  });
+});
+
+// Long-manuscript stages P1 and P2 (28 Nov 2026)
+describe('summaries: a proposal that waits, and a summary older than its chapter\'s text', () => {
+  const T1 = '2026-11-28T10:00:00.000Z';
+  const T2 = '2026-11-28T11:00:00.000Z';
+  const fresh = { textModified: T1, synopsisAt: T2 };
+  const stale = { textModified: T2, synopsisAt: T1 };
+  const part = (built, id) => built.parts.find(p => p.id === id);
+
+  test('readSummary is the summary module\'s: a proposal the author has not taken into use is not read', () => {
+    expect(readSummary).toBe(require('../../src/services/project/chapterSummary').readSummary);
+    expect(readSummary({ synopsis: '', synopsisAI: 'Ehdotus.', synopsisAIPending: true })).toBe('');
+    expect(readSummary({ synopsis: 'Oma.', synopsisAI: 'Ehdotus.', synopsisAIPending: true })).toBe('Oma.');
+  });
+
+  test('a proposal that waits goes to no model: neither as an earlier chapter\'s summary nor as the chapter\'s own', () => {
+    const project = makeProject();
+    project.structure[0] = { id: 'c1', title: 'Saapuminen', content: 'x', synopsis: '', synopsisManual: '', synopsisAI: 'EHDOTETTU TIIVISTELMÄ', synopsisAIPending: true };
+    project.structure[3].synopsisAI = 'TOINEN EHDOTUS';
+    project.structure[3].synopsisAIPending = true;
+    const built = buildContext({ task: 'write', project, chapterId: 'c4', cursor: 10 });
+    const sent = built.system + built.messages.map(m => m.content).join('\n');
+    expect(sent).not.toContain('EHDOTETTU');
+    expect(sent).not.toContain('TOINEN EHDOTUS');
+    expect(part(built, 'chapterSummary')).toBeUndefined();
+    // The chapter with only a proposal has no summary line; chapter 3 keeps its place and number
+    expect(part(built, 'summaries').items.map(item => item.label)).toEqual(['Luku 3: Perintö']);
+  });
+
+  test('times that are missing, or a fresh summary, add nothing to the labels: an older file reads as before', () => {
+    // (chapter 2 of the fixture is marked "Ei tekoälylle", so the summaries are those of 1 and 3)
+    const built = buildFixture();
+    expect(part(built, 'summaries').label).toBe('tiivistelmät 1, 3');
+    expect(part(built, 'summaries').staleChapters).toEqual([]);
+    const project = makeProject();
+    Object.assign(project.structure[0], fresh);
+    Object.assign(project.structure[2], fresh);
+    expect(part(buildFixture({ project }), 'summaries').label).toBe('tiivistelmät 1, 3');
+    expect(describeParts(buildFixture({ project })).line).toMatch(/ · tiivistelmät 1, 3 \d+/);
+  });
+
+  test('an earlier chapter whose text changed after its summary: the word vanhentunut after the label, with the chapter', () => {
+    const project = makeProject();
+    Object.assign(project.structure[0], stale);
+    Object.assign(project.structure[2], fresh);
+    const built = buildFixture({ project });
+    const summaries = part(built, 'summaries');
+    expect(summaries.label).toBe('tiivistelmät 1, 3 (vanhentunut: luku 1)');
+    expect(summaries.staleChapters).toEqual([1]);
+    expect(describeParts(built).line).toMatch(/ · tiivistelmät 1, 3 \(vanhentunut: luku 1\) \d+/);
+    // The model reads the summary as it is: the word is the author's, in the row
+    expect(built.messages[0].content).not.toContain('vanhentunut');
+
+    Object.assign(project.structure[2], stale);
+    expect(part(buildFixture({ project }), 'summaries').label).toBe('tiivistelmät 1, 3 (vanhentunut: luvut 1, 3)');
+    // A protected chapter's summary is not sent, so it is not named either
+    Object.assign(project.structure[1], stale);
+    expect(part(buildFixture({ project }), 'summaries').staleChapters).toEqual([1, 3]);
+  });
+
+  test('a stale summary that is switched off or did not fit is not named', () => {
+    const project = makeProject();
+    Object.assign(project.structure[0], stale);
+    const off = buildFixture({ project, exclude: ['summary:c1'] });
+    expect(part(off, 'summaries').label).toBe('tiivistelmät 3');
+    expect(part(off, 'summaries').staleChapters).toEqual([]);
+    const none = buildFixture({ project, exclude: ['summaries'] });
+    expect(part(none, 'summaries').label).toBe('tiivistelmät');
+  });
+
+  test('the open chapter\'s own summary (Kirjoita kohdistimeen): vanhentunut after its label when the text is newer', () => {
+    const project = makeProject();
+    project.structure[3].synopsis = 'Myrsky nousee, ja Pekka katoaa satamasta.';
+    const before = buildContext({ task: 'write', project, chapterId: 'c4', cursor: 10 });
+    expect(part(before, 'chapterSummary').label).toBe('luvun tiivistelmä');
+    expect(part(before, 'chapterSummary').stale).toBeUndefined();
+
+    Object.assign(project.structure[3], stale);
+    const after = buildContext({ task: 'write', project, chapterId: 'c4', cursor: 10 });
+    expect(part(after, 'chapterSummary').label).toBe('luvun tiivistelmä (vanhentunut)');
+    expect(part(after, 'chapterSummary').stale).toBe(true);
+    expect(describeParts(after).line).toMatch(/ · luvun tiivistelmä \(vanhentunut\) \d+/);
+    expect(after.messages[0].content).toContain('<luvun_tiivistelma>\nMyrsky nousee, ja Pekka katoaa satamasta.\n</luvun_tiivistelma>');
+
+    Object.assign(project.structure[3], fresh);
+    expect(part(buildContext({ task: 'write', project, chapterId: 'c4', cursor: 10 }), 'chapterSummary').label).toBe('luvun tiivistelmä');
+  });
+
+  test('the words that explain the mark', () => {
+    expect(MESSAGES.staleSummary).toBe('Vanhentunut: luvun teksti on muuttunut tiivistelmän tekemisen jälkeen.');
+  });
+});
+
+describe('the summary profile (Tee tiivistelmä)', () => {
+  const build = (extra = {}) => buildContext({
+    task: { id: 'summary', rules: ['- Tiivistä vain <luku>-osan teksti.'], payload: 'Pekka seisoi satamassa. Mari ei tullut.', instruction: 'Kirjoita tämän luvun tiivistelmä.', instructionLabel: 'tehtävä' },
+    project: makeProject(),
+    chapterId: 'c4',
+    ...extra
+  });
+
+  test('the role, the language rule, the task\'s rules, the book\'s core and the names; no style guide, entries or summaries', () => {
+    const built = build();
+    expect(built.blocked).toBeNull();
+    expect(built.system.split('\n').slice(0, 3)).toEqual([
+      'Olet kustannustoimittaja. Tiivistät käsikirjoituksen luvun lyhyesti ja tarkasti.',
+      'Kirjoita ja vastaa suomeksi.',
+      '- Tiivistä vain <luku>-osan teksti.'
+    ]);
+    expect(built.parts.map(p => p.id)).toEqual(['task', 'brief', 'names', 'payload', 'instruction']);
+    expect(built.system).toContain('<kirjan_ydin>');
+    // Always-sent and mentioned entries give their names, in the summary's own words
+    expect(built.system).toContain('<erisnimet>\nErisnimet ja termit kirjoitetaan näin: Mari, Pekka, Satama\n</erisnimet>');
+    expect(built.system).not.toContain('<tyyliohje>');
+    expect(built.system).not.toContain('Vanhin sisar');
+    expect(built.messages[0].content).toBe('<luku>\nPekka seisoi satamassa. Mari ei tullut.\n</luku>\n\n<ohje>\nKirjoita tämän luvun tiivistelmä.\n</ohje>');
+    expect(built.parts.find(p => p.id === 'instruction').label).toBe('tehtävä');
+  });
+
+  test('the proofreader keeps its own wording of the names', () => {
+    const proof = buildContext({ task: { id: 'proofread', payload: 'Pekka seisoi satamassa.' }, project: makeProject(), chapterId: 'c4' });
+    expect(proof.system).toMatch(/<erisnimet>\nErisnimet ja termit, joita ei korjata: Mari, /);
+    expect(proof.system).not.toContain('kirjoitetaan näin');
+  });
+
+  test('a chapter marked "Ei tekoälylle" is refused like in every task', () => {
+    expect(build({ chapterId: 'c2' }).blocked).toBe('noAI');
+    expect(build({ chapterId: 'c2' }).messages).toEqual([]);
+  });
+});
+
+describe('chapters under a chapter are read by id (the tree helpers of chapterTimes.js)', () => {
+  test('a nested chapter is built for, blocked and counted in reading order', () => {
+    const project = makeProject();
+    project.structure[0].children = [
+      { id: 'c1a', type: 'scene', title: 'Kohtaus rannalla', content: 'Lippaassa oli isän kirje.', synopsis: 'Lipas löytyy.' },
+      { id: 'c1b', type: 'scene', title: 'Suojattu kohtaus', content: 'SALAINEN KOHTAUS', noAI: true }
+    ];
+    expect(chaptersInOrder(project).map(ch => ch.id)).toEqual(['c1', 'c1a', 'c1b', 'c2', 'c3', 'c4']);
+    expect(isChapterBlocked(project, 'c1b')).toBe(true);
+    expect(isChapterBlocked(project, 'c1a')).toBe(false);
+    const built = buildContext({ task: { id: 'edit', instruction: 'Tiivistä.' }, project, chapterId: 'c1a', selection: { start: 0, end: 9 } });
+    expect(built.blocked).toBeNull();
+    expect(built.messages[0].content).toContain('<valinta>\nLippaassa\n</valinta>');
+    expect(buildContext({ task: 'edit', project, chapterId: 'c1b' }).blocked).toBe('noAI');
   });
 });

@@ -129,6 +129,39 @@ test('build passes the budget object to buildContext unchanged and returns model
   expect(blocked).toMatchObject({ blocked: 'noAI', system: '', messages: [], model: 'malli-edit', role: 'edit' });
 });
 
+// Review A-01 of long-manuscript stage P1-P2: a run that cut a long text into parts by one measurement
+test('build counts the room by a measurement the caller holds, when one is passed', () => {
+  // The client's measurement has moved to 2.5 since the run began at 3
+  const aiClient = fakeClient();
+  const session = createContextSession({ aiClient, settings: fakeSettings() });
+  const spy = jest.spyOn(contextBuilder, 'buildContext');
+
+  const now = session.build(call());
+  expect(now.budget).toMatchObject({ charsPerToken: 2.5, promptBudgetChars: 2500, calibrated: true });
+  expect(now.charsPerToken).toBe(2.5);
+
+  const held = session.build(call({ measure: { charsPerToken: 3, calibrated: true } }));
+  // The model's tokens are the client's; only the characters they stand for are the run's own
+  expect(held.budget).toEqual({ ...now.budget, charsPerToken: 3, promptBudgetChars: 3000, calibrated: true });
+  expect(spy.mock.calls[1][0].budget).toEqual(held.budget);
+  expect(held.charsPerToken).toBe(3);
+  expect(held.budgetTokens).toBe(1000);
+
+  // A measurement that was not yet calibrated keeps its margin (nine tenths of the room)
+  const early = session.build(call({ measure: { charsPerToken: 2.7 } }));
+  expect(early.budget).toMatchObject({ charsPerToken: 2.7, promptBudgetChars: 2700, calibrated: false });
+  expect(early.budgetTokens).toBe(Math.round(Math.floor(2700 * contextBuilder.UNCALIBRATED_MARGIN) / 2.7));
+
+  // Nothing usable passed: the client's budget object, untouched
+  [undefined, null, {}, { charsPerToken: 0 }, { charsPerToken: 'x' }, 'x'].forEach(measure => {
+    expect(session.build(call({ measure })).budget).toEqual(now.budget);
+  });
+
+  // A client that reports characters only (no token count) lets the builder count them
+  const bare = createContextSession({ aiClient: fakeClient({ budgetFor: () => ({ promptBudgetChars: 1800, charsPerToken: 3, calibrated: true }) }), settings: fakeSettings() });
+  expect(bare.build(call({ measure: { charsPerToken: 2, calibrated: true } })).budget).toEqual({ charsPerToken: 2, calibrated: true });
+});
+
 test('build uses the stored exclude list for the task when none is passed, and the given one when it is', () => {
   const settings = fakeSettings({ 'context.exclude': { edit: ['style', 'summaries'], write: ['brief'] } });
   const session = createContextSession({ aiClient: fakeClient(), settings });

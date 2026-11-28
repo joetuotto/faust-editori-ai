@@ -82,7 +82,9 @@ const MODULES = {
   'src/services/project/snapshots.js': ['buildSnapshot', 'addAutoSnapshot', 'pruneBulkSnapshots'],
   // I-02 review: what the old AI paths of app.js share
   // Final pass, package E: the old prompts' answer language (T-096) and the summary next to the author's own (T-010)
-  'src/services/ai/oldPaths.js': ['failureReason', 'asIsNotice', 'bookRunPlan', 'sentTarget', 'placeSentText', 'answerLanguageRule', 'SUMMARY_NOTES', 'ownSummary', 'summaryFields', 'summaryNote'],
+  // Long-manuscript stage P1 adds chapterOutline (what Magnum Opus is told about a chapter); P2 takes Tee tiivistelmä's
+  // old path away (SUMMARY_NOTES, summaryNote)
+  'src/services/ai/oldPaths.js': ['failureReason', 'asIsNotice', 'bookRunPlan', 'sentTarget', 'placeSentText', 'answerLanguageRule', 'ownSummary', 'summaryFields', 'chapterOutline'],
   // contracts.md 2.2: existing files that a stage extended (I-01, I-03)
   'utils/manuscript.js': ['decodeText', 'splitIntoChapters', 'importDocument'],
   'src/editor/textTools.js': ['WORD_CHAR', 'TODO_PATTERN_SOURCE', 'UNDERLINE_PATTERN_SOURCE', 'continueList', 'buildSearchPattern', 'countWords'],
@@ -93,7 +95,16 @@ const MODULES = {
   'src/services/validation/consistencyRules.js': ['readable', 'mentionSentences', 'differsByDoubledLetter', 'nameFindings', 'planNameFix', 'extractDates', 'timelineFindings', 'locationFindings'],
   // F4 (25 Nov 2026): how a mark is drawn (the trimmed range, the gaps at soft wraps, the face of an insertion)
   'src/editor/markDrawing.js': ['trimmedRange', 'softWrapGaps', 'faceAt'],
-  'src/editor/wrapGapsCore.js': ['createWrapGapKit', 'GAP_CLASS']
+  'src/editor/wrapGapsCore.js': ['createWrapGapKit', 'GAP_CLASS'],
+  // Long-manuscript program (28 Nov 2026), stage P1: when a chapter's text and summary changed, and the chapter tree
+  'src/services/project/chapterTimes.js': ['touchText', 'touchSynopsis', 'touchSynopsisAI', 'summaryState', 'flatChapters', 'findChapter', 'updateChapter', 'stampEdits', 'stampImported'],
+  // Stage P2: the summary in use, whose it is and the AI's proposal; Tee tiivistelmä on the request layer
+  // The review fixes of P1-P2 add sameSummary and replacedOwnNote (Kumoa after Ota käyttöön), the rule of the
+  // typed batch of the Luku tab's field (summaryDraft.js) and the notices kept by chapter (chapterNotices.js)
+  'src/services/project/chapterSummary.js': ['SUMMARY_FIELDS', 'SUMMARY_TEXT', 'readSummary', 'summaryText', 'summarySource', 'proposedSummary', 'withOwnSummary', 'withProposal', 'acceptProposal', 'rejectProposal', 'summaryFieldsOf', 'restoreSummary', 'sameSummary', 'replacedOwnNote', 'summaryLine'],
+  'src/services/project/summaryDraft.js': ['WRITE_DELAY', 'createSummaryDraft'],
+  'src/services/project/chapterNotices.js': ['createChapterNotices'],
+  'src/services/ai/summaryPass.js': ['SUMMARY', 'REASONS', 'summaryRules', 'mergeRules', 'summaryTask', 'mergeTask', 'mergePayload', 'planSummary', 'cleanSummary', 'judgeAnswer', 'runSummary', 'runChapterSummary']
 };
 
 // The editor cores: the factory is called with CodeMirror and must return these names.

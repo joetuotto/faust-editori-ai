@@ -6,6 +6,8 @@
  * UpdateContentCommand.mergeWith), so the step limit counts edits, not keystrokes.
  */
 
+const { updateChapter } = require('../services/project/chapterTimes.js');
+
 // Words in a text; 0 for empty or whitespace-only text
 function countWords(text) {
   const trimmed = (text || '').trim();
@@ -220,9 +222,9 @@ class UpdateContentCommand {
     const content = to === 'old' ? this.oldContent : this.newContent;
     this.setProject(prev => {
       // Noted only on the text this step knows; marks and bookmarks are state and never changed in place
+      // The chapter is found by its id wherever it stands, also under another chapter
       let known = false;
-      const structure = prev.structure.map(ch => {
-        if (ch.id !== this.chapterId) return ch;
+      const structure = updateChapter(prev.structure, this.chapterId, ch => {
         known = ch.content === leaving;
         this.marksOn[from] = known && Array.isArray(ch.annotations) ? ch.annotations : null;
         return { ...ch, content, wordCount: countWords(content) };

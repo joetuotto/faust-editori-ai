@@ -1017,6 +1017,7 @@ describe('createAIClient', () => {
       source: 'faust',
       provider: 'cherry',
       model: EDIT_MODEL,
+      role: 'edit',
       outcome: 'ok',
       reason: null,
       stopReason: 'end_turn',
@@ -1048,6 +1049,25 @@ describe('createAIClient', () => {
     handle.cancel();
     await handle.result;
     expect(context.rows[3]).toMatchObject({ outcome: 'cancelled', reason: null, stopReason: 'cancelled' });
+  });
+
+  // Review C-05 of long-manuscript stage P1-P2: "the request is in the usage log with role analysis"
+  test('the usage row carries the role the request was sent with, as Tee tiivistelmä sends it', async () => {
+    const context = setup();
+    await roundTrip(context, {
+      role: 'analysis', thinking: 'off',
+      meta: { action: 'summary', actionLabel: 'Tee tiivistelmä', instruction: '', chapterId: 'c1', runId: 's-1' }
+    }, { text: 'Aino saapuu.' });
+    expect(context.rows[0]).toMatchObject({ action: 'summary', actionLabel: 'Tee tiivistelmä', role: 'analysis', chapterId: 'c1', runId: 's-1' });
+    // The reasoning setting of the request goes to the main process as it was given
+    expect(context.bridge.calls[0].request.thinking).toBe('off');
+
+    await roundTrip(context, { role: 'prose' }, { text: 'Valmis.' });
+    expect(context.rows[1].role).toBe('prose');
+    // No role, or a word that is not one: nothing is claimed
+    await roundTrip(context, {}, { text: 'Valmis.' });
+    await roundTrip(context, { role: 'toimittaja' }, { text: 'Valmis.' });
+    expect(context.rows.slice(2).map(row => row.role)).toEqual([null, null]);
   });
 
   test('log false writes nothing', async () => {

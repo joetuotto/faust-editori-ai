@@ -8,8 +8,10 @@
  * chapters marked "Ei tekoälylle" out, and the guard that sends a result of
  * voice editing, the Hybrid rewrite or the Liminal Engine back to the text it
  * was made for (contracts.md 10.2 and 11.2 C, rule 14). Also the answer
- * language of the old prompts (menu spec D.7) and the summary fields that
- * Analysoi luku and Tee tiivistelmä write, with Tee tiivistelmä's note.
+ * language of the old prompts (menu spec D.7), the summary fields that
+ * Analysoi luku writes, and what Magnum Opus is told about the chapter it
+ * writes (chapterOutline). Tee tiivistelmä left for the request layer in the
+ * long-manuscript stage P2 (summaryPass.js).
  *
  * Pure functions, no DOM (test/services/oldPaths.test.js).
  */
@@ -17,6 +19,8 @@
 const { AI_OFF_SENTENCE } = require('../format.fi.js');
 const { reasonText } = require('./aiClient.js');
 const { relocateTarget } = require('../../editor/suggestionModel.js');
+const { readSummary, summarySource, summaryText, proposedSummary } = require('../project/chapterSummary.js');
+const { stripTodos } = require('./contextBuilder.js');
 
 /**
  * The reason in '<Toiminto> epäonnistui: <syy>.' (menu spec B.12): one trailing
@@ -146,36 +150,56 @@ function answerLanguageRule(language, fixed) {
   return `Write every free-text value in ${name}, names as they are. Keep the JSON keys${values} exactly as given above, in English.`;
 }
 
-// Tee tiivistelmä's line under the summary (menu spec C.4 row 26; lead decision of the final pass)
-const SUMMARY_NOTES = {
-  onCard: 'Se näkyy myös luvun kortissa korttinäkymässä.',
-  ownKept: 'Luvun kortissa korttinäkymässä näkyy edelleen oma tiivistelmäsi, joten tämä näkyy vain tässä.'
-};
-
-/** The author's own summary of a chapter (typed in Luvun tiedot or imported), or ''. */
+/**
+ * The author's own summary of a chapter, or ''. One rule says whose a summary is, the one the
+ * Luku tab shows (summarySource in chapterSummary.js): a summary in `synopsis` alone is the
+ * author's too (typed in the chapter form before `synopsisManual` was written, or made by the
+ * MCP server). `synopsisManual` holds only words the author typed or imported, so a text
+ * there is the author's whatever the other fields say.
+ */
 function ownSummary(chapter) {
-  const own = chapter && typeof chapter.synopsisManual === 'string' ? chapter.synopsisManual : '';
-  return own.trim() ? own : '';
+  const manual = chapter && typeof chapter.synopsisManual === 'string' ? chapter.synopsisManual : '';
+  if (manual.trim()) return manual;
+  return summarySource(chapter) === 'own' ? summaryText(chapter) : '';
 }
 
 /**
- * The fields Analysoi luku and Tee tiivistelmä write (menu spec W22): the AI
- * summary always goes to `synopsisAI`; `synopsis`, which the card and the split
- * view's summaries show, keeps the author's own summary when there is one.
+ * The fields Analysoi luku writes (menu spec W22), to be spread over the chapter. The author's
+ * own summary stays the summary in use; the AI summary then goes to `synopsisAI` only, and
+ * not even there while a proposal of Tee tiivistelmä waits for the author's decision (the
+ * proposal is not swapped for another text behind the author's back). Without an own summary
+ * the AI summary becomes the summary in use, and a proposal that waited is over: the flag is
+ * cleared, so the text now in use never comes back as a proposal of itself. `synopsisSource`
+ * says whose the summary in use is (chapterSummary.js). An analysis that brought no summary
+ * writes nothing.
  */
 function summaryFields(chapter, aiSummary) {
-  return { synopsisAI: aiSummary, synopsis: ownSummary(chapter) || aiSummary };
+  if (typeof aiSummary !== 'string' || !aiSummary.trim()) return {};
+  const own = ownSummary(chapter);
+  if (own && proposedSummary(chapter)) return { synopsis: own, synopsisSource: 'own' };
+  const fields = own
+    ? { synopsisAI: aiSummary, synopsis: own, synopsisSource: 'own' }
+    : { synopsisAI: aiSummary, synopsis: aiSummary, synopsisSource: 'ai' };
+  if (chapter && chapter.synopsisAIPending === true) fields.synopsisAIPending = false;
+  return fields;
 }
 
 /**
- * The line under a finished Tee tiivistelmä: the summary is on the card too,
- * or, when the author's own summary keeps its place there, only in the result.
+ * What Magnum Opus is told about the chapter it writes, in the shape
+ * BatchProcessor.buildGenerationPrompt reads: the title, the summary in use
+ * and the author's notes, without [TODO: …] notes. One chapter and the
+ * whole-book run both build it here, so the prompt reads the field the app
+ * writes. (Before, one passed the bare title and the other a field `outline`
+ * the prompt never read: the model got neither title nor summary.)
+ * @returns {{ title: string, synopsis: string, notes: string }}
  */
-function summaryNote(chapter) {
-  return ownSummary(chapter) ? SUMMARY_NOTES.ownKept : SUMMARY_NOTES.onCard;
+function chapterOutline(chapter) {
+  const text = (value) => (typeof value === 'string' ? stripTodos(value).trim() : '');
+  const given = chapter && typeof chapter === 'object' ? chapter : {};
+  return { title: text(given.title), synopsis: text(readSummary(given)), notes: text(given.notes) };
 }
 
 module.exports = {
   failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText,
-  answerLanguageRule, SUMMARY_NOTES, ownSummary, summaryFields, summaryNote
+  answerLanguageRule, ownSummary, summaryFields, chapterOutline
 };

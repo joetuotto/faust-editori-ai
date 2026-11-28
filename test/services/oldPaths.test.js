@@ -6,13 +6,16 @@
 // (contracts.md rule 16), and the guard that sends an old path's result back to the text it was
 // made for (I-03 step 8, R-18, R-19; contracts.md 10.2, 11.2 C and rule 14). Final pass, package E:
 // the answer language of the old prompts (T-096, menu spec D.7) and the summary next to the
-// author's own with Tee tiivistelmä's line about the card (T-010).
+// author's own (T-010). Long-manuscript stages P1 and P2: what Magnum Opus is told about the chapter it
+// writes (chapterOutline), and Tee tiivistelmä's old path is gone (summaryPass.js has the new one).
 const fs = require('fs');
 const path = require('path');
 const {
   failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText,
-  answerLanguageRule, SUMMARY_NOTES, ownSummary, summaryFields, summaryNote
+  answerLanguageRule, ownSummary, summaryFields, chapterOutline
 } = require('../../src/services/ai/oldPaths');
+const oldPaths = require('../../src/services/ai/oldPaths');
+const BatchProcessor = require('../../src/services/ai/BatchProcessor');
 
 const WIRE = 'Kehotteessa on tekstiä luvusta ”Saapuminen”, joka on merkitty Ei tekoälylle (”Laiturilla ei ollut ketään, vain lumi, j…”). Mitään ei lähetetty.';
 
@@ -172,7 +175,7 @@ describe('the old-path guard (voice editing, Hybrid rewrite, Liminal Engine)', (
     const open = body('openProject');
     expect(open).toMatch(/resetCharacterBuilder\(\);\s*setShowCharacterBuilder\(false\);\s*castPlanRunRef\.current \+= 1;\s*setShowCastPlanDialog\(false\);\s*setSelectedCharacter\(null\);\s*setCharacterSheetMode\('list'\);/);
     // Its question (Hylätäänkö keskeneräinen hahmo?) goes too, answered as its cancel; never the recovery question
-    expect(open).toMatch(/setConfirmRequest\(prev => \{\s*if \(!prev \|\| prev\.requireChoice\) return prev;\s*prev\.resolve\(false\);\s*return null;\s*\}\);\s*setProject\(data\);/);
+    expect(open).toMatch(/setConfirmRequest\(prev => \{\s*if \(!prev \|\| prev\.requireChoice\) return prev;\s*prev\.resolve\(false\);\s*return null;\s*\}\);\s*(?:\/\/[^\n]*\n\s*)?setProject\(data, \{ opened: true \}\);/);
     // The builder's reset makes a running request's number stale, as Peruuta does
     expect(body('resetCharacterBuilder')).toContain('builderRunRef.current += 1;');
   });
@@ -225,10 +228,10 @@ describe('answerLanguageRule: the old prompts ask for free text in the project l
     const cast = appBody('analyzeCast');
     expect(cast).toMatch(/\}\n\n\$\{answerLanguageRule\(project\.language, \[\]\)\}`;/);
     expect(cast).toContain('"type": "the character type exactly as written above"');
-    // 🜍 Tee tiivistelmä: a plain answer in the project language, no fixed Finnish
-    const summary = appBody('generateSynopsis');
-    expect(summary).toMatch(/Return ONLY the summary, no extra text\. \$\{answerLanguageRule\(project\.language\)\}`;/);
-    expect(summary).not.toContain('(in Finnish)');
+    // 🜍 Tee tiivistelmä left the old paths in stage P2: its request is built by the context builder,
+    // whose language rule decides the answer's language (test/services/summaryPass.test.js)
+    expect(APP).not.toContain('generateSynopsis');
+    expect(APP).not.toContain('Summarize this chapter');
     // Uusi hahmo: the questions and the profile
     const questions = appBody('generateCharacterQuestions');
     expect(questions).toMatch(/\}\n\n\$\{answerLanguageRule\(project\.language, \['category'\]\)\}`;/);
@@ -237,12 +240,12 @@ describe('answerLanguageRule: the old prompts ask for free text in the project l
     );
   });
 
-  test('☿ analysis, 🜍 summary and ⚗ quick check read the chapter without the author\'s [TODO: …] notes (report section 5)', () => {
+  test('☿ analysis and ⚗ quick check read the chapter without the author\'s [TODO: …] notes (report section 5)', () => {
     // Final-pass review: a Pika-arvio commented on a note; the new paths strip them through the context builder
+    // (🜍 Tee tiivistelmä is one of them since stage P2: plainView in summaryPass.js)
     expect(appBody('analyzeChapterContent')).toContain('TEXT:\n${stripTodos(chapter.content)}\n');
-    expect(appBody('generateSynopsis')).toContain('Summarize this chapter in 2-3 sentences:\n\n${stripTodos(chapter.content)}\n');
     expect(appBody('quickQualityCheck')).toContain('${stripTodos(chapter.content).substring(0, 2000)}...');
-    ['analyzeChapterContent', 'generateSynopsis', 'quickQualityCheck'].forEach(name => {
+    ['analyzeChapterContent', 'quickQualityCheck'].forEach(name => {
       expect(appBody(name)).not.toMatch(/\$\{chapter\.content(\.substring\([^)]*\))?\}/);
     });
     expect(APP).toMatch(/import \{[^}]*\bstripTodos\b[^}]*\} from '\.\/src\/services\/ai\/contextBuilder\.js';/);
@@ -265,44 +268,225 @@ describe('answerLanguageRule: the old prompts ask for free text in the project l
   });
 });
 
-describe('the AI summary next to the author\'s own, and Tee tiivistelmä\'s line (T-010)', () => {
+describe('the AI summary of Analysoi luku next to the author\'s own (T-010)', () => {
   const own = { id: 'a', synopsis: 'Oma tiivistelmä.', synopsisManual: 'Oma tiivistelmä.', synopsisAI: '' };
   const imported = { id: 'b', synopsis: 'Tuotu Scrivenerista.', synopsisManual: 'Tuotu Scrivenerista.' };
   const none = { id: 'c', synopsis: 'Edellinen tekoälyn tiivistelmä.', synopsisManual: '', synopsisAI: 'Edellinen tekoälyn tiivistelmä.' };
 
-  test('the words: on the card, or only here when the author\'s own keeps its place there', () => {
-    expect(SUMMARY_NOTES).toEqual({
-      onCard: 'Se näkyy myös luvun kortissa korttinäkymässä.',
-      ownKept: 'Luvun kortissa korttinäkymässä näkyy edelleen oma tiivistelmäsi, joten tämä näkyy vain tässä.'
-    });
-  });
-
-  test('an own or imported summary stays on the card; the note says so', () => {
+  test('an own or imported summary stays the summary in use', () => {
     [own, imported].forEach(chapter => {
-      expect(summaryFields(chapter, 'Tekoälyn tiivistelmä.')).toEqual({ synopsisAI: 'Tekoälyn tiivistelmä.', synopsis: chapter.synopsisManual });
-      expect(summaryNote(chapter)).toBe(SUMMARY_NOTES.ownKept);
+      expect(summaryFields(chapter, 'Tekoälyn tiivistelmä.')).toEqual({ synopsisAI: 'Tekoälyn tiivistelmä.', synopsis: chapter.synopsisManual, synopsisSource: 'own' });
     });
   });
 
-  test('without one the AI summary goes on the card and the note says it is there too', () => {
+  test('without one the AI summary is the summary in use', () => {
     [none, { id: 'd' }, { id: 'e', synopsisManual: '   ' }, { id: 'f', synopsisManual: 5 }, null].forEach(chapter => {
       expect(ownSummary(chapter)).toBe('');
-      expect(summaryFields(chapter, 'Tekoälyn tiivistelmä.')).toEqual({ synopsisAI: 'Tekoälyn tiivistelmä.', synopsis: 'Tekoälyn tiivistelmä.' });
-      expect(summaryNote(chapter)).toBe(SUMMARY_NOTES.onCard);
+      expect(summaryFields(chapter, 'Tekoälyn tiivistelmä.')).toEqual({ synopsisAI: 'Tekoälyn tiivistelmä.', synopsis: 'Tekoälyn tiivistelmä.', synopsisSource: 'ai' });
     });
   });
 
-  test('both writers use the fields, and the note travels from generateSynopsis to the notification and the popover', () => {
+  test('the Luku tab names the summary right after Analysoi luku, also while a proposal of Tee tiivistelmä waited', () => {
+    const { summarySource, proposedSummary, readSummary } = require('../../src/services/project/chapterSummary');
+    const waiting = { id: 'g', synopsis: '', synopsisManual: '', synopsisAI: 'Ehdotus.', synopsisAIPending: true };
+    const analysed = { ...waiting, ...summaryFields(waiting, 'Analyysin tiivistelmä.') };
+    expect(readSummary(analysed)).toBe('Analyysin tiivistelmä.');
+    expect(summarySource(analysed)).toBe('ai');
+    expect(proposedSummary(analysed)).toBe('');
+    const kept = { ...own, synopsisAI: 'Ehdotus.', synopsisAIPending: true };
+    const analysedOwn = { ...kept, ...summaryFields(kept, 'Analyysin tiivistelmä.') };
+    expect(readSummary(analysedOwn)).toBe('Oma tiivistelmä.');
+    expect(summarySource(analysedOwn)).toBe('own');
+  });
+
+  // Review C-01: the Luku tab calls a summary in `synopsis` alone Oma tiivistelmä, so Analysoi luku keeps it
+  describe('one rule for whose the summary is: the one the Luku tab shows', () => {
+    const { summarySource, readSummary, proposedSummary, withProposal, withOwnSummary } = require('../../src/services/project/chapterSummary');
+    const typedBefore = { id: 'h', synopsis: 'Kirjoittajan oma.', synopsisManual: '', synopsisAI: '' };
+    const fromMcp = { id: 'i', title: 'Luku', synopsis: 'MCP-palvelimen kautta tehty luku.', content: 'Teksti.' };
+    const besideOldAI = { id: 'j', synopsis: 'Kirjoittajan oma.', synopsisAI: 'Vanha tekoälyn tiivistelmä.' };
+
+    test('a summary stored in `synopsis` alone is the author\'s own, and Analysoi luku does not replace it', () => {
+      [typedBefore, fromMcp, besideOldAI].forEach(chapter => {
+        expect(summarySource(chapter)).toBe('own');
+        expect(ownSummary(chapter)).toBe(chapter.synopsis);
+        const fields = summaryFields(chapter, 'Tekoälyn tiivistelmä.');
+        expect(fields).toEqual({ synopsisAI: 'Tekoälyn tiivistelmä.', synopsis: chapter.synopsis, synopsisSource: 'own' });
+        const analysed = { ...chapter, ...fields };
+        expect(readSummary(analysed)).toBe(chapter.synopsis);
+        expect(summarySource(analysed)).toBe('own');
+        // The AI text is beside it, not in use and not a proposal
+        expect(analysed.synopsisAI).toBe('Tekoälyn tiivistelmä.');
+        expect(proposedSummary(analysed)).toBe('');
+      });
+    });
+
+    test('the reviewer\'s case: `own` before the analysis and `own` after it, with the same text', () => {
+      const ch = { id: 'a', synopsis: 'Kirjoittajan oma.', synopsisManual: '', synopsisAI: '' };
+      const after = { ...ch, ...summaryFields(ch, 'Tekoälyn.') };
+      expect([summarySource(ch), summarySource(after), readSummary(after)]).toEqual(['own', 'own', 'Kirjoittajan oma.']);
+    });
+
+    test('a summary the app says is the AI\'s is replaced by the new AI summary', () => {
+      const accepted = { id: 'k', synopsis: 'Käyttöön otettu.', synopsisManual: '', synopsisAI: 'Käyttöön otettu.', synopsisSource: 'ai' };
+      [none, accepted, { id: 'l', synopsisAI: 'Vanhan tiedoston tekoälytiivistelmä.' }].forEach(chapter => {
+        expect(summarySource(chapter)).toBe('ai');
+        expect(ownSummary(chapter)).toBe('');
+        expect(readSummary({ ...chapter, ...summaryFields(chapter, 'Uusi tekoälyn tiivistelmä.') })).toBe('Uusi tekoälyn tiivistelmä.');
+      });
+    });
+
+    test('the author\'s words in synopsisManual come back into use, as before, when an old write left another text in synopsis', () => {
+      const overwritten = { id: 'm', synopsis: 'Tekoälyn vanha.', synopsisManual: 'Oma.', synopsisAI: 'Tekoälyn vanha.' };
+      expect(ownSummary(overwritten)).toBe('Oma.');
+      expect(summaryFields(overwritten, 'Uusi.')).toEqual({ synopsisAI: 'Uusi.', synopsis: 'Oma.', synopsisSource: 'own' });
+    });
+
+    // Review C-03
+    test('no own summary and a waiting proposal: the analysis\'s text is in use and never comes back as a proposal', () => {
+      let ch = withProposal({ id: 'a' }, 'Ehdotus P.', '2026-11-28T10:00:00.000Z');
+      expect(proposedSummary(ch)).toBe('Ehdotus P.');
+      const fields = summaryFields(ch, 'Analyysi A.');
+      expect(fields).toEqual({ synopsisAI: 'Analyysi A.', synopsis: 'Analyysi A.', synopsisSource: 'ai', synopsisAIPending: false });
+      ch = { ...ch, ...fields };
+      expect(readSummary(ch)).toBe('Analyysi A.');
+      expect(proposedSummary(ch)).toBe('');
+      // The author edits the summary: nothing is offered, and the edited text is the author's
+      ch = withOwnSummary(ch, 'Analyysi A, korjattu.');
+      expect(proposedSummary(ch)).toBe('');
+      expect(readSummary(ch)).toBe('Analyysi A, korjattu.');
+      expect(summarySource(ch)).toBe('own');
+    });
+
+    test('an own summary and a waiting proposal: the analysis leaves both as they are', () => {
+      [own, typedBefore].forEach(chapter => {
+        const waiting = withProposal(chapter, 'Ehdotus P.', '2026-11-28T10:00:00.000Z');
+        const fields = summaryFields(waiting, 'Analyysi A.');
+        expect(fields).toEqual({ synopsis: chapter.synopsis, synopsisSource: 'own' });
+        const analysed = { ...waiting, ...fields };
+        expect(analysed.synopsisAI).toBe('Ehdotus P.');
+        expect(analysed.synopsisAIAt).toBe('2026-11-28T10:00:00.000Z');
+        expect(proposedSummary(analysed)).toBe('Ehdotus P.');
+        expect(readSummary(analysed)).toBe(chapter.synopsis);
+        expect(summarySource(analysed)).toBe('own');
+      });
+    });
+
+    test('a pending flag with nothing to decide does not keep the AI text out, and the flag is cleared', () => {
+      const flagged = { ...own, synopsisAI: 'Oma tiivistelmä.', synopsisAIPending: true };
+      expect(proposedSummary(flagged)).toBe('');
+      expect(summaryFields(flagged, 'Analyysi A.')).toEqual({ synopsisAI: 'Analyysi A.', synopsis: 'Oma tiivistelmä.', synopsisSource: 'own', synopsisAIPending: false });
+    });
+
+    test('an analysis without a summary writes nothing: a summary in use is never replaced by nothing', () => {
+      [undefined, null, '', '   ', 5, {}].forEach(missing => {
+        [own, typedBefore, none, { id: 'n' }].forEach(chapter => expect(summaryFields(chapter, missing)).toEqual({}));
+      });
+    });
+  });
+
+  test('Analysoi luku writes the fields; Tee tiivistelmä\'s old path and its line about the card are gone (stage P2)', () => {
     expect(appBody('analyzeChapterContent')).toContain('...summaryFields(ch, analysis.synopsis),');
-    const summary = appBody('generateSynopsis');
-    expect(summary).toContain('{ ...ch, ...summaryFields(ch, synopsis) }');
-    expect(summary).toMatch(/const live = \(projectRef\.current \|\| project\)\.structure\.find\(ch => ch\.id === chapterId\);/);
-    expect(summary).toContain('return { synopsis, note: summaryNote(live) };');
-    expect(appBody('runSummary')).toContain("showSigilResult({ kind: 'summary', chapterId, synopsis: result.synopsis, note: result.note });");
-    expect(appBody('showSigilResult')).toContain("detail: result.synopsis + '\\n\\n' + result.note,");
-    expect(APP).toContain("e('div', { className: 'faust-meta' }, sigilResult.note)");
-    // The sentence has one home: the module
+    expect(APP).not.toContain('generateSynopsis');
+    expect(APP).not.toContain('summaryNote');
+    expect(oldPaths.summaryNote).toBeUndefined();
+    expect(oldPaths.SUMMARY_NOTES).toBeUndefined();
     expect(APP).not.toContain('Se näkyy myös luvun kortissa');
     expect(APP).not.toMatch(/synopsis: ch\.synopsisManual \|\|/);
+  });
+});
+
+describe('Magnum Opus is told the chapter\'s title, summary and notes (long-manuscript stage P1)', () => {
+  const project = {
+    title: 'Lumen alla',
+    language: 'fi',
+    targets: { totalWords: 80000 },
+    ai: { currentMode: 'production', modes: { production: { temperature: 0.7, maxTokens: 4096 } } },
+    characters: [],
+    structure: []
+  };
+  const chapter = {
+    id: 'c3',
+    title: 'Talo mäellä',
+    synopsis: 'Aino löytää isän työhuoneesta lukitun lippaan. [TODO: tarkista vuosi]',
+    synopsisManual: 'Aino löytää isän työhuoneesta lukitun lippaan. [TODO: tarkista vuosi]',
+    notes: '  Yö, pakkasta. Äidin kirje jää avaamatta.  '
+  };
+
+  test('chapterOutline: the title, the summary in use and the notes, without [TODO: …] notes', () => {
+    expect(chapterOutline(chapter)).toEqual({
+      title: 'Talo mäellä',
+      synopsis: 'Aino löytää isän työhuoneesta lukitun lippaan.',
+      notes: 'Yö, pakkasta. Äidin kirje jää avaamatta.'
+    });
+  });
+
+  test('the summary is the one in use: an older file\'s AI summary counts, a proposal that waits does not', () => {
+    expect(chapterOutline({ title: 'Luku', synopsis: '', synopsisAI: 'Koneen tiivistelmä.' }).synopsis).toBe('Koneen tiivistelmä.');
+    expect(chapterOutline({ title: 'Luku', synopsis: '', synopsisAI: 'Ehdotus.', synopsisAIPending: true }).synopsis).toBe('');
+    expect(chapterOutline({ title: 'Luku', synopsis: 'Oma.', synopsisAI: 'Ehdotus.', synopsisAIPending: true }).synopsis).toBe('Oma.');
+  });
+
+  test('a chapter without fields, or no chapter, gives empty strings', () => {
+    expect(chapterOutline({})).toEqual({ title: '', synopsis: '', notes: '' });
+    expect(chapterOutline(null)).toEqual({ title: '', synopsis: '', notes: '' });
+    expect(chapterOutline({ title: 5, notes: null })).toEqual({ title: '', synopsis: '', notes: '' });
+  });
+
+  test('the prompt BatchProcessor builds from it names the chapter and carries its summary and notes', () => {
+    const processor = new BatchProcessor({}, project, null, null, null);
+    const prompt = processor.buildGenerationPrompt(chapterOutline(chapter), 2, '');
+    expect(prompt).toContain('CHAPTER 3: Talo mäellä\n');
+    expect(prompt).toContain('Synopsis: Aino löytää isän työhuoneesta lukitun lippaan.\n');
+    expect(prompt).toContain('Notes: Yö, pakkasta. Äidin kirje jää avaamatta.\n');
+    expect(prompt).not.toContain('undefined');
+    expect(prompt).not.toContain('TODO');
+    // What the old call sites gave the prompt: a bare title, and an object whose summary sat in `outline`
+    expect(processor.buildGenerationPrompt('Talo mäellä', 2, '')).toContain('CHAPTER 3: undefined');
+    expect(processor.buildGenerationPrompt({ title: 'Talo mäellä', outline: 'Tiivistelmä.' }, 2, '')).not.toContain('Tiivistelmä.');
+  });
+
+  test('both commands hand the processor that shape', () => {
+    expect(appBody('generateChapter')).toMatch(/batchProcessorRef\.current\.generateChapter\(\s*chapterOutline\(chapter\),\s*chapterIndex,\s*project\.ai\.currentMode\s*\)/);
+    expect(appBody('generateAllChapters')).toContain('const outlineChapters = plan.lent.structure.map(chapterOutline);');
+    expect(APP).not.toMatch(/outline: ch\.synopsis/);
+    expect(APP).not.toMatch(/generateChapter\(\s*chapter\.title,/);
+  });
+
+  test('the whole-book run reads no summary of a chapter marked "Ei tekoälylle"', () => {
+    const book = {
+      structure: [
+        { id: 'a', title: 'Yksi', content: 'x', synopsis: 'Ensimmäinen.' },
+        { id: 'b', title: 'Kaksi', content: 'y', synopsis: 'Suojattu.', synopsisManual: 'Suojattu.', noAI: true }
+      ]
+    };
+    const outlines = bookRunPlan(book).lent.structure.map(chapterOutline);
+    expect(outlines[0].synopsis).toBe('Ensimmäinen.');
+    expect(outlines[1]).toEqual({ title: 'Kaksi', synopsis: '', notes: '' });
+  });
+});
+
+describe('Kirjoita kaikki luvut… is not reachable (owner\'s decision 2.3 of the long-manuscript plan)', () => {
+  const ELECTRON = fs.readFileSync(path.join(__dirname, '..', '..', 'electron.js'), 'utf8');
+
+  test('the switch is off in both files', () => {
+    expect(APP).toMatch(/^const BOOK_RUN_SHOWN = false;$/m);
+    expect(ELECTRON).toMatch(/^const BOOK_RUN_SHOWN = false;$/m);
+  });
+
+  test('the menu item, the button and the menu action all stand behind it', () => {
+    expect(ELECTRON).toContain("...(BOOK_RUN_SHOWN ? [item('Kirjoita kaikki luvut…', 'magnum-opus-all')] : [])");
+    expect(ELECTRON.match(/magnum-opus-all/g)).toHaveLength(1);
+    expect(APP).toContain("case 'magnum-opus-all': if (BOOK_RUN_SHOWN) askAndGenerateAllChapters(); break;");
+    // The one button that offers it, and no other caller of the question or of the run
+    expect(APP).toMatch(/BOOK_RUN_SHOWN && e\('button', \{\s*className: 'faust-btn faust-btn--block',\s*style: \{ marginTop: 'var\(--sp-2\)' \},\s*onClick: \(\) => askAndGenerateAllChapters\(\),/);
+    expect(APP.match(/askAndGenerateAllChapters\(\)/g)).toHaveLength(2);
+    expect(APP.match(/\bgenerateAllChapters\(\)/g)).toHaveLength(1);
+    expect(APP.match(/'Kirjoita kaikki luvut…'/g)).toHaveLength(1);
+  });
+
+  test('the code of the run is still there for stage P8 to remove', () => {
+    expect(APP).toContain('const askAndGenerateAllChapters = async () => {');
+    expect(APP).toContain('const generateAllChapters = async () => {');
   });
 });

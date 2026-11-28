@@ -198,7 +198,8 @@ function followBookmarks(bookmarks, before, chapter, edit) {
  * tilannekuva, a new mark), a new chapter (an import) and a chapter whose text did not change are
  * returned as they are. The same holds for `bookmarks`, the one list of the project: where the
  * update left it as it was, the bookmarks of every chapter whose text changed are mapped; a list
- * the update set itself (a new or removed bookmark, another project) is kept.
+ * the update set itself (a new or removed bookmark, another project) is kept. Chapters are found
+ * by id, and the chapters under a chapter (`children`) are followed like the top-level ones.
  *
  * @param {object} prev the project before the update
  * @param {object} next the project the update made (not changed; returned as it is when nothing moved)
@@ -232,29 +233,53 @@ function followed(prev, next, edit) {
     : null;
   let bookmarks = kept;
   let byId = null;
-  let structure = null;
-  for (let index = 0; index < after.length; index++) {
-    const chapter = after[index];
-    let old = before[index];
-    if (!chapter || old === chapter) continue;
-    if (!old || old.id !== chapter.id) {
-      // The chapters were reordered, added or removed: find this one by its id
-      if (!byId) byId = new Map(before.filter(Boolean).map(item => [item.id, item]));
-      old = byId.get(chapter.id);
-      if (!old || old === chapter) continue;
+  // One list of chapters against the same list before the update; a chapter under another chapter
+  // (children) is followed the same way. The same array when nothing in it moved.
+  const walk = (list, oldList) => {
+    let out = null;
+    for (let index = 0; index < list.length; index++) {
+      const chapter = list[index];
+      let old = Array.isArray(oldList) ? oldList[index] : undefined;
+      if (!chapter || old === chapter) continue;
+      if (!old || old.id !== chapter.id) {
+        // The chapters were reordered, added or removed: find this one by its id, wherever it stood
+        if (!byId) byId = new Map(everyChapter(before).map(item => [item.id, item]));
+        old = byId.get(chapter.id);
+        if (!old || old === chapter) continue;
+      }
+      const known = edit && edit.chapterId === chapter.id ? edit : null;
+      if (bookmarks) bookmarks = followBookmarks(bookmarks, old, chapter, known);
+      let followed = followChapter(old, chapter, known);
+      if (Array.isArray(chapter.children) && chapter.children.length > 0 && chapter.children !== old.children) {
+        const children = walk(chapter.children, old.children);
+        if (children !== chapter.children) followed = { ...followed, children };
+      }
+      if (followed === chapter) continue;
+      if (!out) out = list.slice();
+      out[index] = followed;
     }
-    const known = edit && edit.chapterId === chapter.id ? edit : null;
-    if (bookmarks) bookmarks = followBookmarks(bookmarks, old, chapter, known);
-    const followed = followChapter(old, chapter, known);
-    if (followed === chapter) continue;
-    if (!structure) structure = after.slice();
-    structure[index] = followed;
-  }
-  if (!structure && bookmarks === kept) return next;
+    return out || list;
+  };
+  const structure = walk(after, before);
+  if (structure === after && bookmarks === kept) return next;
   const moved = { ...next };
-  if (structure) moved.structure = structure;
+  if (structure !== after) moved.structure = structure;
   if (bookmarks !== kept) moved.bookmarks = bookmarks;
   return moved;
+}
+
+// Every chapter of a structure, children after their parent
+function everyChapter(structure) {
+  const items = [];
+  const walk = (list) => {
+    for (const item of Array.isArray(list) ? list : []) {
+      if (!item || typeof item !== 'object') continue;
+      items.push(item);
+      walk(item.children);
+    }
+  };
+  walk(structure);
+  return items;
 }
 
 module.exports = {

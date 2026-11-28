@@ -245,7 +245,11 @@ export function ContextRow(props) {
         }),
         rowWords(item.label, count(item.chars, 'merkki'), true))),
       part.id === 'summaries' && skipped.length > 0 && e('div', { className: 'faust-field__hint' },
-        `Ei tekoälylle merkityt luvut jätettiin pois: ${skipped.join(', ')}.`)
+        `Ei tekoälylle merkityt luvut jätettiin pois: ${skipped.join(', ')}.`),
+      // A summary that is older than its chapter's text carries the word after its label (the builder writes it):
+      // the line under the row says what the word means
+      ((Array.isArray(part.staleChapters) && part.staleChapters.length > 0) || part.stale === true) && !off &&
+        e('div', { className: 'faust-field__hint' }, MESSAGES.staleSummary)
     );
   };
 

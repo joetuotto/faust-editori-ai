@@ -15,6 +15,7 @@
 
 const { countWords } = require('../../editor/textTools.js');
 const { buildSnapshot } = require('./snapshots.js');
+const { stampImported } = require('./chapterTimes.js');
 const { formatCount, pendingWords } = require('../format.fi.js');
 
 const UNTITLED = 'Nimetön luku';
@@ -380,7 +381,8 @@ function applyImport(project, selection, docs, { now = new Date() } = {}) {
   const takeSnapshot = !blank && (replace || selection.snapshot !== false);
 
   const kept = replace || !Array.isArray(project.structure) ? [] : project.structure;
-  const structure = [...kept, ...docs.map((doc, position) => ({ ...doc, order: kept.length + position }))];
+  // The imported text and its summary are of this moment (textModified, synopsisAt: chapterTimes.js)
+  const structure = [...kept, ...docs.map((doc, position) => stampImported({ ...doc, order: kept.length + position }, now))];
   const snapshots = Array.isArray(project.snapshots) ? project.snapshots : [];
 
   return {

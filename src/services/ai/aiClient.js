@@ -642,6 +642,8 @@ function createAIClient(deps = {}) {
         instruction,
         provider: result.provider || '',
         model: result.model,
+        // The role the caller asked with: the log shows which of the author's model choices served the request
+        role: ROLES.includes(opts.role) ? opts.role : null,
         outcome,
         reason,
         stopReason: result.stopReason,
