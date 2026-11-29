@@ -1,9 +1,10 @@
 /** @jest-environment node */
 // Stage I-02 in the main process: electron.js loaded with a fake Electron, a fake SDK client and
 // a temporary userData folder. dotenv is replaced, so no .env file is read. Checked here: keys come
-// back only as booleans (A-L11), "Tekoäly pois" and "Pysäytä tekoäly" in the menu (R-6) and in
-// the old handlers, the "Ei tekoälylle" wire guard on the old and the new path (E-7), the Claude
-// direct wrapper (no temperature, the model field decides) and the thinking handler's removal.
+// back only as booleans (A-L11), "Tekoäly pois" and "Pysäytä tekoäly" in the menu (R-6) and on
+// the request layer, the "Ei tekoälylle" wire guard (E-7), the Claude direct wrapper (no temperature,
+// the model field decides) and the removal of the thinking handler and, in the long-manuscript stage
+// P11, of the old handlers claude-api and claude-api-stream and the old chat memory's two channels.
 
 const fs = require('fs');
 const os = require('os');
@@ -87,12 +88,8 @@ const submenu = (template, label) => (template.find(item => item.label === label
 const labels = (items) => items.filter(item => item.type !== 'separator').map(item => item.label);
 const aiSubmenu = () => submenu(submenu(lastMenu(), 'Työkalut'), 'Tekoäly');
 
-// A create call that answers with text, or waits until its signal aborts
+// A create call that answers with text
 const answer = (text) => async () => ({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 }, model: 'm' });
-const hangUntilAborted = () => (_params, opts) => new Promise((resolve, reject) => {
-  const { APIUserAbortError } = jest.requireActual('@anthropic-ai/sdk');
-  opts.signal.addEventListener('abort', () => reject(new APIUserAbortError()));
-});
 
 beforeAll(() => {
   for (const name of ENV_NAMES) { savedEnv[name] = process.env[name]; delete process.env[name]; }
@@ -148,6 +145,19 @@ describe('keys and settings (A-L11, A-L12)', () => {
     const preload = fs.readFileSync(path.join(__dirname, '..', '..', 'preload.js'), 'utf8');
     expect(preload).not.toMatch(/claudeAPIThinking|saveApiKeys/);
   });
+
+  // Long-manuscript stage P11: every caller is on the request layer, so the old handlers and the old chat memory go
+  test('the old handlers claude-api and claude-api-stream and the chat memory channels are gone; ai:request stays', () => {
+    for (const channel of ['claude-api', 'claude-api-stream', 'chat:load-memory', 'chat:save-memory']) {
+      expect([channel, mockState.handlers[channel]]).toEqual([channel, undefined]);
+    }
+    expect(typeof mockState.handlers['ai:request']).toBe('function');
+    expect(typeof mockState.handlers['ai:cancel']).toBe('function');
+    expect(typeof mockState.handlers['ai:test-provider']).toBe('function');
+    const preload = fs.readFileSync(path.join(__dirname, '..', '..', 'preload.js'), 'utf8');
+    expect(preload).not.toMatch(/claudeAPI|claudeAPIStream|claude-api|claude-stream-chunk|loadChatMemory|saveChatMemory|chat:load-memory|chat:save-memory/);
+    expect(preload).toContain("return ipcRenderer.invoke('ai:request', request).finally(() => aiChunkHandlers.delete(id));");
+  });
 });
 
 describe('Tekoäly pois and Pysäytä tekoäly in the menu (R-6, A-L18)', () => {
@@ -170,15 +180,11 @@ describe('Tekoäly pois and Pysäytä tekoäly in the menu (R-6, A-L18)', () => 
     expect(labels(submenu(lastMenu(), 'Näytä'))).not.toContain('Keskustelu');
   });
 
-  test('the old handlers refuse while the switch is on, and no client is made', async () => {
+  test('the request layer refuses while the switch is on, and no client is made', async () => {
     await invoke('keys:set', { name: 'CHERRY_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'cherry', model: 'p:model-a' });
     await invoke('prefs:set', { aiOff: true });
     const made = mockState.clients.length;
-    expect(await invoke('claude-api', { prompt: 'Hei' })).toEqual({ success: false, error: 'Tekoäly pois -asetus on päällä.' });
-    const stream = await invoke('claude-api-stream', { prompt: 'Hei' });
-    expect(stream).toEqual({ success: false, error: 'Tekoäly pois -asetus on päällä.' });
-    expect(mockState.sent).toContainEqual(['claude-stream-chunk', { error: 'Tekoäly pois -asetus on päällä.', type: 'error' }]);
     const request = await invoke('ai:request', { id: 'r1', messages: [{ role: 'user', content: 'Hei' }], maxTokens: 10 });
     expect(request.error).toMatchObject({ code: 'ai_off', message: 'Tekoäly pois -asetus on päällä.' });
     expect(mockState.clients.length).toBe(made);
@@ -195,52 +201,56 @@ describe('the "Ei tekoälylle" wire guard (E-7)', () => {
     mockState.listeners['ai:set-protected'](null, [{ title: 'Salainen luku', text: paragraph }]);
   });
 
-  test('a sentence from inside a protected paragraph is refused on the old path with the chapter and the snippet', async () => {
+  test('a sentence from inside a protected paragraph is refused with the chapter and the snippet', async () => {
     const sentence = 'Toinen lause kertoo, että Aino käveli pitkin hiljaista rantaa';
-    const result = await invoke('claude-api', { prompt: `Käyttäjä kysyy: ${sentence}. Mitä tästä ajattelet?` });
-    expect(result.success).toBe(false);
-    expect(result.error).toMatch(/^Kehotteessa on tekstiä luvusta ”Salainen luku”, joka on merkitty Ei tekoälylle \(”Toinen lause kertoo, .{0,40}…”\)\. Mitään ei lähetetty\.$/);
+    const result = await invoke('ai:request', { id: 'r2a', messages: [{ role: 'user', content: `Käyttäjä kysyy: ${sentence}. Mitä tästä ajattelet?` }], maxTokens: 10 });
+    expect(result.ok).toBe(false);
+    expect(result.error.code).toBe('protected');
+    expect(result.error.message).toMatch(/^Kehotteessa on tekstiä luvusta ”Salainen luku”, joka on merkitty Ei tekoälylle \(”Toinen lause kertoo, .{0,40}…”\)\. Mitään ei lähetetty\.$/);
     expect(mockState.calls).toEqual([]);
   });
 
-  test('the stream handler and the request layer refuse the same text', async () => {
+  test('the protected text is refused in the system text and in a later message too', async () => {
     const text = 'ajatteli isäänsä, joka ei koskaan palannut merelle';
-    const stream = await invoke('claude-api-stream', { messages: [{ role: 'user', content: text }] });
-    expect(stream.error).toMatch(/^Kehotteessa on tekstiä luvusta ”Salainen luku”/);
-    const request = await invoke('ai:request', { id: 'r2', system: 'Ohje', messages: [{ role: 'user', content: text }], maxTokens: 10 });
-    expect(request.error.code).toBe('protected');
+    const inSystem = await invoke('ai:request', { id: 'r2b', system: `Ohje: ${text}`, messages: [{ role: 'user', content: 'Hei' }], maxTokens: 10 });
+    expect(inSystem.error.code).toBe('protected');
+    const later = await invoke('ai:request', { id: 'r2c', system: 'Ohje', messages: [{ role: 'user', content: 'Hei' }, { role: 'assistant', content: 'Niin?' }, { role: 'user', content: text }], maxTokens: 10 });
+    expect(later.error.code).toBe('protected');
     expect(mockState.calls).toEqual([]);
   });
 
-  test('a request without protected text goes through', async () => {
-    const result = await invoke('claude-api', { prompt: 'Mikä on hyvä luvun nimi?' });
-    expect(result).toMatchObject({ success: true, data: 'toimii' });
+  test('a request without protected text goes through the guard to the client', async () => {
+    const result = await invoke('ai:request', { id: 'r2d', messages: [{ role: 'user', content: 'Mikä on hyvä luvun nimi?' }], maxTokens: 10 });
+    // The fake client has no stream: the request reached it, past the guard
+    expect(result.error && result.error.code).not.toBe('protected');
+    expect(mockState.calls.map(call => call.kind)).toEqual(['stream']);
   });
 });
 
-describe('the old handlers choose no model themselves (A-L13, A-L16)', () => {
+// Testaa yhteys (ai:test-provider) is the last caller of the two wrappers; until the long-manuscript stage P11 the old
+// handlers used them too
+describe('the wrappers of Testaa yhteys choose no model themselves (A-L13, A-L16)', () => {
   test('in Cherry Studio mode the selected gateway model answers a call without a model', async () => {
     await invoke('keys:set', { name: 'CHERRY_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'cherry', model: 'p:model-a' });
-    await invoke('claude-api', { prompt: 'Hei' });
+    expect(await invoke('ai:test-provider')).toMatchObject({ success: true, text: 'toimii' });
     expect(mockState.calls[0].params.model).toBe('p:model-a');
-    expect(mockState.calls[0].options.signal).toBeDefined();
   });
 
   test('Claude directly: the model field decides, temperature is never sent and max_tokens is at least 16 000', async () => {
     await invoke('keys:set', { name: 'ANTHROPIC_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'anthropic', anthropicModel: 'claude-model-x' });
-    await invoke('claude-api', { prompt: 'Hei', model: '', temperature: 0.7, max_tokens: 2000 });
+    await invoke('ai:test-provider');
     const { params } = mockState.calls[0];
     expect(params.model).toBe('claude-model-x');
     expect(params).not.toHaveProperty('temperature');
     expect(params.max_tokens).toBe(16000);
   });
 
-  test('Claude directly without a model field and without a model of the caller gives its reason', async () => {
+  test('Claude directly without a model field gives its reason', async () => {
     await invoke('keys:set', { name: 'ANTHROPIC_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'anthropic', anthropicModel: '' });
-    const result = await invoke('claude-api', { prompt: 'Hei' });
+    const result = await invoke('ai:test-provider');
     expect(result).toEqual({ success: false, error: 'Claude-mallia ei ole valittu. Valitse malli tietopaneelin Tekoäly-välilehdellä.' });
     expect(mockState.calls).toEqual([]);
   });
@@ -282,6 +292,12 @@ describe('a failed write leaves main on what the file holds', () => {
     }
   });
 
+  // A request of the request layer is refused as Tekoäly pois, or it reaches the client (whose fake has no stream)
+  const notRefusedAsOff = async (id) => {
+    const result = await invoke('ai:request', { id, messages: [{ role: 'user', content: 'Hei' }], maxTokens: 10 });
+    return !(result.error && result.error.code === 'ai_off');
+  };
+
   test('Tekoäly pois that cannot be written changes neither the refusals nor the menu', async () => {
     await invoke('keys:set', { name: 'CHERRY_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'cherry', model: 'p:model-a' });
@@ -289,7 +305,7 @@ describe('a failed write leaves main on what the file holds', () => {
     try {
       expect(await invoke('prefs:set', { aiOff: true })).toEqual({ success: false, error: 'Asetusten tallennus epäonnistui.' });
       expect((await invoke('prefs:get')).prefs.aiOff).toBe(false);
-      expect(await invoke('claude-api', { prompt: 'Hei' })).toMatchObject({ success: true, data: 'toimii' });
+      expect(await notRefusedAsOff('w1')).toBe(true);
 
       // The menu's checkbox: the click finds the switch as main holds it after the failed write
       const toggle = aiSubmenu().find(item => item.label === 'Tekoäly pois');
@@ -297,14 +313,14 @@ describe('a failed write leaves main on what the file holds', () => {
       expect(aiSubmenu().find(item => item.label === 'Tekoäly pois').checked).toBe(false);
       expect(labels(aiSubmenu())).toContain('Pysäytä tekoäly');
       expect((await invoke('prefs:get')).prefs.aiOff).toBe(false);
-      expect(await invoke('claude-api', { prompt: 'Hei' })).toMatchObject({ success: true, data: 'toimii' });
+      expect(await notRefusedAsOff('w2')).toBe(true);
     } finally {
       restore();
     }
 
     // Once the file can be written, the next change goes through whole
     expect(await invoke('prefs:set', { aiOff: true })).toMatchObject({ success: true, prefs: { aiOff: true } });
-    expect(await invoke('claude-api', { prompt: 'Hei' })).toEqual({ success: false, error: 'Tekoäly pois -asetus on päällä.' });
+    expect(await notRefusedAsOff('w3')).toBe(false);
     await invoke('prefs:set', { aiOff: false });
   });
 
@@ -329,25 +345,20 @@ describe('a failed write leaves main on what the file holds', () => {
   });
 });
 
-// Last in the file: the latch of Pysäytä tekoäly runs on the request table's own clock (real time)
-describe('Pysäytä tekoäly and the old handlers (X-22)', () => {
-  test('Pysäytä tekoäly stops a running old request, refuses the next one for three seconds, then lets it through', async () => {
+// Pysäytä tekoäly after the old handlers (long-manuscript stage P11): it stops the request layer's requests, and with
+// the old handlers went the latch that refused them for three seconds after it. A request right after a stop is sent
+describe('Pysäytä tekoäly without the old handlers', () => {
+  test('a request right after Pysäytä tekoäly is not refused', async () => {
     await invoke('keys:set', { name: 'CHERRY_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'cherry', model: 'p:model-a' });
-    mockState.respond = hangUntilAborted();
-    const running = invoke('claude-api', { prompt: 'Kirjoita luku', max_tokens: 4096 });
-    await new Promise(resolve => setImmediate(resolve));
     aiSubmenu().find(item => item.label === 'Pysäytä tekoäly').click();
-    expect(await running).toEqual({ success: false, error: 'Pyyntö pysäytettiin.' });
-
-    const created = mockState.calls.length;
-    expect(await invoke('claude-api', { prompt: 'Seuraava luku' })).toEqual({ success: false, error: 'Pyyntö pysäytettiin.' });
-    expect(mockState.calls.length).toBe(created);
-
-    await new Promise(resolve => setTimeout(resolve, 3100));
-    mockState.respond = answer('toimii');
-    expect(await invoke('claude-api', { prompt: 'Seuraava luku' })).toMatchObject({ success: true, data: 'toimii' });
-  }, 10000);
+    const result = await invoke('ai:request', { id: 'stop-1', messages: [{ role: 'user', content: 'Seuraava luku' }], maxTokens: 10 });
+    expect(result.error && result.error.code).not.toBe('cancelled');
+    expect(mockState.calls.map(call => call.kind)).toEqual(['stream']);
+    const source = fs.readFileSync(path.join(__dirname, '..', '..', 'electron.js'), 'utf8');
+    expect(source).toMatch(/label: 'Pysäytä tekoäly',\s*accelerator: 'CmdOrCtrl\+\.',\s*click: \(\) => \{\s*aiRequests\.abortAll\(\);\s*menuAction\('ai-stop-all'\);/);
+    expect(source).not.toMatch(/latchMs|STOP_LATCH_MS|isLatched|aiRequests\.track/);
+  });
 });
 
 // After every other case: these change the saved source and key

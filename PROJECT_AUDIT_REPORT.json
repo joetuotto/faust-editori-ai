@@ -1,5 +1,6 @@
 {
   "audit_date": "2025-10-21",
+  "later_note": "Raportti kuvaa lokakuun 2025 tilaa. Marraskuussa 2026 (pitkien tekstien ohjelma) poistettiin moduulit HybridWritingFlow, BatchProcessor, RefinementManager ja StoryContinuityTracker (vaihe P8: Magnum Opus kirjoittaa luvun rungosta, src/services/ai/outlinePass.js) sekä CostOptimizer, AIProviderRouter ja CharacterGenerator (vaihe P11: kaikki tekoälypyynnöt kulkevat yhden pyyntökerroksen src/services/ai/aiClient.js kautta, hahmotyökalut src/services/ai/characterPass.js). Alla niitä koskevat kohdat on merkitty vanhentuneiksi.",
   "project_name": "FAUST - Esoteerinen kirjoituseditori",
   "version": "1.4.2",
   "current_branch": "fix/renderer-structure-v1.4.2",
@@ -147,19 +148,19 @@
       "id": "HP-007",
       "category": "Code completion",
       "title": "9 TODO-kommenttia app.js:ssä",
-      "description": "Keskeneräisiä ominaisuuksia: uusi luku/kansio, HybridWritingFlow-integraatiot",
+      "description": "Keskeneräisiä ominaisuuksia: uusi luku/kansio, HybridWritingFlow-integraatiot (vanhentunut: HybridWritingFlow poistettiin 11/2026, vaihe P8)",
       "location": "app.js:6152-11276",
       "todos": [
         "line 6152: Uusi luku action",
         "line 6153: Uusi kansio action",
-        "lines 10313-11276: HybridWritingFlow integraatiot (8 kohtaa)"
+        "lines 10313-11276: HybridWritingFlow integraatiot (8 kohtaa; poistettu 11/2026)"
       ],
       "recommendation": {
         "action": "Priorisoi ja ratkaise TODO:t",
         "steps": [
           "Luo GitHub Issues TODO-kohdista",
           "Toteuta kriittiset toiminnot (uusi luku/kansio)",
-          "Suunnittele HybridWritingFlow vaihe 2 roadmap",
+          "Suunnittele HybridWritingFlow vaihe 2 roadmap (vanhentunut: moduuli poistettiin 11/2026)",
           "Merkitse tehtävät JIRA/Trello/GitHub Project boardiin"
         ],
         "priority": "MEDIUM"
@@ -290,7 +291,7 @@
   "positive_findings": [
     {
       "aspect": "Modularity",
-      "note": "Hyvä moduulijako: StoryContinuityTracker, HybridWritingFlow, BatchProcessor erillään"
+      "note": "Hyvä moduulijako: StoryContinuityTracker, HybridWritingFlow, BatchProcessor erillään (nämä kolme poistettiin 11/2026, vaihe P8)"
     },
     {
       "aspect": "UI Design",
@@ -381,7 +382,7 @@
       },
       {
         "task": "Suunnittele ja toteuta HybridWritingFlow vaihe 2",
-        "note": "8 TODO-kohtaa odottaa tätä integraatiota"
+        "note": "Vanhentunut: HybridWritingFlow poistettiin 11/2026 (vaihe P8); Kirjoita tekoälyn kanssa… avaa Pikamuokkauksen kirjoituskehotteen"
       },
       {
         "task": "Setup CI/CD pipeline",

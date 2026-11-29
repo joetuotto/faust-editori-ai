@@ -17,9 +17,12 @@ import { BookBriefFields, ChapterNoAIField, useNoAIGuard } from './src/component
 import { normalizeContextFields, MESSAGES, isChapterBlocked } from './src/services/ai/contextBuilder.js';
 import { modelLabel, AI_OFF_SENTENCE } from './src/services/format.fi.js';
 // failureReason: the reason in '<Toiminto> epäonnistui: <syy>.'; asIsNotice: a stop, the switch and
-// the wire guard shown as they are (R-21); sentTarget / placeSentText: an old path's result goes back to
-// the text it was made for (R-18, R-19); answerLanguageRule: the old prompts' answer language (menu spec D.7)
-import { failureReason, asIsNotice, sentTarget, placeSentText, answerLanguageRule } from './src/services/ai/oldPaths.js';
+// the wire guard shown as they are (R-21)
+import { failureReason, asIsNotice } from './src/services/ai/failureNotice.js';
+// Suunnittele hahmot and Uusi hahmo, and Muokkaa valintaa puhumalla, on the request layer (long-manuscript stage P11):
+// the three character requests with their prompts and answers, and the voice edit's words (its request is quickEdit's)
+import { castPlanPrompt, questionsPrompt, profilePrompt, runCharacterRequest, stopCharacterRequest, characterNotice, builderResult } from './src/services/ai/characterPass.js';
+import { VOICE_EDIT, voiceEditNotice } from './src/services/ai/voiceEdit.js';
 // When a chapter's text and its summary last changed (stampEdits, in the project setter) and the chapter
 // tree: a chapter is found by its id also under another chapter (long-manuscript stage P1)
 import { stampEdits, summaryState, flatChapters, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
@@ -181,7 +184,6 @@ function applyTheme(next, animate) {
 // ---------------------------------------------------------------------
 const LABELS = {
   status: { plan: 'Suunnitteilla', draft: 'Luonnos', revision: 'Muokattavana', final: 'Valmis' },
-  mode: { exploration: 'Ideointi', production: 'Kirjoitus', polish: 'Viimeistely' },
   genre: {
     fiction: 'Kaunokirjallisuus (yleinen)', fantasy: 'Fantasia', scifi: 'Scifi', mystery: 'Dekkari',
     thriller: 'Trilleri', romance: 'Romantiikka', horror: 'Kauhu', literary: 'Taideproosa', nonfiction: 'Tietokirja'
@@ -213,8 +215,7 @@ const LABELS = {
     ai_consistency: 'Ristiriita', ai_quality: 'Laatu', ai_suggestion: 'Parannusehdotus', ai_plot_thread: 'Juonilanka',
     user_note: 'Reunahuomautus', user_comment: 'Kommentti', highlight: 'Korostus'
   },
-  researchType: { note: 'Muistiinpano', link: 'Linkki', image: 'Tiedostoviite', pdf: 'Tiedostoviite' },
-  costSource: { anthropic: 'Claude', cherry: 'Cherry Studio' }
+  researchType: { note: 'Muistiinpano', link: 'Linkki', image: 'Tiedostoviite', pdf: 'Tiedostoviite' }
 };
 
 // A stored value of a closed list as the author reads it; an unknown value as it is, without underscores
@@ -343,16 +344,8 @@ const storedLocationKey = (locations, location) => {
 // One plot thread: by id, or by the stored object when a thread from an old file has none
 const sameThread = (a, b) => (b && b.id ? a.id === b.id : a === b);
 
-// Money as the author reads it (lead decision 2): noin 0,12 $; an amount above zero and under half
-// a cent is alle 0,01 $ (two decimals would read 0,00); nothing at all is 0 $. Every money string uses it.
-const formatCostFi = (amount) => {
-  const value = Number(amount) || 0;
-  if (value === 0) return '0 $';
-  if (value > 0 && value < 0.005) return 'alle 0,01 $';
-  return 'noin ' + value.toLocaleString('fi-FI', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $';
-};
-
-// CharacterGenerator and callAIProvider are loaded from src/services/ai/ as IIFE modules
+// The dollar cost tracking (its counter script, Tekoälyn kustannukset, the money formatter) went in the long-manuscript
+// stage P11 (decision 6 of the program): the usage log counts the tokens of every request (Tekoälyn käyttö)
 
 // Create default project structure
 const createDefaultProject = () => ({
@@ -451,61 +444,11 @@ const createDefaultProject = () => ({
     currentTotal: 0
   },
 
-  // AI settings
+  // AI settings live in the Tekoäly tab (config.json), not in the project. The old per-function providers, model
+  // names, batch flag, writing modes (Tekoälyn työtapa) and dollar cost counter went in the long-manuscript stage P11
+  // (decision 6 of the program; P11 review C-07). A new project stores an empty `ai`; an old file keeps what it stored
+  // under `ai` as it was (normalizeProject copies the field whole), and nothing reads it.
   ai: {
-    provider: 'anthropic',  // Global fallback
-    // The model is chosen in the Tekoäly tab's settings (config.json), not here: these stay empty
-    model: '',
-    activeModel: '',
-    batchGeneration: false,
-
-    // Provider configuration per function
-    providers: {
-      generation: 'anthropic',      // Chapter/scene generation
-      continuity: 'anthropic',      // Continuity checks
-      analysis: 'anthropic',        // Quality analysis, synopsis
-      batchProcessing: 'anthropic', // Batch operations
-      characterBuilder: 'anthropic' // Character archetype building
-    },
-
-    // Model names per provider: none (CostOptimizer falls back to its own)
-    models: {},
-
-    // Writing modes
-    currentMode: 'production',
-    modes: {
-      exploration: {
-        name: 'Exploration',
-        temperature: 0.9,
-        maxTokens: 4096,
-        systemPrompt: 'Be creative and experimental. Generate multiple variations. Try different approaches.',
-        useCase: 'Ideointivaihe, kokeile vaihtoehtoja',
-        color: '#B68B5C'
-      },
-      production: {
-        name: 'Production',
-        temperature: 0.7,
-        maxTokens: 4096,
-        systemPrompt: 'Write coherently following the outline and story consistency. Balance creativity with structure.',
-        useCase: 'Normaali kirjoitus, seuraa suunnitelmaa',
-        color: '#8F7A53'
-      },
-      polish: {
-        name: 'Polish',
-        temperature: 0.3,
-        maxTokens: 2048,
-        systemPrompt: 'Focus on grammar, style consistency, and clarity. Make minimal creative changes. Preserve the author\'s voice.',
-        useCase: 'Viimeistely, johdonmukaisuus, kielioppi',
-        color: '#715C38'
-      }
-    },
-
-    costTracking: {
-      totalSpent: 0,
-      estimatedRemaining: 0,
-      tokensUsed: 0,
-      requestCount: 0
-    }
   },
 });
 
@@ -744,7 +687,6 @@ function FAUSTApp() {
   const [voiceInputAvailable, setVoiceInputAvailable] = useState(false);
   const [voiceState, setVoiceState] = useState('idle'); // idle, listening, processing, error
   const [textSelection, setTextSelection] = useState(null); // { text, start, end }
-  const [voiceDiffView, setVoiceDiffView] = useState(null); // { original, revised, instruction }
 
   // Liminal Engine (stage P9): the panel, its question field (the app's, so that dictation fills it) and its dictation.
   // The conversation itself lives in the panel (src/components/AssistantPanel.js)
@@ -824,10 +766,8 @@ function FAUSTApp() {
   // The tekoälyn lähde as the main process reports it ({ provider, model, ... }); null until known,
   // which counts as "not Cherry Studio". AIProviderSettings keeps it current (onProviderChange).
   const [aiSource, setAiSource] = useState(null);
-  // No model is chosen as the default (a first run: the source is set, its model is not): Magnum Opus's
-  // Kustannusarvio then has no model to estimate. False while the settings are not read yet.
-  // The commands of the request layer have no model rule of their own (stage P8 review, C-05).
-  const noDefaultModel = !!aiSource && !(aiSource.provider === 'cherry' ? aiSource.model : aiSource.anthropicModel);
+  // (noDefaultModel, which left Magnum Opus's price line out when no model was chosen, went with the line in stage P11;
+  // the commands of the request layer have no model rule of their own: stage P8 review, C-05)
 
   // Panel collapse state
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -869,7 +809,6 @@ function FAUSTApp() {
   const showFindDialog = findPop.open;
   const setShowFindDialog = findPop.setOpen;
   const [focusMode, setFocusMode] = useState(false);
-  const [, setAiUsageTick] = useState(0); // bumps a re-render when AI usage totals change
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [textPrompt, setTextPrompt] = useState(null); // open text question, see askText
   const [confirmRequest, setConfirmRequest] = useState(null); // open yes/no question, see askConfirm
@@ -940,6 +879,9 @@ function FAUSTApp() {
   const builderRunRef = useRef(0);             // the same for Uusi hahmo (questions and profile)
   const builderOpenRef = useRef(false);
   builderOpenRef.current = showCharacterBuilder;
+  // The running request of each dialog (runCharacterRequest's holder): Peruuta stops it (P11 app review A-01)
+  const castRequestRef = useRef(null);
+  const builderRequestRef = useRef(null);
 
   // The undo history exists from the first keystroke; the suggestion controller keeps the chapters'
   // suggestions; the project epoch ties both, the editor and the usage log to the open project (contracts 4.4)
@@ -956,13 +898,8 @@ function FAUSTApp() {
   const [reviewCustomChecks] = useSetting('review.customChecks', []);
   const projectEpochRef = useRef(0);
   const [projectEpoch, setProjectEpoch] = useState(0);
-  // What the old path SENT to the model (sentTarget: chapter, text, offsets, project epoch), stored
-  // together with the result it answers, so that result goes back there and nowhere else. The voice edit is the
-  // last old path (P11 moves it); Liminal Engine's Korvaa valittu teksti went in stage P9
-  const oldPathTargetRef = useRef({ voice: null });
 
-  // AI Modules refs (the AI writing modes' cost counter stays until stage P11)
-  const costOptimizerRef = useRef(null);
+  // The plot-thread tracker (a plain script); the AI writing modes' cost counter went in stage P11
   const plotThreadTrackerRef = useRef(null);
 
   // Get active chapter (by its id wherever it stands: a file made elsewhere may hold chapters under a chapter)
@@ -1170,8 +1107,8 @@ function FAUSTApp() {
   // first and stop the key: dialogs and questions through the layer stack (capture phase on
   // window), the inline prompt and the editor's own keys, the focused element, then popovers and
   // menus (bubble phase on document). What reaches this handler closes one of the app's own
-  // layers, nearest first: the voice comparison (as Hylkää), the Liminal Engine panel, and last
-  // Keskittymistila. The handler lives in a ref that every render refreshes, so
+  // layers, nearest first: the Liminal Engine panel, and last Keskittymistila (the voice edit's comparison went
+  // in stage P11: its answer is suggestions, which the suggestion bar's own keys handle). The handler lives in a ref that every render refreshes, so
   // the listener is registered once and needs no list of states.
   // A panel that closes with the focus inside it gives the focus to the manuscript; otherwise the
   // focus would fall to the body and the next keys would go nowhere.
@@ -1184,8 +1121,7 @@ function FAUSTApp() {
   const handleEscapeRef = useRef(null);
   handleEscapeRef.current = (event) => {
     if (event.defaultPrevented || layerStack.size() > 0 || textPrompt || confirmRequest) return;
-    if (voiceDiffView) rejectVoiceEdit();
-    else if (aiAssistantOpen && !aiDisabled) closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false));
+    if (aiAssistantOpen && !aiDisabled) closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false));
     else if (focusMode) toggleFocusMode();
     else return;
     event.preventDefault();
@@ -2516,10 +2452,10 @@ function FAUSTApp() {
       proofread: { ...defaults.proofread, ...(data.proofread || {}) },
       keepNote: typeof data.keepNote === 'string' ? data.keepNote.slice(0, 1000) : '',
       review: { ...defaults.review, ...(data.review || {}) },
+      // An old file's writing modes and cost counter stay in it as they were stored, unread (stage P11)
       ai: {
         ...defaults.ai,
-        ...(data.ai || {}),
-        modes: { ...defaults.ai.modes, ...((data.ai && data.ai.modes) || {}) }
+        ...(data.ai || {})
       },
       structure: data.structure.length > 0 ? data.structure : defaults.structure
     };
@@ -2532,12 +2468,10 @@ function FAUSTApp() {
     getAIClient().cancelAll();
     projectEpochRef.current += 1; setProjectEpoch(projectEpochRef.current);
     suggestionsRef.current.reset();
-    // The Pikamuokkaus prompt, its request and its attempts belong to the previous project
+    // The Pikamuokkaus prompt, its request and its attempts belong to the previous project, and so does a voice edit
+    // on its way (its request is the controller's: editPassage, stage P11). Liminal Engine's conversation is the
+    // previous project's too: its panel remounts with the epoch (stage P9)
     if (quickEditRef.current) quickEditRef.current.reset();
-    // The old path's result on screen (the voice edit) and its target; Liminal Engine's conversation is the previous
-    // project's too: its panel remounts with the epoch (stage P9)
-    oldPathTargetRef.current = { voice: null };
-    setVoiceDiffView(null);
     // A question typed and not sent stays with the previous project too (P9 review A-07 / C-11: the field is the app's,
     // so that dictation can fill it)
     setAiChatInput('');
@@ -2903,178 +2837,18 @@ function FAUSTApp() {
     setUnsavedChanges(true);
   };
 
-  // Change AI mode
-  const setAIMode = (modeName) => {
-    setProject(prev => ({
-      ...prev,
-      ai: {
-        ...prev.ai,
-        currentMode: modeName
-      }
-    }));
-    setUnsavedChanges(true);
-    console.log('[AI Mode] Changed to:', modeName);
-  };
-
-  // Get current mode config
-  const getCurrentMode = () => {
-    return project.ai.modes[project.ai.currentMode] || project.ai.modes.production;
-  };
-
-  // Helper function: Call AI with current mode settings
-  const callAIWithMode = async (userPrompt, options = {}) => {
-    if (!window.electronAPI) {
-      // Shown after a colon: '<Toiminto> epäonnistui: <syy>.'
-      throw new Error('toiminto ei ole käytettävissä tässä ikkunassa');
-    }
-
-    // Read the project at call time through the ref. This function is also held
-    // by long-lived AI services, and a project captured in a closure would be
-    // the one from the render in which the service was created.
-    const current = projectRef.current || project;
-    const mode = current.ai.modes[current.ai.currentMode] || current.ai.modes.production;
-
-    // Build full prompt with mode's system prompt
-    const fullPrompt = mode.systemPrompt
-      ? `${mode.systemPrompt}\n\n${userPrompt}`
-      : userPrompt;
-
-    // Merge mode settings with optional overrides
-    const apiParams = {
-      prompt: fullPrompt,
-      temperature: options.temperature ?? mode.temperature,
-      max_tokens: options.max_tokens ?? mode.maxTokens,
-      model: options.model ?? current.ai.model
-    };
-
-    console.log(`[AI Mode] Using ${current.ai.currentMode} mode (temp: ${apiParams.temperature})`);
-
-    // Call Claude API
-    const response = await window.electronAPI.claudeAPI(apiParams);
-
-    // Track cost with CostOptimizer: a request that was answered (a refusal, a stop or a failure sent
-    // nothing that can be counted), under the source and the model it really used. apiParams.model is
-    // empty when the model comes from the tekoäly settings (the main process fills it in), and the
-    // counter then counted nothing: with a Cherry Studio model every old-path request was lost.
-    if (costOptimizerRef.current && !(response && response.success === false)) {
-      try {
-        let outputText = '';
-        if (typeof response === 'string') {
-          outputText = response;
-        } else if (response?.content) {
-          outputText = response.content;
-        } else if (response?.text) {
-          outputText = response.text;
-        } else if (response?.data) {
-          outputText = response.data;
-        }
-
-        const source = getAIClient().configSnapshot();
-        const costSource = source && source.provider === 'cherry' ? 'cherry' : 'anthropic';
-        const usedModel = apiParams.model
-          || (source ? (costSource === 'cherry' ? source.model : source.anthropicModel) : '')
-          || '';
-        const trackingInfo = costOptimizerRef.current.trackRequest(
-          costSource,
-          usedModel,
-          fullPrompt,
-          outputText,
-          response && typeof response === 'object' ? response.usage : undefined
-        );
-
-        console.log(`[CostOptimizer] Request: $${trackingInfo.cost.toFixed(4)}, Total: $${trackingInfo.runningTotal.toFixed(2)}`);
-
-        // Refresh the usage display. (This used to be setProject({ ...project }),
-        // which put back the project as it was when the request started, or, for
-        // the AI services, as it was at start-up: an empty project.)
-        setAiUsageTick(tick => tick + 1);
-      } catch (err) {
-        console.error('[CostOptimizer] Tracking failed:', err);
-      }
-    }
-
-    return response;
-  };
-
-  // AI Cast Analysis
-  const analyzeCast = async (characterTypes) => {
-    const prompt = `You are a character psychologist analyzing a book's cast.
-
-The author wants these character types:
-${characterTypes.map((type, idx) => `${idx + 1}. ${type}`).join('\n')}
-
-For each character type, suggest:
-1. Archetypal family (e.g., "The Sage/Hermit", "The Innocent/Crusader")
-2. 3-4 real-world examples (historical figures, authors, etc.)
-3. Function in story
-4. What they balance against (other characters)
-5. Potential flaws
-
-Also analyze:
-- Cast dynamics (conflicts, triangles)
-- Warnings (e.g., "too dark", "missing gender balance")
-
-Return ONLY valid JSON (no markdown, no extra text):
-{
-  "suggestions": [
-    {
-      "type": "the character type exactly as written above",
-      "archetypeFamily": "The Sage/Hermit",
-      "examples": ["Marcus Aurelius", "Epictetus", "Miyamoto Musashi"],
-      "functionInStory": "Mentor who teaches through detachment",
-      "balances": "Young idealist (emotion vs reason)",
-      "flaws": "Emotional unavailability, rigidity"
-    }
-  ],
-  "dynamics": {
-    "conflicts": ["description of key conflicts"],
-    "triangles": [
-      {"name": "triangle name", "members": ["char1", "char2", "char3"], "dynamic": "description"}
-    ]
-  },
-  "warnings": ["warning messages"]
-}
-
-${answerLanguageRule(project.language, [])}`;
-
-    try {
-      console.log('[AI] Analyzing cast...');
-      // A JSON object per type in the project's language, after a reasoning model's own share of
-      // max_tokens: the mode's 2 048 or 4 096 cut it (measured 2 589 for two types), as Analysoi luku's
-      const result = await callAIWithMode(prompt, { max_tokens: 8000 });
-
-      if (result.success) {
-        try {
-          // Try to parse response
-          let data = result.data;
-
-          // Remove markdown code blocks if present
-          data = data.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-
-          return JSON.parse(data);
-        } catch (parseError) {
-          console.error('[AI] Failed to parse JSON:', parseError);
-          console.log('[AI] Raw response:', result.data);
-
-          // Try to extract JSON from response
-          const jsonMatch = result.data.match(/\{[\s\S]*\}/);
-          if (jsonMatch) {
-            return JSON.parse(jsonMatch[0]);
-          }
-          throw new Error('tekoälyn vastausta ei voitu lukea');
-        }
-      } else {
-        console.error('[AI] API error:', result.error);
-        throw new Error(failureReason(result.error));
-      }
-    } catch (error) {
-      // The caller (Suunnittele hahmot) shows the one failure notice with this reason
-      console.error('[AI] Exception:', error);
-      // A reply that is not JSON, or not text at all, never shows the engine's English message
-      const unreadable = error instanceof SyntaxError || error instanceof TypeError;
-      throw new Error(unreadable ? 'tekoälyn vastausta ei voitu lukea' : failureReason(error));
-    }
-  };
+  // Suunnittele hahmot: the archetypes, examples and roles the model suggests for the typed character types. One request
+  // of the request layer (role analysis, its usage row, main's wire guard; long-manuscript stage P11: until then it went
+  // through the AI writing modes to the old handler of main). The outcome is characterPass's: { ok, data } or why not.
+  const analyzeCast = (characterTypes) => runCharacterRequest(
+    getAIClient(),
+    'cast',
+    castPlanPrompt(characterTypes, (projectRef.current || project).language),
+    // The usage row's instruction: the typed types, one line's separator between them (a type may hold a comma)
+    characterTypes.join(' · '),
+    // Peruuta stops it (closeCastPlan)
+    castRequestRef
+  );
 
   // ---------------------------------------------------------------------
   // Analysoi luku, Pika-arvio, Tee tiivistelmä. The sigil buttons and the menu call these.
@@ -3752,132 +3526,39 @@ ${answerLanguageRule(project.language, [])}`;
     setThreadProposals(kept.length > 0 ? { ...threadProposals, items: kept } : null);
   };
 
-  // Character Builder Phase 2 - Generate clarifying questions.
-  // On failure: one message here, where the reason is known, and null to the caller.
-  const generateCharacterQuestions = async (characterType, realPeople, archetypeInfo) => {
-    if (!window.electronAPI) {
-      console.error('[Character Builder] Electron API not available');
-      return null;
-    }
-
-    // A type the cast analysis gave no suggestion for has an empty archetype
-    const archetype = archetypeInfo || {};
-
-    const prompt = `You are a character psychologist helping an author create a detailed fictional character.
-
-CHARACTER TYPE: ${characterType}
-ARCHETYPE: ${archetype.archetypeFamily || ''}
-REAL PEOPLE INSPIRATION: ${realPeople}
-
-Based on the cast analysis, this character:
-- Function: ${archetype.functionInStory || ''}
-- Examples: ${(archetype.examples || []).join(', ')}
-- Potential flaws: ${archetype.flaws || ''}
-
-Generate 5-7 clarifying questions to help define this character's unique traits.
-Questions should explore:
-1. Core motivation (what drives them?)
-2. Shadow aspects (hidden darkness, Jung's shadow)
-3. Relationships (how do they relate to others?)
-4. Voice & mannerisms (how do they speak/act?)
-5. Transformation arc (how might they change?)
-
-Return ONLY valid JSON:
-{
-  "questions": [
-    {
-      "id": 1,
-      "category": "motivation|shadow|relationships|voice|arc",
-      "question": "What is this character's deepest fear?"
-    },
-    ...
-  ]
-}
-
-${answerLanguageRule(project.language, ['category'])}`;
-
-    try {
-      console.log('[Character Builder] Generating questions...');
-      // The same room as the profile and Analysoi luku: a JSON list after the model's reasoning
-      const result = await callAIWithMode(prompt, { max_tokens: 8000 });
-
-      if (result.success) {
-        try {
-          let data = result.data.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-          return JSON.parse(data);
-        } catch (parseError) {
-          console.error('[Character Builder] Parse error:', parseError);
-          const jsonMatch = result.data.match(/\{[\s\S]*\}/);
-          if (jsonMatch) return JSON.parse(jsonMatch[0]);
-          throw new Error('tekoälyn vastausta ei voitu lukea');
-        }
-      } else {
-        console.error('[Character Builder] API error:', result.error);
-        throw new Error(failureReason(result.error));
-      }
-    } catch (error) {
-      console.error('[Character Builder] Exception:', error);
-      const reason = error instanceof SyntaxError ? 'tekoälyn vastausta ei voitu lukea' : failureReason(error);
-      notify('error', 'Kysymysten laatiminen epäonnistui: ' + reason + '.');
-      return null;
-    }
+  // Uusi hahmo, step 3: the clarifying questions for one planned type. Step 5: the profile in four layers. Each is one
+  // request of the request layer (role analysis, its usage row, main's wire guard; long-manuscript stage P11: until then
+  // the questions went through the AI writing modes and the profile through window.CharacterGenerator, both to the old
+  // handler of main). Each gives runCharacterRequest's outcome to its caller, which checks first that the run is still
+  // its own and only then shows the questions, the profile or the one notice (builderResult): a request of a closed
+  // builder or of another project says nothing (P11 review C-02). On failure the builder goes back a step with what the
+  // author typed kept. Peruuta stops the request (builderRequestRef, resetCharacterBuilder).
+  const generateCharacterQuestions = (characterType, realPeople, archetypeInfo) => {
+    const current = projectRef.current || project;
+    const prompt = questionsPrompt({ characterType, realPeople, archetype: archetypeInfo, language: current.language });
+    return runCharacterRequest(getAIClient(), 'questions', prompt, `${characterType}: ${realPeople}`, builderRequestRef);
   };
 
-  // Character Builder Phase 2 - Generate full profile.
-  // On failure: one message here and null, so the builder returns to the questions with the answers kept.
-  const generateCharacterProfile = async (characterType, realPeople, archetypeInfo, answers) => {
-    console.log('[Character Builder] Generating profile with 4-layer model...');
-
-    try {
-      // Create CharacterGenerator instance with current provider
-      const generator = new window.CharacterGenerator(
-        project.ai?.provider || 'anthropic',
-        project.ai?.model || null
-      );
-      generator.setStoryContext(project.genre || 'fiction', project.title || '');
-
-      // Generate character using the new 4-layer system
-      const result = await generator.generateCharacter({
-        name: '',
-        role: 'supporting', // Will be inferred from archetype
-        characterType: characterType,
-        realPeople: realPeople,
-        answers: answers,
-        archetypeInfo: archetypeInfo || {},
-        // Free text in the project's language, the profile's fixed values in English (menu spec D.7)
-        languageRule: answerLanguageRule(project.language, window.CharacterGenerator.FIXED_VALUES)
-      });
-
-      if (result.success) {
-        // An answer the generator could not read comes back as a placeholder character: never a profile
-        if (!result.character || result.character.name === 'Unnamed Character') {
-          notify('error', 'Hahmon profiilin luonti epäonnistui: tekoälyn vastausta ei voitu lukea. Yritä uudelleen.');
-          return null;
-        }
-
-        // Add additional metadata
-        result.character.characterType = characterType;
-        result.character.realPeopleInspiration = realPeople;
-        result.character.archetype = archetypeInfo;
-        result.character.created = new Date().toISOString();
-
-        console.log('[Character Builder] Profile generated successfully with 4 layers:', result.character.name);
-        return result.character;
-      } else {
-        console.error('[Character Builder] Generation failed:', result.error);
-        notify('error', 'Hahmon profiilin luonti epäonnistui: ' + failureReason(result.error) + '.');
-        return null;
-      }
-    } catch (error) {
-      console.error('[Character Builder] Exception:', error);
-      notify('error', 'Hahmon profiilin luonti epäonnistui: ' + failureReason(error) + '.');
-      return null;
-    }
+  const generateCharacterProfile = (characterType, realPeople, archetypeInfo, answers) => {
+    const current = projectRef.current || project;
+    const prompt = profilePrompt({
+      role: 'supporting',     // the profile infers the role in the story from its archetype
+      genre: current.genre || 'fiction',
+      theme: current.title || '',
+      characterType,
+      realPeople,
+      answers,
+      archetype: archetypeInfo,
+      // Free text in the project's language, the profile's fixed values in English (menu spec D.7)
+      language: current.language
+    });
+    return runCharacterRequest(getAIClient(), 'profile', prompt, `${characterType}: ${realPeople}`, builderRequestRef);
   };
 
   // Empty every field of Uusi hahmo and go back to its first step. A request still running
-  // for the earlier character is dropped (its run number is no longer current).
+  // for the earlier character is stopped and dropped (its run number is no longer current).
   const resetCharacterBuilder = () => {
+    stopCharacterRequest(builderRequestRef);
     builderRunRef.current += 1;
     setCharacterBuilderStep(1);
     setSelectedCharacterType(null);
@@ -3941,21 +3622,24 @@ ${answerLanguageRule(project.language, ['category'])}`;
     const run = ++builderRunRef.current;
     setCharacterBuilderStep(3);
 
-    const questions = await generateCharacterQuestions(
+    const outcome = await generateCharacterQuestions(
       selectedCharacterType.type,
       characterRealPeople,
       selectedCharacterType.archetype
     );
 
-    // The builder was closed, reset or moved on meanwhile: the result belongs to nobody
+    // The builder was closed, reset or moved on meanwhile (another project too): the result belongs to nobody, and
+    // nothing is said about it
     if (run !== builderRunRef.current || !builderOpenRef.current) return;
 
-    if (questions && questions.questions) {
-      setCharacterQuestions(questions.questions);
+    const got = builderResult('questions', outcome);
+    if (got.ok) {
+      setCharacterQuestions(got.value.questions);
       // Answers belong to the questions they were given for; the generated profile stays (BUG-12)
       setCharacterAnswers({});
       setCharacterBuilderStep(4); // Move to questions step
     } else {
+      notify(got.notice.kind, got.notice.text);
       setCharacterBuilderStep(2);
     }
   };
@@ -3978,7 +3662,7 @@ ${answerLanguageRule(project.language, ['category'])}`;
     const run = ++builderRunRef.current;
     setCharacterBuilderStep(5);
 
-    const profile = await generateCharacterProfile(
+    const outcome = await generateCharacterProfile(
       selectedCharacterType.type,
       characterRealPeople,
       selectedCharacterType.archetype,
@@ -3987,11 +3671,17 @@ ${answerLanguageRule(project.language, ['category'])}`;
 
     if (run !== builderRunRef.current || !builderOpenRef.current) return;
 
-    if (profile) {
-      setCharacterProfile(profile);
+    const got = builderResult('profile', outcome, {
+      characterType: selectedCharacterType.type,
+      realPeople: characterRealPeople,
+      archetype: selectedCharacterType.archetype || {}
+    });
+    if (got.ok) {
+      setCharacterProfile(got.value);
       setCharacterBuilderStep(6); // Move to review step
     } else {
-      // The message was shown where the reason is known; the answers stay
+      // The one notice, now that the run is known to be this one's; the answers stay
+      notify(got.notice.kind, got.notice.text);
       setCharacterBuilderStep(4);
     }
   };
@@ -4032,61 +3722,12 @@ ${answerLanguageRule(project.language, ['category'])}`;
     resetCharacterBuilder();
   };
 
-  // Voice Edit Selected Text
-  const editByVoice = async (selectedText, voiceInstruction) => {
-    if (!window.electronAPI) {
-      console.error('[Voice] Electron API not available');
-      return null;
-    }
-
-    const currentMode = getCurrentMode();
-
-    const prompt = `ORIGINAL TEXT:
-${selectedText}
-
-USER INSTRUCTION (spoken):
-"${voiceInstruction}"
-
-TASK:
-Rewrite the text following the instruction.
-Preserve the general meaning but apply the requested change.
-${currentMode.systemPrompt}
-
-Return ONLY the rewritten text, no explanations or extra commentary.`;
-
-    try {
-      console.log('[Voice] Sending to AI...');
-      setVoiceState('processing');
-
-      const result = await callAIWithMode(prompt);
-
-      if (result.success) {
-        console.log('[Voice] AI response received');
-        setVoiceState('idle');
-        return {
-          original: selectedText,
-          revised: result.data.trim(),
-          instruction: voiceInstruction
-        };
-      } else {
-        console.error('[Voice] AI error:', result.error);
-        const asIs = asIsNotice(result.error);
-        if (asIs) notify(asIs.kind, asIs.text);
-        else notify('error', 'Tekstin muokkaus epäonnistui: ' + failureReason(result.error) + '.');
-        setVoiceState('error');
-        return null;
-      }
-    } catch (error) {
-      console.error('[Voice] Exception:', error);
-      const asIs = asIsNotice(error);
-      if (asIs) notify(asIs.kind, asIs.text);
-      else notify('error', 'Tekstin muokkaus epäonnistui: ' + failureReason(error) + '.');
-      setVoiceState('error');
-      return null;
-    }
-  };
-
-  // Muokkaa valintaa puhumalla: the voice button and Työkalut ▸ Tekoäly call this
+  // Muokkaa valintaa puhumalla: the voice button and Työkalut ▸ Tekoäly call this. The spoken instruction goes over
+  // the passage that was selected when the button was pressed, as a Pikamuokkaus edit without the prompt
+  // (quickEdit.js editPassage, long-manuscript stage P11): role edit, its usage row, nothing sent from a chapter
+  // marked Ei tekoälylle. The answer is suggestions in the text, accepted only with Hyväksy. (Until P11 the request
+  // went through the AI writing modes to the old handler of main, and the accept of a comparison card wrote the
+  // answer into the chapter.)
   const handleVoiceEdit = async () => {
     if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
     if (!textSelection || !textSelection.text.trim()) {
@@ -4099,14 +3740,32 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
       return;
     }
 
-    // A new voice edit replaces the comparison of the previous one
-    setVoiceDiffView(null);
+    // The passage the instruction is for: the selection of the press, wherever it stands when the answer comes
+    const chapterId = activeChapter.id;
+    const target = { text: textSelection.text, start: textSelection.start, end: textSelection.end };
+    // What is known at the press is said before the microphone starts (P11 app review A-02): an open Pikamuokkaus, a
+    // request running, a pending suggestion in the passage, a passage too long. editPassage checks it all again when
+    // the instruction has been heard.
+    const refusal = quickEditRef.current ? quickEditRef.current.checkPassage({ chapterId, target }) : null;
+    if (refusal) {
+      const notice = voiceEditNotice({ ok: false, ...refusal });
+      if (notice) notify(notice.kind, notice.text);
+      return;
+    }
+    // A project opened while the author spoke, or while the request ran, gets nothing of it: no request, no notice
+    // (P11 conformance review C-06, and C-02's rule for the voice edit)
+    const epoch = projectEpochRef.current;
     try {
       voiceOwnerRef.current = 'editor';
       setVoiceState('listening');
       console.log('[Voice] Listening for instruction...');
 
       const result = await voiceInputRef.current.listen();
+
+      if (projectEpochRef.current !== epoch) {
+        setVoiceState('idle');
+        return;
+      }
 
       if (result && result.transcript) {
         console.log('[Voice] Heard:', result.transcript);
@@ -4121,22 +3780,28 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
             'Käytä ohjetta',
             'Peruuta'
           );
-          if (!confirmed) return;
+          if (!confirmed || projectEpochRef.current !== epoch) return;
         }
 
-        // Send to AI; the result goes back to what was sent, wherever it stands then
-        const target = sentTarget(activeChapter.id, textSelection, projectEpochRef.current);
-        const diffResult = await editByVoice(textSelection.text, result.transcript);
-
-        if (diffResult) {
-          // A result for a project that is no longer open is not shown (rule 14)
-          if (target.epoch !== projectEpochRef.current) return;
-          oldPathTargetRef.current.voice = target;
-          setVoiceDiffView(diffResult);
-        } else {
-          // editByVoice left the button in its error state: back to idle as after any error
-          setTimeout(() => setVoiceState('idle'), 2000);
+        setVoiceState('processing');
+        const outcome = await quickEditRef.current.editPassage({
+          chapterId,
+          target,
+          instruction: result.transcript,
+          action: VOICE_EDIT.ACTION,
+          actionLabel: VOICE_EDIT.ACTION_LABEL
+        });
+        setVoiceState('idle');
+        if (projectEpochRef.current !== epoch) return;
+        // The suggestions stand over the passage and its selection became a caret (editPassage): the voice bar's
+        // selection is gone too, as after Ehdota valintaan, so the bar does not come back over the accepted text
+        // Only the press's own selection: one the author made while the request ran stays (P11 review C-08)
+        if (outcome && outcome.ok) {
+          setTextSelection(current => (current && current.start === target.start && current.end === target.end && current.text === target.text ? null : current));
         }
+        // Nothing to say when the suggestions are in the text (the suggestion bar shows them)
+        const notice = voiceEditNotice(outcome);
+        if (notice) notify(notice.kind, notice.text);
       } else {
         // Nothing was heard
         setVoiceState('idle');
@@ -4149,35 +3814,8 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
     }
   };
 
-  // The text an old path sent is found again: at its stored place, else at its one occurrence (5.7);
-  // never in another chapter or another project
-  const OLD_PATH_CHANGED = 'Teksti on muuttunut ehdotuksen luomisen jälkeen. Muutosta ei tehty.';
-  const placeOldPathText = (target, revised) => {
-    const liveText = editorRef.current ? editorRef.current.value : activeChapter.content;
-    const placed = placeSentText(liveText, target, { chapterId: activeChapter.id, epoch: projectEpochRef.current }, revised);
-    if (placed === null) notify('warning', OLD_PATH_CHANGED);
-    return placed;
-  };
-
-  // Accept voice edit: the ehdotus replaces the text that was sent, not the selection of the moment
-  const acceptVoiceEdit = () => {
-    if (!voiceDiffView) return;
-    const newContent = placeOldPathText(oldPathTargetRef.current.voice, voiceDiffView.revised);
-    if (newContent === null) return;
-
-    updateChapterContent(newContent, false, { noMerge: true });
-
-    // Clear diff view and selection
-    setVoiceDiffView(null);
-    setTextSelection(null);
-    console.log('[Voice] Edit accepted');
-  };
-
-  // Reject voice edit
-  const rejectVoiceEdit = () => {
-    setVoiceDiffView(null);
-    console.log('[Voice] Edit rejected');
-  };
+  // Liitä muokkauksina: the compared text changed while its dialog was open, so nothing was proposed
+  const PASTE_TARGET_CHANGED = 'Teksti on muuttunut ehdotuksen luomisen jälkeen. Muutosta ei tehty.';
 
   // Kirjoita tekoälyn kanssa… (Työkalut ▸ Tekoäly and the Tekoäly tab): the write prompt of Pikamuokkaus at the caret
   // (long-manuscript stage P8). Its draft is one pending block the author accepts or rejects. The old dialog of
@@ -4454,9 +4092,8 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
       try {
         // Load all AI module scripts
         // BatchProcessor, StoryContinuityTracker, HybridWritingFlow and RefinementManager went with the old Magnum Opus,
-        // Kirjoita luku uudelleen and the Hybrid dialog (long-manuscript stage P8). CostOptimizer stays until P11.
+        // Kirjoita luku uudelleen and the Hybrid dialog (long-manuscript stage P8); the dollar cost counter went in P11
         const modules = [
-          { name: 'CostOptimizer', src: './src/services/ai/CostOptimizer.js' },
           { name: 'PlotThreadTracker', src: './src/services/story/PlotThreadTracker.js' }
         ];
 
@@ -4485,11 +4122,6 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
         setTimeout(() => {
           try {
             // Initialize modules
-            if (window.CostOptimizer) {
-              costOptimizerRef.current = new window.CostOptimizer(project);
-              console.log('[AI] CostOptimizer initialized');
-            }
-
             if (window.PlotThreadTracker) {
               plotThreadTrackerRef.current = new window.PlotThreadTracker(project);
               console.log('[AI] PlotThreadTracker initialized');
@@ -4510,9 +4142,6 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
 
   // Update project references in AI modules when project changes
   useEffect(() => {
-    if (costOptimizerRef.current) {
-      costOptimizerRef.current.project = project;
-    }
     if (plotThreadTrackerRef.current) {
       plotThreadTrackerRef.current.project = project;
     }
@@ -4663,11 +4292,11 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
     }
   }, [searchResults, currentSearchIndex, activeChapterId, showFindDialog]);
 
-  // The dock floats over the page's last lines (V 6.5): when the voice bar or the voice comparison appears
-  // for a selection that lies under it, the text scrolls up until the selection ends 16px above the
-  // occupant (the 30vh of free scroll under the last line leaves room). The selection's start stays in view.
+  // The dock floats over the page's last lines (V 6.5): when the voice bar appears for a selection that lies
+  // under it, the text scrolls up until the selection ends 16px above the occupant (the 30vh of free scroll
+  // under the last line leaves room). The selection's start stays in view.
   useEffect(() => {
-    if (!((voiceInputAvailable && textSelection) || voiceDiffView)) return undefined;
+    if (!(voiceInputAvailable && textSelection)) return undefined;
     const frame = requestAnimationFrame(() => {
       const scroller = editorRef.current;
       const view = scroller && scroller.faustView;
@@ -4687,7 +4316,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
       if (step > 0) scroller.scrollTop += step;
     });
     return () => cancelAnimationFrame(frame);
-  }, [textSelection, voiceDiffView, voiceInputAvailable]);
+  }, [textSelection, voiceInputAvailable]);
 
   // Editing while results are shown moves the text under them: search again
   useEffect(() => {
@@ -4819,7 +4448,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
           ReactDOM.flushSync(() => setPasteEditsRequest(null));
           const result = suggestionsRef.current.confirmPaste(choice);
           // The compared text changed while the dialog was open (a menu command reaches the editor): nothing was proposed
-          if (result && result.error === 'target-changed') notify('warning', OLD_PATH_CHANGED);
+          if (result && result.error === 'target-changed') notify('warning', PASTE_TARGET_CHANGED);
         }
       })
     ),
@@ -6247,7 +5876,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
           // floats over the paper. One occupant, in the order of the expression at its end.
           (() => {
             // Voice edit bar (appears when text is selected)
-            const voiceBarShown = !!(!aiDisabled && !chapterNoAI && voiceInputAvailable && textSelection && !voiceDiffView);
+            const voiceBarShown = !!(!aiDisabled && !chapterNoAI && voiceInputAvailable && textSelection);
             const voiceBar = voiceBarShown ? e('div', {
               className: 'faust-voicebar',
               'data-state': voiceState === 'listening' ? 'listening' : undefined
@@ -6279,56 +5908,10 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
                     )
             ) : null;
 
-            // Voice comparison (after a voice edit has produced an ehdotus): the floating result block
-            const voiceCard = voiceDiffView ? (() => {
-              // The column heads and the counts read one count of the words
-              const stats = changeStats(voiceDiffView.original || '', voiceDiffView.revised || '');
-
-              return e('div', { className: 'faust-result faust-result--floating' },
-                e('div', { className: 'faust-result__head' },
-                  e('span', { className: 'faust-label' }, 'Ehdotus'),
-                  diffCounts(stats)
-                ),
-                e('div', { className: 'faust-result__context' }, `Puhuttu ohje: ”${voiceDiffView.instruction}”`),
-                // The legend of M C.11 row 28, worded for the two columns of this comparison (R-20)
-                // Each mark is shown by a sample; the words are plain (struck through, the key was the
-                // hardest text of the comparison to read)
-                e('div', { className: 'faust-meta faust-diff__legend' },
-                  e('span', { className: 'faust-diff__key' }, diffSample('ins'), 'Vihreä: on ehdotuksessa, mutta ei alkuperäisessä tekstissä.'),
-                  e('span', { className: 'faust-diff__key' }, diffSample('del'), 'Punainen yliviivattu: on alkuperäisessä tekstissä, mutta ei ehdotuksessa.')),
-                // The word comparison in the shared renderer (R-87): the old text with its deletions
-                // (del.faust-mark--del), the ehdotus with its insertions (ins.faust-mark--ins)
-                e('div', { className: 'faust-result__body' },
-                  e(DiffView, {
-                    mode: 'split',
-                    pieces: computeTextDiff(voiceDiffView.original, voiceDiffView.revised),
-                    // The heads as in Versioiden vertailu: the name in the interface face, the count beside it
-                    before: e(React.Fragment, null,
-                      e('span', { className: 'faust-ui' }, 'Alkuperäinen'),
-                      e('span', { className: 'faust-diff__count' }, count(stats.originalWords, 'sana'))),
-                    after: e(React.Fragment, null,
-                      e('span', { className: 'faust-ui' }, 'Ehdotus'),
-                      e('span', { className: 'faust-diff__count' }, count(stats.revisedWords, 'sana')))
-                  })
-                ),
-                e('div', { className: 'faust-result__actions' },
-                  e('button', {
-                    type: 'button',
-                    className: 'faust-btn faust-btn--quiet',
-                    onClick: rejectVoiceEdit
-                  }, 'Hylkää'),
-                  e('button', {
-                    type: 'button',
-                    className: 'faust-btn faust-btn--primary',
-                    onClick: acceptVoiceEdit
-                  }, 'Korvaa valittu teksti')
-                )
-              );
-            })() : null;
-
             // Kirjoita rungosta (stage P8) after pending suggestions and before the voice bar: its own draft is a block in
             // the text, not one of the suggestions the bar counts
-            return e('div', { className: 'faust-dock' }, voiceDiffView ? voiceCard : dockSuggestionsFirst ? dockSuggestionBar : dockOutlineBar || (voiceBarShown ? voiceBar : dockSuggestionBar));
+            // The voice edit's answer is suggestions (stage P11): the suggestion bar shows them, as any other's
+            return e('div', { className: 'faust-dock' }, dockSuggestionsFirst ? dockSuggestionBar : dockOutlineBar || (voiceBarShown ? voiceBar : dockSuggestionBar));
           })()
         )
       ),
@@ -6977,7 +6560,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
                     )
                   )
                 ),
-                // A section action of a side panel tab: the block button, as Nollaa kustannuslaskuri (V 4.1)
+                // A section action of a side panel tab: the block button (V 4.1)
                 e('button', {
                   type: 'button',
                   className: 'faust-btn faust-btn--block',
@@ -7005,37 +6588,8 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
             })
           ),
 
-          // AI TAB (with "Tekoäly pois" only the settings block above stays)
-          inspectorTab === 'ai' && !aiDisabled && (() => {
-            // The Finnish description of each mode (menu spec A.3); the stored names and colours are not shown
-            const modeTips = {
-              exploration: 'Ideointi: tekoäly kokeilee rohkeasti ja tarjoaa vaihtoehtoja',
-              production: 'Kirjoitus: tekoäly seuraa suunnitelmaa ja tarinan linjaa',
-              polish: 'Viimeistely: tekoäly hioo kieltä ja tyyliä ja muuttaa sisältöä vain vähän'
-            };
-            return e('section', { className: 'faust-section' },
-              e('div', { className: 'faust-section__head' }, e('div', { className: 'faust-section__title' }, 'Tekoälyn työtapa')),
-
-              // Mode selector buttons
-              e('div', { className: 'faust-segmented faust-segmented--block', role: 'group', 'aria-label': 'Tekoälyn työtapa' },
-                Object.keys(project.ai.modes).map(modeName =>
-                  e('button', {
-                    key: modeName,
-                    className: 'faust-segmented__option',
-                    'aria-pressed': project.ai.currentMode === modeName,
-                    title: modeTips[modeName],
-                    onClick: () => setAIMode(modeName)
-                  }, labelOf('mode', modeName))
-                )
-              ),
-
-              // Current mode info
-              // Standing as a help line it ends with a full stop, as every help line of the tab (the tooltip keeps M's form)
-              modeTips[project.ai.currentMode] && e('div', { className: 'faust-meta', style: { marginTop: 'var(--sp-2)' } },
-                modeTips[project.ai.currentMode] + '.')
-            );
-          })(),
-
+          // AI TAB (with "Tekoäly pois" only the settings block above stays). Its section Tekoälyn työtapa (the AI writing
+          // modes) and Tekoälyn kustannukset (the dollar counter) went in the long-manuscript stage P11 (decision 6)
           // Kirjoita tekoälyn kanssa: the write prompt of Pikamuokkaus at the caret (stage P8; the old dialog is gone);
           // not in a chapter marked "Ei tekoälylle"
           inspectorTab === 'ai' && !aiDisabled && !chapterNoAI && e('section', { className: 'faust-section' },
@@ -7064,17 +6618,11 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
                 e('div', { className: 'faust-section__title' }, icons.stone({ size: 14, className: 'faust-icon--sigil' }), ' ', e('span', { className: 'faust-kept-name' }, 'Magnum Opus'))),
               e('div', { className: 'faust-meta', style: { marginBottom: 'var(--sp-3)' } }, OUTLINE_TEXT.description),
 
-              // Cost estimation: the model the steps are written with comes first (R-17)
-              e('div', { className: 'faust-card faust-card--compact', style: { marginBottom: 'var(--sp-3)' } },
-                e('div', { className: 'faust-card__title' }, 'Kustannusarvio'),
-                // No link: the card stands on the tab the link opens (the model is chosen at the top of it)
-                e(AiModelBadge, { role: 'prose', config: aiSource }),
-                // Without a model there is no model whose price could be estimated: the line is left out
-                !noDefaultModel && e('div', { className: 'faust-meta' },
-                  aiSource && aiSource.provider === 'cherry'
-                    ? 'Hinta riippuu Cherry Studiossa valitusta mallista.'
-                    : 'Hinta: ei arviota tälle mallille')
-              ),
+              // The model the steps are written with comes first (R-17). It stood on the card Kustannusarvio, whose price
+              // line went with the dollar cost tracking in stage P11 (it never had a price for a gateway model). No
+              // link: the line stands on the tab the link opens (the model is chosen at the top of it)
+              e('div', { style: { marginBottom: 'var(--sp-3)' } },
+                e(AiModelBadge, { role: 'prose', config: aiSource })),
 
               // Kirjoita rungosta of the open chapter: a disabled button says why (M B.8)
               e('span', { title: writeTitle, style: { display: 'block' } },
@@ -7087,66 +6635,6 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
                 }, write && write.busy
                   ? e('span', { className: 'faust-spinner faust-spinner--sm', 'aria-hidden': 'true' })
                   : icons.stone({ size: 14, className: 'faust-icon--sigil' }), OUTLINE_TEXT.write))
-            );
-          })(),
-
-          // AI Cost Tracking
-          inspectorTab === 'ai' && !aiDisabled && costOptimizerRef.current && (() => {
-            const stats = costOptimizerRef.current.getStats();
-            const providers = Object.keys(stats.byProvider || {});
-            // Requests of a model without a price (every Cherry Studio model) are counted, but there is no
-            // sum to show for them: the money rows say so in the words of the Kustannusarvio card
-            const unpriced = stats.unpricedRequests || 0;
-            const pricedRequests = (stats.totalRequests || 0) - unpriced;
-            const costShown = (amount) => (unpriced > 0 && pricedRequests === 0 ? 'ei arviota' : formatCostFi(amount));
-            const nothingCounted = !(stats.totalRequests > 0);
-
-            return e('section', { className: 'faust-section' },
-              e('div', { className: 'faust-section__head' },
-                e('div', { className: 'faust-section__title' }, 'Tekoälyn kustannukset')
-              ),
-              e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
-                // Overall stats
-                e('div', { className: 'faust-card faust-card--compact' },
-                  e('div', { className: 'faust-kv' }, e('span', null, 'Yhteensä:'), e('span', null, costShown(stats.totalSpent))),
-                  e('div', { className: 'faust-kv' }, e('span', null, 'Pyyntöjä:'), e('span', null, (stats.totalRequests || 0).toLocaleString('fi-FI'))),
-                  e('div', { className: 'faust-kv' }, e('span', null, 'Käsiteltyä tekstiä (tokenia):'), e('span', null, (stats.totalTokens || 0).toLocaleString('fi-FI'))),
-                  e('div', { className: 'faust-kv' }, e('span', null, 'Keskimäärin / pyyntö:'), e('span', null, costShown(stats.averageCostPerRequest))),
-                  // Both kinds counted: the sum is of the priced ones, and the others are named beside it
-                  unpriced > 0 && pricedRequests > 0 && e('div', { className: 'faust-kv' },
-                    e('span', null, 'Ilman hinta-arviota:'), e('span', null, count(unpriced, 'pyyntö')))
-                ),
-
-                // By source: not rendered while every request is booked under one source
-                providers.length > 1 && e('details', { className: 'faust-disclosure' },
-                  e('summary', null, icons.chevronRight({ size: 14 }), `Kustannukset lähteittäin (${providers.length})`),
-                  e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)', marginTop: 'var(--sp-1)' } },
-                    providers.map(provider => {
-                      const providerStats = stats.byProvider[provider] || {};
-                      return e('div', { key: provider, className: 'faust-card faust-card--compact' },
-                        e('div', { className: 'faust-kv' }, e('span', null, labelOf('costSource', provider)),
-                          e('span', null, providerStats.unpriced > 0 && providerStats.unpriced >= (providerStats.requests || 0) ? 'ei arviota' : formatCostFi(providerStats.cost))),
-                        e('div', { className: 'faust-meta' },
-                          `${count(providerStats.requests || 0, 'pyyntö')} · ${(providerStats.tokens || 0).toLocaleString('fi-FI')} tokenia`)
-                      );
-                    })
-                  )
-                ),
-
-                // Nothing counted yet: nothing to reset (the span carries the title of the disabled button, M B.8)
-                e('span', { title: nothingCounted ? 'Laskurissa ei ole vielä pyyntöjä' : undefined, style: { display: 'block' } },
-                  e('button', {
-                    type: 'button',
-                    className: 'faust-btn faust-btn--block',
-                    disabled: nothingCounted,
-                    title: nothingCounted ? 'Laskurissa ei ole vielä pyyntöjä' : undefined,
-                    onClick: async () => {
-                      if (!(await askConfirm('Nollataanko kustannuslaskuri?', 'Kertyneet kustannustiedot poistetaan. Projektin teksti ei muutu.', 'Nollaa kustannuslaskuri', 'Peruuta', { danger: true }))) return;
-                      costOptimizerRef.current.reset();
-                      setProject(prev => ({ ...prev }));
-                    }
-                  }, 'Nollaa kustannuslaskuri'))
-              )
             );
           })(),
 
@@ -7275,16 +6763,16 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
                     ? 'Oma teksti'
                     : instruction
                       ? `Kirjoitettu uudelleen ohjeella: ”${instruction}”`
-                      : 'Tekoälyn kirjoittama' + (from.mode ? ` · työtapa: ${labelOf('mode', from.mode).toLowerCase()}` : '');
+                      // An old version's stored writing mode is not named: the modes went in P11 (app review A-07)
+                      : 'Tekoälyn kirjoittama';
                   const rating = version.userRating || 0;
 
                   return e('div', { key: version.id, className: 'faust-card faust-card--compact', 'aria-current': isCurrent ? 'true' : undefined },
                     e('div', { className: 'faust-card__title' }, `Versio ${versionNo}${isCurrent ? ' (nykyinen)' : ''}`),
                     dateLine && e('div', { className: 'faust-meta' }, dateLine),
                     e('div', { className: 'faust-meta' }, origin),
-                    e('div', { className: 'faust-meta' },
-                      count(versionWords(version), 'sana') +
-                      (version.cost > 0 ? ` · ${formatCostFi(version.cost)}` : '')),
+                    // An old version's stored dollar cost is not shown: the cost tracking went in stage P11
+                    e('div', { className: 'faust-meta' }, count(versionWords(version), 'sana')),
                     version.userFeedback && e('div', { className: 'faust-meta' }, `Oma kommentti: ”${version.userFeedback}”`),
 
                     // Own rating: five stars (Rating); each keeps the comment (third argument)
@@ -7690,7 +7178,11 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
       const castPlanIncomplete = castSuggestions.length < plannedTypes.length || castSuggestions.some((s) =>
         !s || (!s.archetypeFamily && !s.functionInStory && !s.flaws && !(Array.isArray(s.examples) && s.examples.length > 0)));
       const castIncompleteText = 'Tekoäly ei antanut ehdotusta kaikille hahmotyypeille. Muokkaa hahmotyyppejä ja pyydä ehdotukset uudelleen.';
+      // Peruuta, Esc and the close button while the suggestions are asked for: the request stops (P11 app review A-01)
+      // and its run goes stale at once, so its cancelled answer says nothing
       const closeCastPlan = () => {
+        stopCharacterRequest(castRequestRef);
+        castPlanRunRef.current += 1;
         setShowCastPlanDialog(false);
         setCastPlanStep(1);
       };
@@ -7712,17 +7204,12 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
         // Move to step 2 and start the analysis
         setCastPlanStep(2);
         const run = ++castPlanRunRef.current;
-        let analysis = null;
-        let reason = '';
-        try {
-          analysis = await analyzeCast(types);
-        } catch (error) {
-          reason = (error && error.message) || '';
-        }
+        const outcome = await analyzeCast(types);
 
         // M C.10 row 12a: a result of an earlier run, or of a closed dialog, is dropped
         if (run !== castPlanRunRef.current || !castPlanOpenRef.current) return;
 
+        const analysis = outcome.ok ? outcome.data : null;
         if (analysis) {
           // One suggestion per typed type: same type text, else the same position, else a blank
           const received = Array.isArray(analysis.suggestions) ? analysis.suggestions.filter((s) => s && typeof s === 'object') : [];
@@ -7749,8 +7236,9 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
 
           setCastPlanStep(3); // Move to review step
         } else {
-          const why = String(reason).trim().replace(/\.+$/, '') || 'tekoälyn vastausta ei voitu lukea';
-          notify('error', 'Hahmotyyppien analyysi epäonnistui: ' + why + '.');
+          // 'Hahmotyyppien analyysi epäonnistui: <syy>.', or a stop, Tekoäly pois and the wire guard as they are
+          const notice = characterNotice('cast', outcome);
+          notify(notice.kind, notice.text);
           setCastPlanStep(1); // Back to input; the field keeps its text
         }
       };
@@ -7809,7 +7297,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
             castPlanStep === 2 ? e('div', { className: 'faust-empty', role: 'status' },
               e('span', { className: 'faust-spinner faust-spinner--lg' }),
               e('div', { className: 'faust-empty__title' }, 'Tekoäly analysoi hahmotyyppejä…'),
-              e('div', { className: 'faust-empty__hint' }, 'Tämä voi kestää 10–30 sekuntia.')
+              e('div', { className: 'faust-empty__hint' }, 'Tämä voi kestää 20–60 sekuntia.')
             ) : null,
 
             // Step 3: suggestions
@@ -7996,7 +7484,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
             characterBuilderStep === 3 ? e('div', { className: 'faust-empty', role: 'status' },
               e('span', { className: 'faust-spinner faust-spinner--lg' }),
               e('div', { className: 'faust-empty__title' }, 'Tekoäly laatii tarkentavia kysymyksiä…'),
-              e('div', { className: 'faust-empty__hint' }, 'Tämä voi kestää 10–20 sekuntia.')
+              e('div', { className: 'faust-empty__hint' }, 'Tämä voi kestää 20–40 sekuntia.')
             ) : null,
 
             // Step 4: answer the questions
@@ -8031,7 +7519,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
             characterBuilderStep === 5 ? e('div', { className: 'faust-empty', role: 'status' },
               e('span', { className: 'faust-spinner faust-spinner--lg' }),
               e('div', { className: 'faust-empty__title' }, 'Tekoäly luo hahmon profiilia…'),
-              e('div', { className: 'faust-empty__hint' }, 'Tämä voi kestää 20–40 sekuntia.')
+              e('div', { className: 'faust-empty__hint' }, 'Tämä voi kestää noin minuutin.')
             ) : null,
 
             // Step 6: review the profile
@@ -8161,7 +7649,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
         if (from.userFeedback && String(from.userFeedback).trim()) {
           return [e('span', { key: 'l' }, 'Kirjoitettu uudelleen ohjeella: '), e('span', { key: 'q', className: 'faust-quote' }, '”' + from.userFeedback + '”')];
         }
-        return 'Tekoälyn kirjoittama' + (from.mode ? ' · työtapa: ' + labelOf('mode', from.mode).toLowerCase() : '');
+        return 'Tekoälyn kirjoittama';
       };
       // The current version: the one the chapter names, or else the newest whose text is the chapter's text now
       const textNow = activeChapter ? chapterText(activeChapter) : '';
@@ -8619,7 +8107,10 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
             !aiDisabled && e('div', { className: 'faust-empty__hint' }, hasCastPlan ? 'Luo ensimmäinen valitsemalla + Uusi hahmo…' : 'Aloita valitsemalla Suunnittele hahmot…'))
         : e('div', { className: 'faust-listgrid' },
             characters.map((char, idx) => {
-              const role = (char.basicInfo && char.basicInfo.role) || char.role || '';
+              // A builder-made character carries its role in the profile's storyFit (P11 app review A-08): the card
+              // names it as the profile view does
+              const storyFit = char.ensemble && char.ensemble.storyFit;
+              const role = (char.basicInfo && char.basicInfo.role) || char.role || (storyFit && storyFit.narrativeRole) || '';
               const archetype = archetypeOf(char);
               const description = (char.basicInfo && char.basicInfo.description) || char.description || '';
               return e('button', {

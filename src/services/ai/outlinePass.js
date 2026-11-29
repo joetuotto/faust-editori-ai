@@ -24,7 +24,7 @@
  */
 
 const { normalizeBeats, BEATS } = require('../story/beats.js');
-const { failureReason, asIsNotice } = require('./oldPaths.js');
+const { failureReason, asIsNotice, withoutLeadIns } = require('./failureNotice.js');
 
 const OUTLINE = Object.freeze({
   MAX_STEPS: BEATS.MAX_PROPOSALS,
@@ -346,25 +346,8 @@ function proposeNotice({ result, fresh = 0, title = '', shown = false, noAIMessa
   return { write: false, notice: say('error', `${OUTLINE_TEXT.proposeFailed(title)} epäonnistui: ${failureReason(message)}.`, true) };
 }
 
-// The lead-ins of the write flow's reasons (aiClient.reasonText, the request layer's failure): the step's notice
-// says the failure itself, so '<Toiminto> epäonnistui: Ei ehdotusta: …' would say it twice (review, C-04 / A-03)
-const LEAD_INS = [/^Ei ehdotusta\s*[:.]\s*/i, /^Tekoälypyyntö epäonnistui\s*:\s*/i];
-
-/** The text without the write flow's lead-ins ('Ei ehdotusta:', 'Tekoälypyyntö epäonnistui:'). */
-function withoutLeadIns(text) {
-  let rest = asText(text).trim();
-  let found = true;
-  while (found) {
-    found = false;
-    for (const lead of LEAD_INS) {
-      if (lead.test(rest)) {
-        rest = rest.replace(lead, '').trim();
-        found = true;
-      }
-    }
-  }
-  return rest;
-}
+// The lead-ins of the write flow's reasons ('Ei ehdotusta:', 'Tekoälypyyntö epäonnistui:') are stripped by
+// withoutLeadIns (failureNotice.js): the step's notice says the failure itself (review, C-04 / A-03)
 
 /** The reason a step ended without a draft, as it stands after '… epäonnistui: ' (no full stop of its own). */
 function stepReason(text) {

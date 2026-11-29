@@ -62,7 +62,8 @@ describe('Magnum Opus writes from the outline through the write flow, one draft 
   });
 
   test('the bar stands in the dock after pending suggestions; its command and place go to the run', () => {
-    expect(app).toContain("return e('div', { className: 'faust-dock' }, voiceDiffView ? voiceCard : dockSuggestionsFirst ? dockSuggestionBar : dockOutlineBar || (voiceBarShown ? voiceBar : dockSuggestionBar));");
+    // The voice edit's comparison card left the dock in stage P11: its answer is suggestions, shown by the suggestion bar
+    expect(app).toContain("return e('div', { className: 'faust-dock' }, dockSuggestionsFirst ? dockSuggestionBar : dockOutlineBar || (voiceBarShown ? voiceBar : dockSuggestionBar));");
     expect(app).toContain('onPlace: (place) => outlineRunRef.current.setPlace(place),');
     expect(app).toContain('onWrite: () => writeNextStep(),');
     expect(app).toContain('onShow: () => showStepDraft(),');
@@ -145,7 +146,7 @@ describe('no path the stage touched writes model output into a chapter\'s text',
     expect(app).not.toMatch(/content: result\.content|content: version\.content|newContent = result|new window\.(RefinementManager|BatchProcessor)/);
   });
 
-  test('the callers of updateChapterContent are the editor, the author\'s tools and the accepts of a shown result', () => {
+  test('the callers of updateChapterContent are the editor and the author\'s own tools', () => {
     const callers = [];
     const re = /updateChapterContent\(/g;
     let match;
@@ -154,11 +155,13 @@ describe('no path the stage touched writes model output into a chapter\'s text',
       const name = /\n {2}const (\w+) = /.exec(app.slice(before, match.index + 1));
       callers.push(name ? name[1] : '?');
     }
-    // The formatting tools (applyEdit), Korvaa (replaceCurrent) and Korvaa kaikki (setChapterText), the voice edit's
-    // accept of a result the author was shown (the old path P11 moves), and one call in the render after the last const
-    // of the component (read here as dockSuggestionBar): the editor's onChange. Stage P9 removed Liminal Engine's
-    // Korvaa valittu teksti (applyAiSuggestion) and the keskustelu's Lisää luvun loppuun (ClaudeChat onInsertText)
-    expect(Array.from(new Set(callers)).sort()).toEqual(['acceptVoiceEdit', 'applyEdit', 'dockSuggestionBar', 'replaceCurrent', 'setChapterText'].sort());
+    // The formatting tools (applyEdit), Korvaa (replaceCurrent) and Korvaa kaikki (setChapterText), and one call in the
+    // render after the last const of the component (read here as dockSuggestionBar): the editor's onChange. Stage P9
+    // removed Liminal Engine's Korvaa valittu teksti (applyAiSuggestion) and the keskustelu's Lisää luvun loppuun
+    // (ClaudeChat onInsertText); stage P11 the voice edit's accept (acceptVoiceEdit), whose answer is suggestions now.
+    // So no path writes model output into a chapter's content outside the suggestion layer and the draft block
+    expect(Array.from(new Set(callers)).sort()).toEqual(['applyEdit', 'dockSuggestionBar', 'replaceCurrent', 'setChapterText'].sort());
+    expect(app).not.toMatch(/acceptVoiceEdit|placeOldPathText/);
     expect(callers.filter(name => name === 'dockSuggestionBar')).toHaveLength(1);
     expect(callers).not.toEqual(expect.arrayContaining(['acceptContinuation', 'acceptRewrite', 'acceptExpansion', 'generateChapter']));
   });

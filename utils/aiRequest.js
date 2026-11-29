@@ -46,8 +46,7 @@ const AI_CONSTANTS = {
   THINK_TAGS: ['think', 'thinking', 'reasoning'],
   CONTEXT_OVERFLOW_PATTERNS: [/context (length|window)/i, /maximum context/i, /too many tokens/i, /prompt is too long/i],
   SYSTEM_REJECTED_PATTERNS: [/system (role|message|prompt).*(not supported|not allowed|unsupported)/i, /does not support.*system/i],
-  MODEL_UNAVAILABLE_PATTERN: /is not available through the API gateway|Invalid model format/,
-  STOP_LATCH_MS: 3000                 // after "Pysäytä tekoäly" the old handlers refuse for this long
+  MODEL_UNAVAILABLE_PATTERN: /is not available through the API gateway|Invalid model format/
 };
 
 // The same sentence as AI_OFF_SENTENCE in src/services/format.fi.js: the
@@ -486,7 +485,7 @@ function classifyAIError(error, cfg, context = {}) {
 
   if (error && CODED.includes(error.code)) return result(error.code, rawMessage);
 
-  // A stop is not a failure; the old handlers show this text for an aborted call
+  // A stop is not a failure: an aborted call reads as stopped
   if (error instanceof APIUserAbortError || (error && error.name === 'AbortError')) {
     return result('cancelled', CANCELLED_MESSAGE);
   }
@@ -579,9 +578,7 @@ function lastMessage(stream) {
  * The table of running requests.
  *
  * start() streams one request and resolves with a MainResult; it never
- * rejects. cancel() and abortAll() stop requests; track() lets the old
- * handlers register their own AbortController, so that one command stops
- * everything.
+ * rejects. cancel() and abortAll() stop requests.
  */
 function createRequestTable(deps = {}) {
   const {
@@ -596,8 +593,6 @@ function createRequestTable(deps = {}) {
   } = deps;
 
   const entries = new Map();    // id → entry of a request this table started
-  const tracked = new Set();    // AbortControllers of requests the old handlers started
-  let latchedUntil = 0;
 
   function emptyResult(id, startedAt) {
     return {
@@ -1015,55 +1010,27 @@ function createRequestTable(deps = {}) {
   }
 
   /**
-   * Stop everything: own requests and the tracked requests of the old
-   * handlers. With latchMs the old handlers also refuse for that long, so
-   * that a batch loop cannot start its next chapter.
+   * Stop every request of this table. A new request right after a stop works: the latch that kept the old
+   * handlers refusing for a moment, and the controllers they registered (track), went with those handlers in
+   * the long-manuscript stage P11.
    */
-  function abortAll(options) {
-    const latchMs = options && options.latchMs > 0 ? options.latchMs : 0;
+  function abortAll() {
     let count = 0;
-
     for (const id of Array.from(entries.keys())) {
       if (cancel(id)) count += 1;
     }
-    for (const controller of Array.from(tracked)) {
-      try {
-        controller.abort();
-      } catch {
-        // Already ended
-      }
-      count += 1;
-    }
-
-    if (latchMs > 0) latchedUntil = now() + latchMs;
     return count;
   }
 
-  /**
-   * Register the AbortController of a request this table did not start.
-   * Returns release(), which may be called more than once.
-   */
-  function track(abortController) {
-    if (!abortController || typeof abortController.abort !== 'function') return noop;
-    tracked.add(abortController);
-    return () => {
-      tracked.delete(abortController);
-    };
-  }
+  const size = () => entries.size;
 
-  // Only the old handlers ask: a new request right after a stop must work
-  const isLatched = () => now() < latchedUntil;
-
-  const size = () => entries.size + tracked.size;
-
-  return { start, cancel, abortAll, size, track, isLatched };
+  return { start, cancel, abortAll, size };
 }
 
 module.exports = {
   AI_CONSTANTS,
   TOOL_LIMITS,
-  // The two sentences of a request that was not sent or was stopped; electron.js answers the old
-  // handlers with them too, so main carries each literal once
+  // The two sentences of a request that was not sent or was stopped
   AI_OFF_MESSAGE, CANCELLED_MESSAGE,
   codedError, validateRequest, resolveModel, modelSettingsFor, buildParams,
   normalizeStopReason, normalizeUsage, createThinkFilter,

@@ -270,7 +270,8 @@ describe('AI_CONSTANTS', () => {
     expect(AI_CONSTANTS.SEND_THINKING_OFF).toEqual({ cherry: true, anthropic: false });
     expect(AI_CONSTANTS.STOP_REASON_ALIASES).toEqual({ stop: 'end_turn', eos: 'end_turn', length: 'max_tokens', content_filter: 'refusal' });
     expect(AI_CONSTANTS.THINK_TAGS).toEqual(['think', 'thinking', 'reasoning']);
-    expect(AI_CONSTANTS.STOP_LATCH_MS).toBe(3000);
+    // The latch of the old handlers went with them (long-manuscript stage P11)
+    expect(AI_CONSTANTS).not.toHaveProperty('STOP_LATCH_MS');
     expect(AI_CONSTANTS.MODEL_UNAVAILABLE_PATTERN.source).toBe('is not available through the API gateway|Invalid model format');
     expect(AI_CONSTANTS.CONTEXT_OVERFLOW_PATTERNS).toHaveLength(4);
     expect(AI_CONSTANTS.SYSTEM_REJECTED_PATTERNS).toHaveLength(2);
@@ -1739,86 +1740,23 @@ describe('createRequestTable', () => {
     expect(table.abortAll()).toBe(0);
   });
 
-  test('abortAll aborts tracked controllers too and counts them', async () => {
-    const { table, streams } = setup();
-    const oldOne = new AbortController();
-    const oldTwo = new AbortController();
-    table.track(oldOne);
-    table.track(oldTwo);
-
-    const running = table.start(request(), () => {});
-    expect(table.size()).toBe(3);
-
-    expect(table.abortAll()).toBe(3);
-    expect(oldOne.signal.aborted).toBe(true);
-    expect(oldTwo.signal.aborted).toBe(true);
-    expect(streams[0].aborted).toBe(true);
-    await running;
-  });
-
-  test('tracked controllers do not count against MAX_ACTIVE_REQUESTS', async () => {
-    const streams = Array.from({ length: 8 }, () => fakeStream());
+  // Long-manuscript stage P11: the old handlers are gone, and with them the controllers they registered (track) and the
+  // latch that kept them refusing for a moment after a stop (isLatched). The table holds its own requests only
+  test('the table has no track or latch: abortAll stops its own requests, and a request right after a stop works', async () => {
+    const streams = [fakeStream(), fakeStream([ev.text('Uusi pyyntö toimii.'), ev.delta('end_turn'), { end: undefined }])];
     const { table } = setup({ streams });
-    for (let i = 0; i < 10; i += 1) table.track(new AbortController());
+    expect(table).not.toHaveProperty('track');
+    expect(table).not.toHaveProperty('isLatched');
+    expect(Object.keys(table).sort()).toEqual(['abortAll', 'cancel', 'size', 'start']);
 
-    const running = [];
-    for (let i = 1; i <= 8; i += 1) running.push(table.start(request({ id: `r${i}` }), () => {}));
-    expect(table.size()).toBe(18);
-
-    table.abortAll();
-    const results = await Promise.all(running);
-    expect(results.every(result => result.stopReason === 'cancelled')).toBe(true);
-  });
-
-  test('release removes a tracked controller and may be called twice', () => {
-    const { table } = setup();
-    const controller = new AbortController();
-    const other = new AbortController();
-
-    const release = table.track(controller);
-    table.track(other);
-    expect(table.size()).toBe(2);
-
-    release();
+    const running = table.start(request({ id: 'r1' }), () => {});
     expect(table.size()).toBe(1);
-    expect(() => release()).not.toThrow();
-    expect(table.size()).toBe(1);
+    // An option an old caller might still pass changes nothing
+    expect(table.abortAll({ latchMs: 3000 })).toBe(1);
+    expect((await running).stopReason).toBe('cancelled');
+    expect(table.size()).toBe(0);
 
-    // A released controller is no longer aborted, the other one is
-    expect(table.abortAll()).toBe(1);
-    expect(controller.signal.aborted).toBe(false);
-    expect(other.signal.aborted).toBe(true);
-
-    // Something that is not a controller is ignored
-    expect(() => table.track(null)()).not.toThrow();
-    expect(table.size()).toBe(1);
-  });
-
-  test('isLatched is true for latchMs after abortAll and false without latchMs', () => {
-    const { table, timers } = setup();
-    expect(table.isLatched()).toBe(false);
-
-    table.abortAll();
-    expect(table.isLatched()).toBe(false);
-    table.abortAll({});
-    expect(table.isLatched()).toBe(false);
-
-    table.abortAll({ latchMs: AI_CONSTANTS.STOP_LATCH_MS });
-    expect(table.isLatched()).toBe(true);
-    timers.advance(2999);
-    expect(table.isLatched()).toBe(true);
-    timers.advance(1);
-    expect(table.isLatched()).toBe(false);
-  });
-
-  test('start is not refused while latched', async () => {
-    const stream = fakeStream([ev.text('Uusi pyyntö toimii.'), ev.delta('end_turn'), { end: undefined }]);
-    const { table } = setup({ streams: [stream] });
-
-    table.abortAll({ latchMs: 3000 });
-    expect(table.isLatched()).toBe(true);
-
-    const result = await table.start(request(), () => {});
+    const result = await table.start(request({ id: 'r2' }), () => {});
     expect(result.ok).toBe(true);
     expect(result.text).toBe('Uusi pyyntö toimii.');
   });

@@ -3711,3 +3711,361 @@ describe('Ehdota valintaan leaves no selection over its suggestions (stage P9)',
     expect(h.editor.selectionStart).toBe(first.from);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Muokkaa valintaa puhumalla: an edit of a passage without the prompt (editPassage, long-manuscript stage P11)
+// ---------------------------------------------------------------------------
+
+describe('the voice edit\'s request: a Pikamuokkaus edit of the passage, its answer as suggestions (editPassage)', () => {
+  const VOICE = { action: 'voice-edit', actionLabel: 'Muokkaa valintaa puhumalla' };
+  const SAID = 'Poista turhat sanat, älä muuta muuta.';
+  const passage = (h) => {
+    const start = h.editor.value.indexOf(TARGET);
+    return { text: TARGET, start, end: start + TARGET.length };
+  };
+  const ask = (h, extra = {}) => h.quick.editPassage({ chapterId: 'chapter-1', target: passage(h), instruction: SAID, ...VOICE, ...extra });
+
+  test('one edit request: role edit, the edit task over the passage, the usage row in the menu\'s words; nothing is written', async () => {
+    const h = harness();
+    const pending = ask(h);
+    await flush();
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+    const { opts } = h.lastCall;
+    expect(opts).toMatchObject({ role: 'edit', thinking: 'off', original: TARGET, maxTokens: expect.any(Number) });
+    expect(opts.meta).toEqual({ action: 'voice-edit', actionLabel: 'Muokkaa valintaa puhumalla', instruction: SAID, chapterId: 'chapter-1' });
+    const built = h.context.build.mock.calls[0][0];
+    expect(built).toMatchObject({ role: 'edit', chapterId: 'chapter-1', selection: { from: 6, to: 6 + TARGET.length } });
+    expect(built.task).toMatchObject({ id: 'edit', instruction: SAID, payload: TARGET });
+    // The passage is held, and shown, while the request runs; no prompt opens
+    expect(h.editor.captureRange).toHaveBeenCalledWith(6, 6 + TARGET.length, { highlight: true });
+    expect(h.ui.openPrompt).not.toHaveBeenCalled();
+    expect(h.editor.value).toContain(TARGET);
+    h.lastCall.accept(SHORTER);
+    await expect(pending).resolves.toEqual({ ok: true, count: 2, groupId: 'g1', note: null });
+  });
+
+  test('the answer is suggestions over the passage, word by word, with the request\'s meta; the text changes only with Hyväksy', async () => {
+    const h = harness();
+    const pending = ask(h);
+    await flush();
+    h.lastCall.accept(SHORTER);
+    await pending;
+    expect(h.editor.pending.map(item => [item.original, item.insert])).toEqual([['hyvin ', ''], ['öistä ', '']]);
+    expect(h.editor.pending[0].meta).toMatchObject({ action: 'voice-edit', actionLabel: 'Muokkaa valintaa puhumalla', instruction: SAID, requestLogId: 'log-1' });
+    expect(h.editor.proposeChanges.mock.calls[0][1]).toMatchObject({ rangeId: expect.any(String) });
+    expect(h.editor.value).toBe(`Alku. ${TARGET} Loppu.`);
+    // Hyväksy (the suggestion bar's accept of the group): now the text is the model's
+    h.controller.acceptAll({ groupId: 'g1' });
+    expect(h.editor.value).toBe(`Alku. ${SHORTER} Loppu.`);
+  });
+
+  test('Hylkää leaves the text as it was', async () => {
+    const h = harness();
+    const pending = ask(h);
+    await flush();
+    h.lastCall.accept(SHORTER);
+    await pending;
+    h.controller.rejectAll({ groupId: 'g1' });
+    expect(h.editor.pending).toEqual([]);
+    expect(h.editor.value).toBe(`Alku. ${TARGET} Loppu.`);
+  });
+
+  test('a chapter marked Ei tekoälylle sends nothing and says why, as Pikamuokkaus does', async () => {
+    const h = harness();
+    h.state.blockedChapters.add('chapter-1');
+    await expect(ask(h)).resolves.toEqual({ ok: false, code: 'noAI', message: NO_AI });
+    expect(h.ai.requestEdit).not.toHaveBeenCalled();
+    expect(h.context.build).not.toHaveBeenCalled();
+    // The builder's own refusal says the same
+    const built = harness();
+    built.state.nextBuilt = { blocked: 'noAI' };
+    await expect(ask(built)).resolves.toEqual({ ok: false, code: 'noAI', message: NO_AI });
+    expect(built.ai.requestEdit).not.toHaveBeenCalled();
+  });
+
+  test('a chapter marked Ei tekoälylle while the answer was on its way gets no suggestions', async () => {
+    const h = harness();
+    const pending = ask(h);
+    await flush();
+    h.state.blockedChapters.add('chapter-1');
+    h.lastCall.accept(SHORTER);
+    await expect(pending).resolves.toEqual({ ok: false, code: 'noAI', message: NO_AI });
+    expect(h.editor.proposeChanges).not.toHaveBeenCalled();
+    expect(h.editor.ranges.size).toBe(0);
+  });
+
+  test('no suggestion, a failure and a stop come back with the request layer\'s reason; the passage is let go', async () => {
+    const none = harness();
+    let pending = ask(none);
+    await flush();
+    none.lastCall.fail('max_tokens', 'Ei ehdotusta: vastaus katkesi kesken, koska vastausraja täyttyi.');
+    await expect(pending).resolves.toEqual({ ok: false, code: 'max_tokens', message: 'Ei ehdotusta: vastaus katkesi kesken, koska vastausraja täyttyi.' });
+    expect(none.editor.ranges.size).toBe(0);
+    const failed = harness();
+    pending = ask(failed);
+    await flush();
+    failed.lastCall.fail('error', 'Ei ehdotusta: Cherry Studioon ei saada yhteyttä.');
+    await expect(pending).resolves.toMatchObject({ ok: false, code: 'error', message: 'Ei ehdotusta: Cherry Studioon ei saada yhteyttä.' });
+    const stopped = harness();
+    pending = ask(stopped);
+    await flush();
+    stopped.ai.stopAll();
+    await expect(pending).resolves.toEqual({ ok: false, code: 'cancelled', message: 'Pyyntö pysäytettiin.' });
+    for (const h of [none, failed, stopped]) expect(h.editor.proposeChanges).not.toHaveBeenCalled();
+  });
+
+  test('the passage changed while the request ran: nothing is proposed', async () => {
+    const h = harness();
+    const pending = ask(h);
+    await flush();
+    h.editor.value = h.editor.value.replace('hitaasti', 'nopeasti');
+    h.lastCall.accept(SHORTER);
+    await expect(pending).resolves.toEqual({ ok: false, code: 'changed', message: promptMessage('changed') });
+    expect(h.editor.proposeChanges).not.toHaveBeenCalled();
+  });
+
+  test('the passage is found where it stands when the instruction comes, and not when it changed before', async () => {
+    const h = harness();
+    const sent = passage(h);
+    h.editor.value = `Uusi alku. ${h.editor.value}`;
+    const pending = h.quick.editPassage({ chapterId: 'chapter-1', target: sent, instruction: SAID, ...VOICE });
+    await flush();
+    expect(h.context.build.mock.calls[0][0].selection.from).toBe(sent.start + 'Uusi alku. '.length);
+    h.lastCall.accept(SHORTER);
+    await expect(pending).resolves.toMatchObject({ ok: true, count: 2 });
+    const changed = harness();
+    const before = passage(changed);
+    changed.editor.value = changed.editor.value.replace('öistä', 'kylmää');
+    await expect(changed.quick.editPassage({ chapterId: 'chapter-1', target: before, instruction: SAID, ...VOICE }))
+      .resolves.toEqual({ ok: false, code: 'changed', message: 'Valittu teksti on muuttunut. Mitään ei lähetetty.' });
+    expect(changed.ai.requestEdit).not.toHaveBeenCalled();
+  });
+
+  test('one request at a time; another project, another chapter or a closed editor gets nothing', async () => {
+    const h = harness();
+    const first = ask(h);
+    await flush();
+    await expect(ask(h)).resolves.toEqual({ ok: false, code: 'busy', message: 'Edellinen tekoälypyyntö on vielä käynnissä.' });
+    // Pikamuokkaus waits for it too
+    h.quick.open();
+    h.send({ type: 'action', actionId: 'tighten', extra: '' });
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+    h.quick.reset();
+    h.lastCall.accept(SHORTER);
+    await expect(first).resolves.toEqual({ ok: false, code: 'gone', message: '' });
+    expect(h.editor.pending).toEqual([]);
+
+    const other = harness();
+    const moved = ask(other);
+    await flush();
+    other.state.chapterId = 'chapter-2';
+    other.lastCall.accept(SHORTER);
+    await expect(moved).resolves.toEqual({ ok: false, code: 'gone', message: '' });
+    expect(other.editor.proposeChanges).not.toHaveBeenCalled();
+    // P11 review C-03: the chapter of the press is not on screen when the instruction comes. Liminal Engine's words
+    // ('Vastauksen voi lisätä, kun jokin luku on auki.') did not fit: nothing was sent, and a chapter is open
+    await expect(other.quick.editPassage({ chapterId: 'chapter-1', target: passage(other), instruction: SAID, ...VOICE }))
+      .resolves.toEqual({ ok: false, code: 'no-editor', message: 'Valinnan luku ei ole enää auki. Mitään ei lähetetty.' });
+    const closed = harness();
+    closed.state.view = null;
+    closed.state.editor = null;
+    await expect(closed.quick.editPassage({ chapterId: 'chapter-1', target: { text: TARGET, start: 6, end: 6 + TARGET.length }, instruction: SAID, ...VOICE }))
+      .resolves.toEqual({ ok: false, code: 'no-editor', message: 'Valinnan luku ei ole enää auki. Mitään ei lähetetty.' });
+    for (const h of [other, closed]) expect(h.ai.requestEdit).toHaveBeenCalledTimes(h === other ? 1 : 0);
+  });
+
+  test('the notes inside the passage are masked for the model and put back; a dropped one is said', async () => {
+    const h = harness({ marked: 'Alku. |Åke käveli [TODO: tarkista] hitaasti.| Loppu.' });
+    const start = 'Alku. '.length;
+    const text = 'Åke käveli [TODO: tarkista] hitaasti.';
+    const pending = h.quick.editPassage({ chapterId: 'chapter-1', target: { text, start, end: start + text.length }, instruction: SAID, ...VOICE });
+    await flush();
+    expect(h.lastCall.opts.original).toBe('Åke käveli ⟦1⟧ hitaasti.');
+    expect(h.context.build.mock.calls[0][0].task.rules).toContain(`- ${PLACEHOLDER_RULE}`);
+    h.lastCall.accept('Åke käveli.');
+    const outcome = await pending;
+    expect(outcome).toMatchObject({ ok: true, note: '1 suojattu kohta puuttui vastauksesta, ja se palautettiin paikalleen.' });
+    // The note stands in the text after Hyväksy: the model's answer never removed it
+    h.controller.acceptAll({ groupId: outcome.groupId });
+    expect(h.editor.value).toBe('Alku. Åke käveli. [TODO: tarkista] Loppu.');
+  });
+
+  test('the answer gets the app\'s typography against the passage; the same text proposes nothing', async () => {
+    const tidy = jest.fn((value) => value.replace(/"([^"]*)"/g, '”$1”'));
+    const h = harness({ deps: { normalizeTypography: tidy } });
+    const pending = ask(h);
+    await flush();
+    h.lastCall.accept('Åke käveli "hiljaa" rantaa.');
+    await pending;
+    expect(tidy).toHaveBeenCalledWith('Åke käveli "hiljaa" rantaa.', TARGET);
+    expect(h.editor.pending.map(item => item.insert).join('')).toContain('”hiljaa”');
+    const same = harness();
+    const again = ask(same);
+    await flush();
+    same.lastCall.accept(TARGET);
+    await expect(again).resolves.toEqual({ ok: false, code: 'no-changes', message: promptMessage('no-changes') });
+  });
+
+  test('refused before sending: no instruction, Tekoäly pois, an open prompt, a pending suggestion, a long passage, a <teksti> tag', async () => {
+    const quiet = harness();
+    await expect(ask(quiet, { instruction: '  ' })).resolves.toEqual({ ok: false, code: 'empty', message: 'Ohjetta ei saatu. Mitään ei lähetetty.' });
+    const off = harness({ settings: { aiOff: true } });
+    await expect(ask(off)).resolves.toMatchObject({ ok: false, code: 'ai-off' });
+    const prompted = harness();
+    prompted.quick.open();
+    await expect(ask(prompted)).resolves.toEqual({ ok: false, code: 'prompt', message: 'Pikamuokkaus on auki. Sulje se ensin.' });
+    const busy = harness();
+    busy.editor.pending.push({ id: 's9', groupId: 'g9', from: 10, to: 16, insert: 'kulki', original: 'käveli' });
+    await expect(ask(busy)).resolves.toEqual({ ok: false, code: 'conflict', message: promptMessage('conflict') });
+    const long = 'Sana '.repeat(Math.ceil(LIMITS.maxTarget / 5) + 1).trim();
+    const big = harness({ marked: `|${long}|` });
+    await expect(big.quick.editPassage({ chapterId: 'chapter-1', target: { text: long, start: 0, end: long.length }, instruction: SAID, ...VOICE }))
+      .resolves.toMatchObject({ ok: false, code: 'too-long' });
+    const tag = 'Hän sanoi <teksti> ääneen.';
+    const tagged = harness({ marked: `|${tag}|` });
+    await expect(tagged.quick.editPassage({ chapterId: 'chapter-1', target: { text: tag, start: 0, end: tag.length }, instruction: SAID, ...VOICE }))
+      .resolves.toEqual({ ok: false, code: 'reserved-tag', message: promptMessage('reserved-tag') });
+    for (const h of [quiet, off, prompted, busy, big, tagged]) expect(h.ai.requestEdit).not.toHaveBeenCalled();
+  });
+
+  test('a selection over the passage becomes a caret, so the first key does not replace the suggestions', async () => {
+    const h = harness();
+    const pending = ask(h);
+    await flush();
+    h.lastCall.accept(SHORTER);
+    await pending;
+    const end = 6 + TARGET.length;
+    expect([h.editor.selectionStart, h.editor.selectionEnd]).toEqual([end, end]);
+    expect(h.editor.focus).toHaveBeenCalled();
+  });
+
+  // P11 review C-05: the wait for Voikko's base forms (whenLemmas) on the voice edit's path, and its stop
+  describe('the wait for the base forms', () => {
+    const waiter = () => {
+      const state = { release: null, calls: [] };
+      state.lemmasReady = jest.fn((chapterId, text, words) => {
+        state.calls.push([chapterId, text, words]);
+        return new Promise((resolve) => { state.release = resolve; });
+      });
+      return state;
+    };
+
+    test('the edit waits for the base forms of the chapter and of the instruction, then builds and sends', async () => {
+      const wait = waiter();
+      const h = harness({ deps: { lemmasReady: wait.lemmasReady } });
+      const pending = ask(h);
+      await flush();
+      expect(wait.calls).toEqual([['chapter-1', h.editor.value, [SAID]]]);
+      expect(h.context.build).not.toHaveBeenCalled();
+      expect(h.ai.requestEdit).not.toHaveBeenCalled();
+      wait.release(true);
+      await flush();
+      expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+      h.lastCall.accept(SHORTER);
+      await expect(pending).resolves.toMatchObject({ ok: true, count: 2 });
+    });
+
+    test('Pysäytä tekoäly during the wait: nothing is built or sent, and the run says it was stopped', async () => {
+      const wait = waiter();
+      const h = harness({ deps: { lemmasReady: wait.lemmasReady } });
+      const pending = ask(h);
+      await flush();
+      expect(h.ai.onCancelAll).toHaveBeenCalledTimes(1);
+      h.ai.stopAll();
+      await expect(pending).resolves.toEqual({ ok: false, code: 'cancelled', message: 'Pyyntö pysäytettiin.' });
+      // The wait ends later: still nothing, and the listener went with the wait
+      wait.release(true);
+      await flush();
+      expect(h.context.build).not.toHaveBeenCalled();
+      expect(h.ai.requestEdit).not.toHaveBeenCalled();
+      expect(h.editor.captureRange).not.toHaveBeenCalled();
+      expect(h.ai.cancelListeners.size).toBe(0);
+    });
+
+    test('the editor, the chapter or the project went away during the wait: nothing is sent and nothing is said', async () => {
+      for (const leave of ['editor', 'view', 'chapter', 'project']) {
+        const wait = waiter();
+        const h = harness({ deps: { lemmasReady: wait.lemmasReady } });
+        const pending = ask(h);
+        await flush();
+        if (leave === 'editor') h.state.editor = makeEditor(h.editor.value, 0, 0, { released() {} });
+        else if (leave === 'view') h.state.view = { name: 'toinen' };
+        else if (leave === 'chapter') h.state.chapterId = 'chapter-2';
+        else h.quick.reset();
+        wait.release(true);
+        await expect(pending).resolves.toEqual({ ok: false, code: 'gone', message: '' });
+        expect([leave, h.context.build.mock.calls.length, h.ai.requestEdit.mock.calls.length]).toEqual([leave, 0, 0]);
+      }
+    });
+
+    test('another project opened during the wait (the client\'s cancelAll, then the reset, as openProject does) says nothing', async () => {
+      const wait = waiter();
+      const h = harness({ deps: { lemmasReady: wait.lemmasReady } });
+      const pending = ask(h);
+      await flush();
+      h.ai.stopAll();
+      h.quick.reset();
+      await expect(pending).resolves.toEqual({ ok: false, code: 'gone', message: '' });
+      wait.release(true);
+      await flush();
+      expect(h.ai.requestEdit).not.toHaveBeenCalled();
+    });
+
+    test('a passage in a chapter under another chapter is edited like any other; its own mark is what counts', async () => {
+      const wait = waiter();
+      const h = harness({ chapterId: 'chapter-1-1', deps: { lemmasReady: wait.lemmasReady } });
+      const pending = h.quick.editPassage({ chapterId: 'chapter-1-1', target: passage(h), instruction: SAID, ...VOICE });
+      await flush();
+      expect(wait.calls[0][0]).toBe('chapter-1-1');
+      wait.release(true);
+      await flush();
+      expect(h.context.isBlocked).toHaveBeenCalledWith(h.project, 'chapter-1-1');
+      expect(h.context.build.mock.calls[0][0]).toMatchObject({ chapterId: 'chapter-1-1', role: 'edit' });
+      expect(h.lastCall.opts.meta.chapterId).toBe('chapter-1-1');
+      h.lastCall.accept(SHORTER);
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      // Marked Ei tekoälylle, the nested chapter sends nothing (the mark is read for its own id)
+      const marked = harness({ chapterId: 'chapter-1-1' });
+      marked.state.blockedChapters.add('chapter-1-1');
+      await expect(marked.quick.editPassage({ chapterId: 'chapter-1-1', target: passage(marked), instruction: SAID, ...VOICE }))
+        .resolves.toEqual({ ok: false, code: 'noAI', message: NO_AI });
+      expect(marked.ai.requestEdit).not.toHaveBeenCalled();
+    });
+  });
+
+  // P11 app review A-02: what is known at the press is said before the microphone starts (checkPassage)
+  test('checkPassage at the press: the refusals editPassage would give, without sending or holding anything', () => {
+    const fine = harness();
+    expect(fine.quick.checkPassage({ chapterId: 'chapter-1', target: passage(fine) })).toBeNull();
+    const prompted = harness();
+    prompted.quick.open();
+    expect(prompted.quick.checkPassage({ chapterId: 'chapter-1', target: passage(prompted) })).toEqual({ code: 'prompt', message: 'Pikamuokkaus on auki. Sulje se ensin.' });
+    const pending = harness();
+    pending.editor.pending.push({ id: 's9', groupId: 'g9', from: 10, to: 16, insert: 'kulki', original: 'käveli' });
+    expect(pending.quick.checkPassage({ chapterId: 'chapter-1', target: passage(pending) })).toEqual({ code: 'conflict', message: promptMessage('conflict') });
+    const marked = harness();
+    marked.state.blockedChapters.add('chapter-1');
+    expect(marked.quick.checkPassage({ chapterId: 'chapter-1', target: passage(marked) })).toEqual({ code: 'noAI', message: NO_AI });
+    const off = harness({ settings: { aiOff: true } });
+    expect(off.quick.checkPassage({ chapterId: 'chapter-1', target: passage(off) })).toMatchObject({ code: 'ai-off' });
+    const tag = 'Hän sanoi <teksti> ääneen.';
+    const tagged = harness({ marked: `|${tag}|` });
+    expect(tagged.quick.checkPassage({ chapterId: 'chapter-1', target: { text: tag, start: 0, end: tag.length } })).toMatchObject({ code: 'reserved-tag' });
+    for (const h of [fine, prompted, pending, marked, off, tagged]) {
+      expect(h.ai.requestEdit).not.toHaveBeenCalled();
+      expect(h.context.build).not.toHaveBeenCalled();
+      // Only the open prompt holds its own range
+      expect(h.editor.captureRange).toHaveBeenCalledTimes(h === prompted ? 1 : 0);
+    }
+  });
+
+  test('checkPassage while a request runs says it is busy', async () => {
+    const h = harness();
+    const first = ask(h);
+    await flush();
+    expect(h.quick.checkPassage({ chapterId: 'chapter-1', target: passage(h) })).toEqual({ code: 'busy', message: 'Edellinen tekoälypyyntö on vielä käynnissä.' });
+    h.lastCall.accept(SHORTER);
+    await first;
+    expect(h.quick.checkPassage({ chapterId: 'chapter-1', target: passage(h) })).toEqual({ code: 'conflict', message: promptMessage('conflict') });
+  });
+});

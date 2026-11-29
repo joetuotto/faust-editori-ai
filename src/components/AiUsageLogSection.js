@@ -84,12 +84,13 @@ export function AiUsageLogSection({ log, projectTitle, chapters }) {
           item.read && e('div', { className: 'faust-field__hint faust-usage-recent__reads', title: item.read }, item.read),
           item.tried && e('div', { className: 'faust-field__hint faust-usage-recent__reads', title: item.tried }, item.tried)))),
       e('div', { className: 'faust-field__hint' }, USAGE_TEXT.recentHint)),
-    // "-toiminnon" keeps its hyphen (a line never ends in it), and the old functions are named with the
-    // menu's own verbs (menu spec B.18: no "generointi" in a string that reaches the screen)
+    // "-toiminnon" keeps its hyphen (a line never ends in it). Since long-manuscript stage P11 every AI function sends
+    // through the request layer, so no function is left out of the log (P11 app review A-03: the note said the old
+    // writing and analysis functions were not logged)
     e('div', { className: 'faust-field__hint' },
-      'Loki kattaa uudet tekoälytoiminnot ja Liitä muokkauksina ',
+      'Loki kattaa kaikkien tekoälytoimintojen pyynnöt ja Liitä muokkauksina ',
       e('span', { style: { whiteSpace: 'nowrap' } }, '-toiminnon'),
-      ' ehdotukset. Vanhat kirjoitus- ja analyysitoiminnot eivät kirjaudu lokiin.'),
+      ' ehdotukset.'),
     e('div', { className: 'faust-field__row' },
       e('button', { type: 'button', className: 'faust-btn faust-btn--sm', onClick: exportLog }, 'Vie tekstinä…')
     )

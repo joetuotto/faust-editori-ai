@@ -138,12 +138,6 @@
       DEIS: 'DEIS'
     },
 
-    AI_MODE_LABELS: {
-      exploration: 'Exploration',
-      production: 'Production',
-      polish: 'Polish'
-    },
-
     DEFAULTS: {
       CHAPTER_STATUS: 'draft',
       THREAD_STATUS: 'planned',

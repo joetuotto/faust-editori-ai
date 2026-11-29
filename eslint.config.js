@@ -96,8 +96,6 @@ module.exports = [
         THEMES: 'readonly',
         COMPLEXITY_WEIGHTS: 'readonly',
         STORY_COMPLEXITY_TIERS: 'readonly',
-        callAIProvider: 'readonly',
-        CharacterGenerator: 'readonly',
         ComplexityAnalyzer: 'readonly',
 
         // Electron globals

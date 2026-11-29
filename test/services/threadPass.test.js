@@ -9,7 +9,7 @@ const {
 } = require('../../src/services/ai/threadPass');
 const { createEntry } = require('../../src/services/story/ledger');
 const { buildContext, TASK_PROFILES } = require('../../src/services/ai/contextBuilder');
-const { failureReason, asIsNotice } = require('../../src/services/ai/oldPaths');
+const { failureReason, asIsNotice } = require('../../src/services/ai/failureNotice');
 
 const NOW = '2026-11-29T10:00:00.000Z';
 const promise = (id, text, quote, extra = {}) => createEntry(

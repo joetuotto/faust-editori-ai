@@ -1,5 +1,5 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, safeStorage, shell, nativeTheme, clipboard } = require('electron');
-const { createRequestTable, classifyAIError, codedError, AI_CONSTANTS, AI_OFF_MESSAGE, CANCELLED_MESSAGE } = require('./utils/aiRequest');
+const { createRequestTable, classifyAIError, codedError, AI_CONSTANTS } = require('./utils/aiRequest');
 const appSettings = require('./utils/appSettings');
 const cherryStudio = require('./utils/cherryStudio');
 const { buildGuardIndex, findProtected, collectStrings } = require('./utils/noAIGuard');
@@ -204,7 +204,7 @@ function createCherryClient({ apiKey, baseURL, model }) {
   };
 }
 
-// Anthropic-SDK-shaped client for Claude directly, for the old handlers in Anthropic mode. The
+// Anthropic-SDK-shaped client for Claude directly, for Testaa yhteys (ai:test-provider) in Anthropic mode. The
 // model field of the settings decides, as the selected gateway model does in Cherry Studio mode;
 // with the field empty the caller's model is used. Current Claude models answer a request that
 // carries temperature with 400, and they think by default inside the same max_tokens.
@@ -219,7 +219,7 @@ function createDirectClient({ apiKey, model }) {
     delete next.temperature;
     delete next.top_p;
     delete next.top_k;
-    // The old handlers send 2 000 or 4 096 (reconcile R-11)
+    // A caller's small budget is raised: current Claude models think inside it (reconcile R-11)
     next.max_tokens = Math.max(Number(next.max_tokens) || 0, 16000);
     return next;
   };
@@ -273,7 +273,7 @@ function describeAIError(error) {
 
 // --- "Ei tekoälylle": the wire guard ---
 // The renderer sends the text and summaries of every chapter marked "Ei tekoälylle"
-// (useNoAIGuard); every request, old or new, whose text overlaps them is refused here.
+// (useNoAIGuard); every request of the request layer whose text overlaps them is refused here.
 let protectedIndex = [];
 ipcMain.on('ai:set-protected', (_event, chapters) => {
   const list = Array.isArray(chapters)
@@ -288,11 +288,6 @@ function refuseProtected(payload) {
     ? `Kehotteessa on tekstiä luvusta ”${hit.title}”, joka on merkitty Ei tekoälylle (”${hit.snippet}…”). Mitään ei lähetetty.`
     : null;
 }
-
-// The two sentences the old handlers answer with when they did not send (contracts.md 8.1, 8.3):
-// the request layer's own, from utils/aiRequest.js, so that main carries each literal once
-const AI_OFF_SENTENCE = AI_OFF_MESSAGE;
-const STOPPED_SENTENCE = CANCELLED_MESSAGE;
 
 // --- UI prefs kept by the main process ---
 // Panels and editor settings live in the renderer (localStorage). The theme lives there too;
@@ -413,8 +408,8 @@ function menuAction(action, arg) {
   sendToRenderer('menu-action', action, arg);
 }
 
-// The running AI requests: those of the one request layer (ai:request) and, tracked, those of the
-// old handlers, so that "Pysäytä tekoäly" and "Tekoäly pois" stop every one of them
+// The running AI requests of the one request layer (ai:request), so that "Pysäytä tekoäly" and "Tekoäly pois"
+// stop every one of them (the old handlers and their tracked controllers went in the long-manuscript stage P11)
 const aiRequests = createRequestTable({
   getConfig: getAIProviderConfig,
   getClient: getRawAIClient,
@@ -977,14 +972,13 @@ function createMenu() {
               // The AI proofreading of the open chapter, in Kielen työkalut (I-06)
               item('Kielenhuolto…', 'proofread-chapter'),
               separator,
-              // One command stops everything: the request layer and the tracked old handlers stop in
-              // main, which then refuses the old handlers for STOP_LATCH_MS, so that a batch loop
-              // cannot start its next chapter; the renderer's client stops its own handles
+              // One command stops everything: the request layer's requests stop in main, and the renderer's
+              // client stops its own handles (a run that has not sent yet hears it through onCancelAll)
               {
                 label: 'Pysäytä tekoäly',
                 accelerator: 'CmdOrCtrl+.',
                 click: () => {
-                  aiRequests.abortAll({ latchMs: AI_CONSTANTS.STOP_LATCH_MS });
+                  aiRequests.abortAll();
                   menuAction('ai-stop-all');
                 }
               },
@@ -1537,69 +1531,8 @@ ipcMain.handle('ai:test-provider', async () => {
   }
 });
 
-// Chat Memory Log (the old Liminal Engine's memory of decisions, liminal-memory.json in the user data folder).
-// No caller since the long-manuscript stage P9: the new conversation lives for the session only. The two channels,
-// their preload entries and the owner's file are left in place; P11 or the owner decides (the file is never deleted).
-const getChatLogPath = () => {
-  return path.join(app.getPath('userData'), 'liminal-memory.json');
-};
-
-ipcMain.handle('chat:load-memory', async () => {
-  try {
-    const logPath = getChatLogPath();
-    // Use fs.access to check if file exists (async version)
-    try {
-      await fs.access(logPath);
-      const data = await fs.readFile(logPath, 'utf-8');
-      const log = JSON.parse(data);
-      console.log('[Chat Memory] Loaded', log.entries?.length || 0, 'entries');
-      return { success: true, data: log };
-    } catch (accessError) {
-      // File doesn't exist, return empty data
-      return { success: true, data: { entries: [], lastUpdated: null } };
-    }
-  } catch (error) {
-    console.error('[Chat Memory] Load error:', error);
-    return { success: false, error: error.message, data: { entries: [], lastUpdated: null } };
-  }
-});
-
-ipcMain.handle('chat:save-memory', async (_event, entry) => {
-  try {
-    const logPath = getChatLogPath();
-    let log = { entries: [], lastUpdated: null };
-
-    // Load existing log (use fs.access for async check)
-    try {
-      await fs.access(logPath);
-      const data = await fs.readFile(logPath, 'utf-8');
-      log = JSON.parse(data);
-    } catch {
-      // File doesn't exist yet, use empty log
-    }
-
-    // Add new entry
-    log.entries.push({
-      timestamp: new Date().toISOString(),
-      ...entry
-    });
-
-    // Keep last 100 entries
-    if (log.entries.length > 100) {
-      log.entries = log.entries.slice(-100);
-    }
-
-    log.lastUpdated = new Date().toISOString();
-
-    // Save
-    await fs.writeFile(logPath, JSON.stringify(log, null, 2), 'utf-8');
-    console.log('[Chat Memory] Saved entry:', entry.type);
-    return { success: true };
-  } catch (error) {
-    console.error('[Chat Memory] Save error:', error);
-    return { success: false, error: error.message };
-  }
-});
+// The old Liminal Engine's memory of decisions (liminal-memory.json in the user data folder) has no channel since the
+// long-manuscript stage P11: nothing reads or writes it. The file is left where it is (contract amendment A8).
 
 // Recovery copy of unsaved work. Written while the project has unsaved
 // changes, removed when it is saved or deliberately discarded, and offered
@@ -1695,127 +1628,6 @@ ipcMain.handle('file:save-text', async (_event, { title, defaultName, text } = {
   } catch (error) {
     console.error('[Save text] Error:', error.message);
     return { success: false, error: error.message };
-  }
-});
-
-// Claude API (Anthropic SDK). Stays for its old callers, with three guards: the "Tekoäly pois"
-// switch, the "Ei tekoälylle" wire guard and the abort table (Pysäytä tekoäly stops it, and for a
-// few seconds after a stop it refuses, so that a batch loop cannot go on to its next chapter).
-ipcMain.handle('claude-api', async (event, promptOrOptions) => {
-  const abort = new AbortController();
-  const release = aiRequests.track(abort);
-  try {
-    if (uiPrefs.aiOff === true) return { success: false, error: AI_OFF_SENTENCE };
-    if (aiRequests.isLatched()) return { success: false, error: STOPPED_SENTENCE };
-    const refused = refuseProtected(promptOrOptions);
-    if (refused) return { success: false, error: refused };
-
-    // Support both string prompt and { prompt, model, temperature, max_tokens } object
-    const prompt = typeof promptOrOptions === 'string' ? promptOrOptions : promptOrOptions.prompt;
-    const model = typeof promptOrOptions === 'object' ? promptOrOptions.model : null;
-    const temperature = typeof promptOrOptions === 'object' ? promptOrOptions.temperature : 0.7;
-    // The Messages API requires max_tokens: callers that pass an object without it get the default too
-    const maxTokens = (typeof promptOrOptions === 'object' && promptOrOptions.max_tokens) || 2000;
-
-    // Claude directly, or the model selected in Cherry Studio's gateway; '' = the configured model
-    await refreshCherryStudio(CHERRY_LOCAL_MAX_AGE_MS);
-    const anthropic = getClaudeClient();
-
-    const message = await anthropic.messages.create({
-      model: model || '',
-      max_tokens: maxTokens,
-      temperature: temperature,
-      messages: [{ role: 'user', content: prompt }]
-    }, { signal: abort.signal });
-
-    return {
-      success: true,
-      data: messageText(message),
-      usage: message.usage
-    };
-  } catch (error) {
-    if (abort.signal.aborted) return { success: false, error: STOPPED_SENTENCE };
-    console.error('Claude API error:', error);
-    return { success: false, error: describeAIError(error) };
-  } finally {
-    release();
-  }
-});
-
-// Claude API Streaming - Real-time token-by-token response. The same three guards; every
-// failure, a refusal included, also goes to the renderer as an error chunk.
-ipcMain.handle('claude-api-stream', async (event, options) => {
-  const abort = new AbortController();
-  const release = aiRequests.track(abort);
-  const fail = (message) => {
-    if (!event.sender.isDestroyed()) {
-      event.sender.send('claude-stream-chunk', { error: message, type: 'error' });
-    }
-    return { success: false, error: message };
-  };
-  try {
-    if (uiPrefs.aiOff === true) return fail(AI_OFF_SENTENCE);
-    if (aiRequests.isLatched()) return fail(STOPPED_SENTENCE);
-    const refused = refuseProtected(options);
-    if (refused) return fail(refused);
-
-    const {
-      prompt,
-      messages = [],
-      model,
-      temperature = 0.7,
-      maxTokens = 4096,
-      system = null
-    } = options;
-
-    await refreshCherryStudio(CHERRY_LOCAL_MAX_AGE_MS);
-    const anthropic = getClaudeClient();
-
-    // Build messages array
-    const apiMessages = messages.length > 0
-      ? messages
-      : [{ role: 'user', content: prompt }];
-
-    // Create streaming request ('' = the configured model)
-    const streamParams = {
-      model: model || '',
-      max_tokens: maxTokens,
-      temperature: temperature,
-      messages: apiMessages
-    };
-
-    // Add system prompt if provided
-    if (system) {
-      streamParams.system = system;
-    }
-
-    const stream = anthropic.messages.stream(streamParams, { signal: abort.signal });
-
-    // Send chunks as they arrive
-    stream.on('text', (text) => {
-      if (!event.sender.isDestroyed()) {
-        event.sender.send('claude-stream-chunk', {
-          text,
-          type: 'text'
-        });
-      }
-    });
-
-    // Wait for completion
-    const finalMessage = await stream.finalMessage();
-
-    return {
-      success: true,
-      usage: finalMessage.usage,
-      stopReason: finalMessage.stop_reason,
-      model: finalMessage.model
-    };
-  } catch (error) {
-    if (abort.signal.aborted) return fail(STOPPED_SENTENCE);
-    console.error('Claude Stream API error:', error);
-    return fail(describeAIError(error));
-  } finally {
-    release();
   }
 });
 

@@ -769,7 +769,7 @@ function leftOutSentence(n) {
  * @param {object} result the run's result; `rejected`: how many of its proposals were left out because the
  *   author rejected them earlier in this session
  * @param {{failureReason: (message: string) => string, asIsNotice: (message: string) => object|null}} words the
- *   app's rule for a failure's reason and for the sentences shown as they are (oldPaths.js)
+ *   app's rule for a failure's reason and for the sentences shown as they are (failureNotice.js)
  * @returns {{show: 'none'} | {show: 'notice', kind: string, text: string, detail?: string, keep: boolean, open: boolean}}
  *   open: the run left proposals, so the notice offers the way to them (Näytä)
  */

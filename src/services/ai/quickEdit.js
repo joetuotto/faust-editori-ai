@@ -1,5 +1,6 @@
 /**
- * Quick edit controller (Cmd+K, the right-click "Tekoäly" submenu, write at cursor)
+ * Quick edit controller (Cmd+K, the right-click "Tekoäly" submenu, write at cursor, and since the long-manuscript
+ * stage P11 the voice edit's request, editPassage)
  *
  * Owns the flow between the inline prompt, the model request and the
  * suggestion layer. Every dependency is injected, so the whole flow runs in
@@ -60,6 +61,13 @@ const ANSWER_NO_EDITOR_TEXT = 'Vastauksen voi lisätä, kun jokin luku on auki.'
 const ANSWER_EMPTY_TEXT = 'Vastauksessa ei ole tekstiä.';
 const ANSWER_NO_SENTENCE_TEXT = 'Vastaus jäi kesken ennen ensimmäisen virkkeen loppua.';
 const TARGET_GONE_TEXT = 'Valittu kohta on muuttunut kysymyksen jälkeen. Ehdotuksia ei tehty.';
+// An edit of a passage without the prompt (editPassage: Muokkaa valintaa puhumalla, long-manuscript stage P11): the
+// passage changed before anything was sent (while the instruction was spoken), or no instruction came
+const PASSAGE_GONE_TEXT = 'Valittu teksti on muuttunut. Mitään ei lähetetty.';
+const PASSAGE_NO_INSTRUCTION_TEXT = 'Ohjetta ei saatu. Mitään ei lähetetty.';
+// The chapter of the press is no longer the one on screen (another chapter opened while the instruction was spoken,
+// or no chapter is open): Liminal Engine's 'Vastauksen voi lisätä…' does not fit, nothing was sent (P11 review C-03)
+const PASSAGE_NO_CHAPTER_TEXT = 'Valinnan luku ei ole enää auki. Mitään ei lähetetty.';
 
 // Why Lähetä, Kirjoita and the quick actions are disabled while no model is chosen (menu spec B.8)
 const NO_MODEL_REASON = 'Valitse ensin malli';
@@ -144,7 +152,9 @@ const repairedNote = (count) => (
  *   (confirmDelete(savedPrompt) → boolean | Promise<boolean>: asked before a saved prompt is deleted;
  *   notify(kind, text): the word for an insert block's outcome that has no prompt to show it in)
  * @returns {{ open(options?: object): boolean, writeStep(options: object): Promise<object>,
- *             insertDraft(options: object): object, suggestText(options: object): object, host: { handle(intent: object, view: object): void },
+ *             insertDraft(options: object): object, suggestText(options: object): object,
+ *             editPassage(options: object): Promise<object>, checkPassage(options: object): object|null,
+ *             host: { handle(intent: object, view: object): void },
  *             isPromptFocused(): boolean, fieldOwnsUndo(): boolean, blocksMenuAction(action: string): boolean,
  *             contextChanged(): void, contextChecked(built: object): void, cancelAll(): void, reset(): void }}
  */
@@ -172,6 +182,7 @@ function createQuickEdit(deps) {
   let closingSelf = false;  // true while this controller closes the prompt
   let modelList = null;     // the gateway's models, once loaded
   let counter = 0;
+  let generation = 0;       // one more on every reset (another project): a run of an earlier one says nothing
 
   const nextId = (prefix) => `${prefix}${++counter}`;
 
@@ -1750,6 +1761,219 @@ function createQuickEdit(deps) {
   }
 
   // ---------------------------------------------------------------------------
+  // An edit of a passage without the prompt: Muokkaa valintaa puhumalla (long-manuscript stage P11)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The spoken instruction over the passage the author had selected. The request is a Pikamuokkaus edit in all but
+   * the prompt: the same edit task (the <teksti> rule, the notes and underline tags masked), the same context with
+   * role `edit`, the same wait for Voikko's base forms, one request at a time. The answer becomes suggestions over the
+   * passage it was made for (captured while the request runs, so it follows the author's edits around it), proposed
+   * whole or not at all; nothing is written until Hyväksy. A chapter marked Ei tekoälylle sends nothing and says why,
+   * as Pikamuokkaus does; so does a chapter marked while the request was on its way.
+   * @param {{chapterId: string, target: {text: string, start: number, end: number}, instruction: string,
+   *   action?: string, actionLabel?: string}} options  action, actionLabel: the usage row's (the menu's words)
+   * @returns {Promise<{ok: true, count: number, groupId: string, note: string|null} | {ok: false, code: string, message: string}>}
+   *   code 'gone': the result has nowhere to go (another project, another chapter, the editor went away); nothing to say
+   */
+  /**
+   * What stops an edit of this passage now, before anything is sent; null when nothing does. The same checks run at
+   * the press of the voice edit (checkPassage, before the microphone starts: P11 app review A-02) and again when the
+   * instruction has been heard (editPassage).
+   */
+  function passageRefusal(chapterId, target) {
+    const refused = answerRefusal(chapterId);
+    // The answer's words speak of an answer: here nothing was asked yet (P11 review C-03)
+    if (refused) return refused.code === 'no-editor' ? { code: 'no-editor', message: PASSAGE_NO_CHAPTER_TEXT } : refused;
+    if (active) return { code: 'busy', message: BUSY_TEXT };
+    const editor = getEditor();
+    const { relocateTarget } = require('../../editor/suggestionModel.js');
+    const place = relocateTarget(editor.value, target);
+    if (!place) return { code: 'changed', message: PASSAGE_GONE_TEXT };
+    const sent = editor.value.slice(place.from, place.to);
+    if (!sent.trim()) return { code: 'empty', message: PASSAGE_GONE_TEXT };
+    if (sent.length > LIMITS.maxTarget) return { code: 'too-long', message: promptMessage('too-long', { chars: sent.length, max: LIMITS.maxTarget }) };
+    if (RESERVED_TAG.test(sent)) return { code: 'reserved-tag', message: promptMessage('reserved-tag') };
+    if (foreignPendingIn(editor, place, null)) return { code: 'conflict', message: promptMessage('conflict') };
+    return null;
+  }
+
+  /**
+   * The voice edit's press: whether an edit of the selected passage could be sent now. Nothing is sent or held.
+   * @param {{chapterId: string, target: {text: string, start: number, end: number}}} options
+   * @returns {{code: string, message: string} | null}
+   */
+  function checkPassage(options) {
+    const { chapterId, target = null } = options || {};
+    return passageRefusal(chapterId, target);
+  }
+
+  function editPassage(options) {
+    const { chapterId, target = null, instruction = '', action = 'voice-edit', actionLabel = '' } = options || {};
+    return new Promise((resolve) => {
+      const said = String(instruction == null ? '' : instruction).trim();
+      const no = (code, message) => resolve({ ok: false, code, message });
+      // A reset (another project) during the wait for the base forms: the run belongs to nobody and says nothing,
+      // also when the reset came with the client's cancelAll (openProject does both)
+      const born = generation;
+
+      const refused = passageRefusal(chapterId, target);
+      if (refused) return no(refused.code, refused.message);
+      if (!said) return no('empty', PASSAGE_NO_INSTRUCTION_TEXT);
+
+      const view = getView();
+      const editor = getEditor();
+      const { relocateTarget } = require('../../editor/suggestionModel.js');
+      const placeOf = () => relocateTarget(editor.value, target);
+
+      const holder = { awaitingLemmas: false };
+      whenLemmas(holder, chapterId, said, () => send(), () => (generation === born ? no('cancelled', REQUEST_STOPPED_TEXT) : no('gone', '')));
+
+      function send() {
+        // The wait may have taken the editor, the chapter, the project or the passage away
+        if (generation !== born || getView() !== view || getEditor() !== editor || getChapterId() !== chapterId) return no('gone', '');
+        const again = answerRefusal(chapterId);
+        if (again) return no(again.code, again.message);
+        if (active) return no('busy', BUSY_TEXT);
+        const place = placeOf();
+        if (!place) return no('changed', PASSAGE_GONE_TEXT);
+        const original = editor.value.slice(place.from, place.to);
+        if (foreignPendingIn(editor, place, null)) return no('conflict', promptMessage('conflict'));
+
+        const current = project();
+        const mask = text.maskSpans(original, { structure: original.includes('\n') });
+        const task = editTask({
+          instruction: said,
+          target: mask.text,
+          placeholderRule: mask.spans.length ? text.placeholderInstruction(current.language) : '',
+          language: current.language
+        });
+        const built = context.build({
+          task,
+          project: current,
+          chapterId,
+          text: editor.value,
+          selection: { from: place.from, to: place.to },
+          role: 'edit',
+          answerTokens: task.answerTokens
+        });
+        if (built.blocked) {
+          return no(built.blocked === 'noAI' ? 'noAI' : built.blocked, built.blocked === 'noAI' ? context.noAIMessage : promptMessage('no-paragraph'));
+        }
+        if (built.overBudget) return no('over-budget', overBudgetText(built));
+
+        // The passage is held while the request runs: the suggestions go where it stands when the answer comes
+        const captured = editor.captureRange(place.from, place.to, { highlight: true });
+        const request = { kind: 'passage', view, handle: null };
+        active = request;
+        const release = () => {
+          if (getView() === view && getEditor() === editor && editor.getRange(captured.rangeId)) editor.releaseRange(captured.rangeId);
+        };
+
+        const handle = ai.requestEdit({
+          role: 'edit',
+          system: built.system,
+          messages: built.messages,
+          maxTokens: task.answerTokens,
+          thinking: QUICK_EDIT_THINKING,
+          original: mask.text,
+          meta: { action, actionLabel, instruction: said, chapterId }
+        });
+        request.handle = handle;
+
+        const finish = (result) => {
+          // reset (another project), the editor went away, or a stop of the controller: nothing to show
+          if (active !== request) {
+            release();
+            return no('gone', '');
+          }
+          active = null;
+          if (result.cancelled) {
+            release();
+            return no('cancelled', REQUEST_STOPPED_TEXT);
+          }
+          if (!result.accepted) {
+            release();
+            return no(result.reason || 'error', result.reasonText || '');
+          }
+          if (getView() !== view || getEditor() !== editor || getChapterId() !== chapterId) {
+            release();
+            return no('gone', '');
+          }
+          // Marked Ei tekoälylle, Tekoäly pois or a prompt opened while the answer was on its way
+          const later = answerRefusal(chapterId);
+          if (later) {
+            release();
+            return no(later.code, later.message);
+          }
+          const range = editor.getRange(captured.rangeId);
+          if (!range || !range.intact) {
+            release();
+            return no('changed', promptMessage('changed'));
+          }
+
+          const un = text.unmaskSpans(result.inner, mask);
+          const core = normalizeTypography ? normalizeTypography(un.text, original) : un.text;
+          // A model trims its answer: the whitespace at the ends of the passage stays as it is
+          const lead = /^\s*/.exec(range.text)[0];
+          const trail = lead.length === range.text.length ? '' : /\s*$/.exec(range.text)[0];
+          const revised = lead + String(core).trim() + trail;
+          if (!String(core).trim()) {
+            release();
+            return no('empty', require('./aiClient.js').reasonText('empty'));
+          }
+          if (revised === range.text) {
+            release();
+            return no('no-changes', promptMessage('no-changes'));
+          }
+          if (foreignPendingIn(editor, range, null)) {
+            release();
+            return no('conflict', promptMessage('conflict'));
+          }
+
+          const changes = text.wordDiff(range.text, revised).map((change) => (
+            typeof change.original === 'string' ? change : { ...change, original: range.text.slice(change.from, change.to) }
+          ));
+          // The layer releases the captured range with the proposal
+          const res = editor.proposeChanges(changes, { rangeId: captured.rangeId, meta: result.logMeta || null });
+          if (!res || res.ok === false) {
+            release();
+            const changed = !!res && res.error === 'target-changed';
+            return no(changed ? 'changed' : 'conflict', promptMessage(changed ? 'changed' : 'conflict'));
+          }
+          // Whole or not at all, as a rewrite of Pikamuokkaus
+          if (Array.isArray(res.skipped) && res.skipped.length > 0) {
+            if (Array.isArray(res.ids) && res.ids.length > 0) editor.removeSuggestions(res.ids);
+            return no('conflict', promptMessage('conflict'));
+          }
+          // A selection still over the passage would be replaced, with the suggestions, by the first key pressed: it
+          // becomes a caret at the passage's end, or at the first suggestion when one lies at that end (suggestText)
+          const start = Math.min(editor.selectionStart, editor.selectionEnd);
+          const end = Math.max(editor.selectionStart, editor.selectionEnd);
+          if (typeof editor.setSelectionRange === 'function' && start !== end && end >= range.from && start <= range.to) {
+            const own = pendingOf(editor, res.groupId).sort((x, y) => x.from - y.from);
+            const atEnd = own.some((item) => item.from <= range.to && item.to >= range.to);
+            const caret = atEnd && own.length > 0 ? own[0].from : range.to;
+            editor.setSelectionRange(caret, caret);
+          }
+          // The keys of the suggestion bar work at once, unless the author is typing in another field
+          if (!typingElsewhere() && typeof editor.focus === 'function') editor.focus();
+          const repaired = un.restored.length + un.repositioned.length;
+          return resolve({ ok: true, count: Array.isArray(res.ids) ? res.ids.length : 0, groupId: res.groupId, note: repaired > 0 ? repairedNote(repaired) : null });
+        };
+
+        Promise.resolve(handle.result).then(finish, (error) => finish({
+          accepted: false,
+          reason: 'error',
+          reasonText: `Ei ehdotusta: ${error && error.message ? error.message : String(error)}`
+        }));
+        return undefined;
+      }
+      return undefined;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // Intents from the editor and the prompt
   // ---------------------------------------------------------------------------
 
@@ -1983,6 +2207,7 @@ function createQuickEdit(deps) {
 
   // A new project: nothing of the previous one may show up in it
   function reset() {
+    generation += 1;
     abandon();
     if (prompt) {
       const p = prompt;
@@ -2003,7 +2228,7 @@ function createQuickEdit(deps) {
     modelList = null;
   }
 
-  return { open, writeStep, insertDraft, suggestText, host: { handle }, isPromptFocused, fieldOwnsUndo, blocksMenuAction, contextChanged, contextChecked, cancelAll, reset };
+  return { open, writeStep, insertDraft, suggestText, editPassage, checkPassage, host: { handle }, isPromptFocused, fieldOwnsUndo, blocksMenuAction, contextChanged, contextChecked, cancelAll, reset };
 }
 
 module.exports = { createQuickEdit };

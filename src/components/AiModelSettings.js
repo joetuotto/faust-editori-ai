@@ -21,10 +21,12 @@ import { TOOLS_TEXT, settingHintFor, toolsSettingReason } from '../services/ai/a
 
 const { createElement: e, useState, useEffect } = React;
 
+// The hint names what each role serves; the voice edit and the character tools joined the request layer in the
+// long-manuscript stage P11 (Muokkaus and Analyysi)
 const ROLE_ROWS = [
   ['prose', 'Proosa', 'Uuden tekstin kirjoittaminen'],
-  ['edit', 'Muokkaus', 'Pikamuokkaus ja kielenhuolto'],
-  ['analysis', 'Analyysi', 'Tarkistukset, tiivistelmät, kirjausten poiminta ja juonilankojen tunnistus']
+  ['edit', 'Muokkaus', 'Pikamuokkaus, kielenhuolto ja valinnan muokkaus puhumalla'],
+  ['analysis', 'Analyysi', 'Tarkistukset, tiivistelmät, kirjausten poiminta, juonilankojen tunnistus ja hahmojen suunnittelu']
 ];
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -199,8 +201,8 @@ export function AiModelBadge({ role = 'prose', onOpenSettings, config }) {
     onClick: onOpenSettings
   }, 'Tekoälyasetukset…') : null;
 
-  // A model id that does not fit after "Malli:" (gateway ids run to 36 characters; the Kustannusarvio
-  // card has 247px) goes whole onto the next line, and one wider than the column breaks at a hyphen:
+  // A model id that does not fit after "Malli:" (gateway ids run to 36 characters; a narrow card has
+  // about 247px) goes whole onto the next line, and one wider than the column breaks at a hyphen:
   // the id is never cut and never runs out of its column
   const fits = { flexWrap: 'wrap', whiteSpace: 'normal', minWidth: 0, maxWidth: '100%' };
   return e('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--sp-1) var(--sp-2)', minWidth: 0 } },

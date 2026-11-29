@@ -858,9 +858,7 @@ button.faust-chip:disabled[aria-pressed="true"] { background: var(--fill-subtle)
 
 /* diff view and result block */
 .faust-result { display: flex; flex-direction: column; min-height: 0; }
-.faust-result--floating { width: min(680px, 100%); max-height: 50%; background: var(--surface-raised); border: var(--bw) solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-2); overflow: hidden; }   /* 50 % of the dock, which is as high as the page */
 .faust-result__head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); min-height: 40px; padding: 0 var(--sp-4); border-bottom: var(--bw) solid var(--rule); }
-.faust-result__context { padding: var(--sp-3) var(--sp-4) 0; font: var(--type-quote); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .faust-result__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--sp-4); }
 .faust-result__actions { flex: none; display: flex; justify-content: flex-end; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-top: var(--bw) solid var(--rule); }
 .faust-diff { font: var(--type-prose); color: var(--text); }

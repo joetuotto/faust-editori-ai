@@ -1,10 +1,7 @@
 {
   "app.js": {
-    "colourLiteral": 5,
+    "colourLiteral": 2,
     "pictograph": 1
-  },
-  "src/services/ai/CostOptimizer.js": {
-    "pictograph": 2
   },
   "src/services/story/ComplexityAnalyzer.js": {
     "colourLiteral": 4,

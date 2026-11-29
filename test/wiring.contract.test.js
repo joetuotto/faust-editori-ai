@@ -76,24 +76,28 @@ const MODULES = {
   'src/services/review/reviewChecks.js': ['BUILTIN_CHECKS', 'DEFAULT_CHECK_IDS', 'QUICK_CHECK_ID', 'CONTINUITY_CHECK_ID', 'ANALYSIS_LEFT_OUT', 'THOROUGH_TEXT', 'BOOK_TEXT', 'continuityBasisHint', 'thoroughCheck', 'GROUP_LABELS', 'CUSTOM_LIMITS', 'checksFor', 'analysisChecks', 'findCheck', 'describeCheck', 'makeCustomCheck', 'validateCustomCheck', 'normalizeCustomChecks', 'canAddCustomCheck', 'CONFIRM_TEXT'],
   // I-08's review fixes add nothingToCompare (the panel's preview says Ei vertailtavaa before a run)
   // Stage P3 adds pickAcrossBatches (a check with a limit for the whole run: Pika-arvio keeps five findings)
-  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'ledgerSources', 'ledgerReference', 'hasBackground', 'deniesItself', 'nameEntries', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare', 'confirmRules', 'confirms'],
+  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'ledgerSources', 'ledgerReference', 'hasBackground', 'deniesItself', 'confirmTask', 'confirmRules', 'confirms', 'parseVerdicts', 'nameEntries', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare'],
   'src/services/review/localChecks.js': ['LOCAL', 'PERSON_TYPES', 'avoidWordFindings', 'longSentenceFindings', 'typographyQuestionFindings', 'nameVariationFindings', 'runLocalCheck', 'sentenceWordCount', 'clampLimit'],
-  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'REF_KINDS', 'SUMMARY_ONLY', 'ledgerRefs', 'onSummaryOnly', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'deniedLine', 'textFingerprint', 'modelStats', 'feedbackGroups', 'unaskedLine', 'deniedRowsOf', 'DENIED_ROWS'],
+  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'REF_KINDS', 'SUMMARY_ONLY', 'ledgerRefs', 'onSummaryOnly', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'findingSeverity', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'deniedLine', 'unaskedLine', 'deniedRowsOf', 'DENIED_ROWS', 'textFingerprint', 'modelStats', 'feedbackGroups'],
   'src/services/review/reviewController.js': ['createReviewController', 'createDefaultReviewController'],
   'src/editor/reviewHighlightsCore.js': ['createReviewHighlightsKit'],
   'utils/importFolder.js': ['CHAPTER_EXTENSIONS', 'naturalCompare', 'fileStem', 'cleanImportTitle', 'pairSynopsisFiles', 'classifyEntries', 'readImportFolder', 'resolveSubfolder'],
-  'src/services/project/importPlan.js': ['buildRows', 'hasOrderNumbers', 'applyStripNumbers', 'moveRow', 'renameRow', 'setRowIncluded', 'setAllIncluded', 'resetOrder', 'isReordered', 'summarizeRows', 'summaryLine', 'importButtonLabel', 'rowExcerpt', 'targetHints', 'noticeLines', 'isBlankProject', 'buildSelection', 'buildChapterDocs', 'applyImport', 'replaceBlockedReason'],
+  'src/services/project/importPlan.js': ['buildRows', 'hasOrderNumbers', 'applyStripNumbers', 'moveRow', 'renameRow', 'setRowIncluded', 'setAllIncluded', 'resetOrder', 'isReordered', 'summarizeRows', 'summaryLine', 'importButtonLabel', 'rowExcerpt', 'targetHints', 'noticeLines', 'isBlankProject', 'buildSelection', 'buildChapterDocs', 'buildImportSnapshot', 'applyImport', 'replaceBlockedReason'],
   'src/services/project/snapshots.js': ['buildSnapshot', 'addAutoSnapshot', 'pruneBulkSnapshots'],
-  // I-02 review: what the old AI paths of app.js share
-  // Final pass, package E: the old prompts' answer language (T-096) and the summary next to the author's own (T-010)
-  // Long-manuscript stage P1 adds chapterOutline (what Magnum Opus is told about a chapter); P2 takes Tee tiivistelmä's
-  // old path away (SUMMARY_NOTES, summaryNote); P3 takes away the summary Analysoi luku wrote (ownSummary, summaryFields);
-  // P8 takes away bookRunPlan and chapterOutline with the old Magnum Opus they served
-  'src/services/ai/oldPaths.js': ['failureReason', 'asIsNotice', 'sentTarget', 'placeSentText', 'answerLanguageRule'],
+  // I-02 review: what the old AI paths of app.js shared (oldPaths.js). Long-manuscript stage P11: the old paths are gone and
+  // so is the file; the failure reason, the sentences shown as they are and the lead-ins of the request layer's reasons
+  // are failureNotice.js (sentTarget and placeSentText served only the voice edit's old accept; answerLanguageRule is
+  // characterPass.js's)
+  'src/services/ai/failureNotice.js': ['failureReason', 'asIsNotice', 'withoutLeadIns'],
+  // Stage P11: Suunnittele hahmot and Uusi hahmo on the request layer (window.CharacterGenerator's profile included), and
+  // the voice edit's words (its request is quickEdit's editPassage)
+  'src/services/ai/characterPass.js': ['CHARACTER', 'CHARACTER_TEXT', 'FIXED_VALUES', 'answerLanguageRule', 'castPlanPrompt', 'questionsPrompt', 'profilePrompt', 'characterRequest', 'readJsonAnswer', 'judgeCharacterAnswer', 'runCharacterRequest', 'stopCharacterRequest', 'characterNotice', 'builderResult', 'profileFromAnswer'],
+  'src/services/ai/voiceEdit.js': ['VOICE_EDIT', 'voiceEditNotice'],
   // contracts.md 2.2: existing files that a stage extended (I-01, I-03)
-  'utils/manuscript.js': ['decodeText', 'splitIntoChapters', 'importDocument'],
-  'src/editor/textTools.js': ['WORD_CHAR', 'TODO_PATTERN_SOURCE', 'UNDERLINE_PATTERN_SOURCE', 'continueList', 'buildSearchPattern', 'countWords'],
-  'src/utils/CommandManager.js': ['CommandManager', 'UpdateContentCommand'],
+  'utils/manuscript.js': ['parseInline', 'parseBlocks', 'collectChapters', 'buildManuscript', 'toPlainText', 'toMarkdown', 'toHTML', 'toRTF', 'toDocx', 'toEPUB', 'decodeText', 'splitIntoChapters', 'docxToMarkdown', 'importDocument', 'textStatistics', 'escapeHtml'],
+  // The long-manuscript stage P11 lists every export of the older rows (contract amendment A11)
+  'src/editor/textTools.js': ['WORD_CHAR', 'TODO_PATTERN_SOURCE', 'UNDERLINE_PATTERN_SOURCE', 'countWords', 'countCharacters', 'countProjectWords', 'estimatePages', 'wordAt', 'toggleInline', 'setHeading', 'toggleLinePrefix', 'continueList', 'insertText', 'transformSelection', 'trimSpaces', 'collapseEmptyLines', 'buildSearchPattern', 'findMatches', 'replaceAllMatches'],
+  'src/utils/CommandManager.js': ['CommandManager', 'UpdateContentCommand', 'AddCharacterCommand', 'DeleteCharacterCommand', 'UpdateCharacterCommand', 'UpdateProjectSettingsCommand', 'AddChapterCommand', 'DeleteChapterCommand', 'UpdateChapterMetadataCommand'],
   // F1 (25 Nov 2026): margin marks follow edits; the mapper is suggestionModel's (mapRange, planRebase exported for it)
   'src/editor/annotationMapping.js': ['changesFit', 'mapAnnotations', 'mapAnnotationsBetween', 'followEdits'],
   // F2 (25 Nov 2026): the pattern rules of the consistency checker (app.js hands them to the plain script)
@@ -119,13 +123,13 @@ const MODULES = {
   // Stage P4: Jatkuvuuskirja. The entries of a chapter (chapter.ledger), their place in the text, their link to
   // Tarinakansio and the lists the panel and the later stages read; and the extraction on the request layer
   'src/services/story/ledger.js': ['KINDS', 'KIND_LABELS', 'KIND_PLURALS', 'STATUSES', 'STATUS_LABELS', 'PROMISE_LABELS', 'LEDGER', 'LEDGER_TEXT', 'entryCount', 'createEntry', 'normalizeLedger', 'sourceChanged', 'canConfirm', 'confirm', 'reject', 'confirmAll', 'editEntry', 'resolvePromise', 'anchorQuoteIn', 'reanchorLedger', 'rememberedPlace', 'linkSubject', 'capLedger', 'addProposals', 'addEntry', 'groupByKind', 'countLedger', 'needsReminder', 'numberedChapters', 'chapterLabel', 'bookLedger', 'openPromises', 'stateBefore', 'selectForReview', 'formatEntryLine', 'entryName', 'confirmedBeforeCount', 'findEntry', 'resolveChoices', 'nameMentioned', 'linkPicked', 'confirmedEntries'],
-  'src/services/ai/ledgerPass.js': ['LEDGER_PASS', 'LABELS', 'NONE_MARKERS', 'KIND_WORDS', 'LEDGER_ROLE', 'LEDGER_INSTRUCTION', 'LEDGER_PASS_TEXT', 'ledgerRules', 'ledgerTask', 'renderLedgerRequest', 'planLedger', 'readKind', 'parseEntries', 'anchorEntries', 'runLedger', 'runChapterLedger', 'extractionReport'],
+  'src/services/ai/ledgerPass.js': ['LEDGER_PASS', 'LABELS', 'NONE_MARKERS', 'KIND_WORDS', 'KINDS', 'LEDGER_ROLE', 'LEDGER_INSTRUCTION', 'LEDGER_PASS_TEXT', 'ledgerRules', 'ledgerTask', 'renderLedgerRequest', 'planLedger', 'readKind', 'parseEntries', 'anchorEntries', 'runLedger', 'runChapterLedger', 'extractionReport'],
   // Stage P6: Voikko's base forms for mentions. The lemma table (pure), the renderer's cache of it (one batch a
   // chapter, keyed by a hash of the text, memory only), and stage P7: Etsi ▸ Kaikki taivutusmuodot over them
-  'src/services/language/lemmas.js': ['buildLemmaTable', 'lemmaKey', 'matchLemma', 'wordKey', 'wordsOf', 'tokensOf', 'termWords', 'termBases', 'lemmaIndex', 'tableOf'],
-  'src/services/language/lemmaCache.js': ['createLemmaCache', 'getLemmaCache', 'lemmasReady', 'projectTerms', 'LEMMA_CACHE'],
+  'src/services/language/lemmas.js': ['buildLemmaTable', 'lemmaKey', 'matchLemma', 'wordKey', 'wordsOf', 'tokensOf', 'termWords', 'termBases', 'wordBases', 'opensSentence', 'lemmaIndex', 'tableOf', 'LEMMA_WORD_SOURCE'],
+  'src/services/language/lemmaCache.js': ['createLemmaCache', 'createSweep', 'followTable', 'getLemmaCache', 'lemmasReady', 'projectTerms', 'LEMMA_CACHE'],
   // searchParts, searchNear: the P10 follow-up (Liminal Engine's search of several words)
-  'src/services/language/lemmaSearch.js': ['LEMMA_SEARCH', 'LEMMA_SEARCH_TEXT', 'searchWord', 'searchAllForms', 'searchParts', 'searchNear', 'groupByChapter', 'formsFound', 'runFormSearch'],
+  'src/services/language/lemmaSearch.js': ['LEMMA_SEARCH', 'LEMMA_SEARCH_TEXT', 'searchWord', 'searchAllForms', 'searchParts', 'searchNear', 'groupByChapter', 'formsFound', 'runFormSearch', 'createFormSearch'],
   // Stage P5: Tunnista juonilangat on the request layer. It proposes threads; the author confirms them
   'src/services/ai/threadPass.js': ['THREADS', 'THREAD_TEXT', 'THREAD_TYPE_LABELS', 'REASONS', 'threadCount', 'proposalCount', 'threadMaterial', 'chapterBlock', 'threadPayload', 'threadRules', 'threadTask', 'planThreads', 'parseThreads', 'mergeProposals', 'judgeAnswer', 'runThreads', 'runBookThreads', 'alreadyThread', 'threadFromProposal', 'chapterWords', 'threadChapters', 'withoutRejected', 'rejectedSentence', 'leftOutSentence', 'threadsReport'],
   // Stage P8: Runko, the outline of a chapter (chapter.beats, the proposals of Ehdota runko), Ehdota runko and the task of
@@ -135,10 +139,16 @@ const MODULES = {
   'src/services/ai/outlinePass.js': ['OUTLINE', 'OUTLINE_TEXT', 'REASONS', 'outlineLines', 'proposeRules', 'proposeTask', 'parseOutline', 'judgeOutline', 'runOutline', 'runChapterOutline', 'proposeNotice', 'stepReason', 'stepNotice', 'stepRules', 'stepTask'],
   'src/services/story/outlineRun.js': ['createOutlineRun', 'outlineCommandState', 'startAction', 'OUTLINE_RUN_TEXT', 'PLACES'],
   'src/services/project/chapterVersions.js': ['findVersion', 'restoreVersion', 'rateVersion'],
+  // Stage P11: the plain scripts that also export for Jest (index.html and app.js load them as scripts): the constants
+  // (its label table of the AI writing modes went with the modes) and the voice input's two static helpers.
+  // PlotThreadTracker.js exports a class without statics, so it has no names to list
+  'src/utils/constants.js': ['GENRE_OPTIONS', 'LOCATION_TYPES', 'LOCATION_ATMOSPHERES', 'LOCATION_IMPORTANCE', 'THREAD_TYPES', 'THREAD_STATUS', 'THREAD_PRIORITY', 'CHAPTER_STATUS', 'GENDER_OPTIONS', 'POV_TYPES', 'TIME_OF_DAY', 'WEATHER_CONDITIONS', 'EXPORT_FORMATS', 'VALIDATION_RULES', 'THEMES', 'DEFAULTS'],
+  'src/utils/voiceInput.js': ['isSupported', 'getBrowserRecommendation'],
   // Stage P9: Liminal Engine, the one assistant on the request layer. The turns of the conversation (for the session
   // only), what of them goes with a request (the oldest folded into one recap line), the role of a question, the rules
   // (ASKING_RULE for Kysyvä tila), the request, the answer as a turn and what its actions can do now
-  'src/services/ai/assistantSession.js': ['ASSISTANT', 'ASKING_RULE', 'ASSISTANT_RULES', 'ASSISTANT_TEXT', 'ACTION_REASONS', 'createTurn', 'appendTurn', 'updateTurn', 'answeredPairs', 'recapLine', 'protectedPairs', 'createPairGuard', 'historyForRequest', 'historyBudget', 'asksForText', 'asksToChange', 'quotedPassages', 'questionNames', 'requestRole', 'assistantRules', 'openChapterLabel', 'assistantTask', 'assistantRequest', 'plainAnswer', 'askingOf', 'answerFromResult', 'questionTarget', 'draftOf', 'answerActions', 'startQuestion', 'chapterTextNow', 'prepareRequest'],
+  // followsUp, previousTurnBlock, chosenRole, choiceAfter, questionReading: the P9 follow-up (its row added in P11)
+  'src/services/ai/assistantSession.js': ['ASSISTANT', 'ASKING_RULE', 'ASSISTANT_RULES', 'ASSISTANT_TEXT', 'ACTION_REASONS', 'createTurn', 'appendTurn', 'updateTurn', 'answeredPairs', 'recapLine', 'protectedPairs', 'createPairGuard', 'historyForRequest', 'historyBudget', 'followsUp', 'previousTurnBlock', 'asksForText', 'asksToChange', 'quotedPassages', 'questionNames', 'requestRole', 'chosenRole', 'choiceAfter', 'questionReading', 'assistantRules', 'openChapterLabel', 'assistantTask', 'assistantRequest', 'plainAnswer', 'askingOf', 'answerFromResult', 'questionTarget', 'draftOf', 'answerActions', 'startQuestion', 'chapterTextNow', 'prepareRequest'],
   // Stage P10: Liminal Engine reads the manuscript itself. The five tools (stable definitions), runTool (never a chapter
   // marked Ei tekoälylle), the loop of at most eight rounds with its stop, and the words of the panel, the row and the setting
   'src/services/ai/assistantTools.js': ['ASSISTANT_TOOLS', 'TRIAL_MODELS', 'TOOLS_TEXT', 'READ_LABELS', 'RESULT_TEXT', 'TOOL_RULES', 'TOOL_DEFINITIONS', 'TOOL_NAMES', 'CHANGE_CHOICE', 'toolDefinitions', 'definitionsText', 'trialVerdict', 'settingHintFor', 'toolsSettingReason', 'toolsSettingOn', 'toolsFor', 'loopRoom', 'toolReserve', 'chapterRows', 'chapterListLine', 'toolRules', 'toolTextRule', 'screenResult', 'guardFor', 'quotedChange', 'runTool', 'wireName', 'assistantTurn', 'resultsTurn', 'runToolLoop', 'roundsText', 'answerFromLoop', 'loopOutcome']
@@ -980,6 +990,37 @@ describe('every export of contracts 2.1 exists', () => {
       }
       const missing = missingNames(require(abs(file)), names);
       expectNone(missing, `${file} does not export:`);
+    });
+  }
+});
+
+// Long-manuscript stage P11 (contract amendment A11): the table is complete. Every CommonJS module under src/ and utils/
+// has its row, and the row names every export, so a stage that adds a module or an export adds the row with it
+// (contract rule 11). A module that exports a class lists its static names; one without any stands here with why.
+const UNLISTED_MODULES = {
+  'src/services/story/PlotThreadTracker.js': 'a class without static names (a plain script that app.js loads)'
+};
+
+describe('every CommonJS module of src and utils has its row, with every name it exports', () => {
+  const files = ['src', 'utils'].flatMap((folder) => jsFilesUnder(folder))
+    .filter((file) => !isEsm(read(file)) && /\bmodule\.exports\b/.test(read(file)));
+
+  test('the modules are found, and the files the table exempts are still such modules', () => {
+    expect(files.length).toBeGreaterThan(60);
+    for (const file of Object.keys(UNLISTED_MODULES)) {
+      expect([file, files.includes(file), MODULES[file]]).toEqual([file, true, undefined]);
+    }
+  });
+
+  for (const file of files) {
+    if (Object.prototype.hasOwnProperty.call(UNLISTED_MODULES, file)) continue;
+    test(`${file} is listed with all its exports`, () => {
+      expect([file, Array.isArray(MODULES[file])]).toEqual([file, true]);
+      const exported = require(abs(file));
+      const names = typeof exported === 'function'
+        ? Object.getOwnPropertyNames(exported).filter((name) => !['length', 'name', 'prototype', 'caller', 'arguments'].includes(name))
+        : Object.keys(exported || {});
+      expectNone(names.filter((name) => !MODULES[file].includes(name)), `${file} exports names its MODULES row lacks:`);
     });
   }
 });

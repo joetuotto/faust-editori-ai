@@ -17,7 +17,7 @@
  */
 
 const { formatCount } = require('../format.fi.js');
-const { asIsNotice, failureReason } = require('./oldPaths.js');
+const { asIsNotice, failureReason } = require('./failureNotice.js');
 const { isChapterBlocked, chaptersInOrder } = require('./contextBuilder.js');
 const { trimToSentence } = require('../../editor/sentences.js');
 const { relocateTarget } = require('../../editor/suggestionModel.js');

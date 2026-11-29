@@ -25,7 +25,7 @@ const { normalizeRuns, normalizeRead, READ_OUTCOMES } = require('./findings.js')
 const { QUICK_CHECK_ID } = require('./reviewChecks.js');
 // The reason of '<Toiminto> epäonnistui: <syy>.' and the sentences shown as they are (a stop, the
 // Tekoäly pois switch, the Ei tekoälylle wire guard): one rule with the other commands of the sigil bar
-const { failureReason, asIsNotice } = require('../ai/oldPaths.js');
+const { failureReason, asIsNotice } = require('../ai/failureNotice.js');
 
 const TEXT = Object.freeze({
   oldLabel: 'Vanha arvio',

@@ -39,11 +39,10 @@ describe('the second chat and the old panel body are gone (decision 2.6)', () =>
   test('sendAiAssistantMessage, applyAiSuggestion and their state are gone; nothing reads the old memory log', () => {
     expect(app).not.toMatch(/sendAiAssistantMessage|applyAiSuggestion|aiChatMessages|setAiSuggestion|aiChatProcessing|chatMemory/);
     expect(app).not.toMatch(/oldPathTargetRef\.current\.liminal/);
-    // The two channels, their preload entries and the owner's file stay (P11 or the owner decides): no caller
-    expect(preload).toContain("loadChatMemory: () => ipcRenderer.invoke('chat:load-memory'),");
-    expect(preload).toContain("saveChatMemory: (entry) => ipcRenderer.invoke('chat:save-memory', entry),");
-    expect(electron).toContain("ipcMain.handle('chat:load-memory'");
-    expect(electron).toContain("ipcMain.handle('chat:save-memory'");
+    // The two channels and their preload entries went in stage P11 (contract amendment A8); the owner's file stays
+    // where it is, and nothing in the app reads, writes or deletes it (test/services/p11Wiring.test.js)
+    expect(preload).not.toMatch(/loadChatMemory|saveChatMemory|chat:load-memory|chat:save-memory/);
+    expect(electron).not.toMatch(/chat:load-memory|chat:save-memory/);
     expect(app + panel).not.toMatch(/loadChatMemory|saveChatMemory/);
   });
 });
@@ -57,7 +56,8 @@ describe('the panel in the right column', () => {
   });
 
   test('Esc, the close button and Tekoäly pois close it; focus mode remembers it; the conversation stays in the panel', () => {
-    expect(app).toContain("else if (aiAssistantOpen && !aiDisabled) closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false));");
+    // First of the app's own layers since the voice edit's comparison went (stage P11)
+    expect(app).toContain("if (aiAssistantOpen && !aiDisabled) closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false));\n    else if (focusMode) toggleFocusMode();");
     expect(app).toContain("onClose: () => closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false)),");
     expect(app).toMatch(/if \(!aiOff\) return;\s*if \(aiAssistantOpen\) setAiAssistantOpen\(false\);/);
     expect(bodyOf('toggleFocusMode')).toContain('panelsBeforeFocusRef.current = { sidebarCollapsed, showInspector, aiAssistantOpen, corkboardEnabled, languagePanel, ledgerOpen };');

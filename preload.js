@@ -38,50 +38,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   importDocument: () => ipcRenderer.invoke('import-document'),
   importFolder: (request) => ipcRenderer.invoke('import-folder', request),
 
-  // AI calls. Go to Claude or to the model selected in Cherry Studio,
-  // depending on the provider setting (see aiGetProvider).
-  claudeAPI: (prompt) => ipcRenderer.invoke('claude-api', prompt),
-
-  // Streaming: real-time responses
-  claudeAPIStream: (options) => {
-    return new Promise((resolve, reject) => {
-      const chunkHandler = (_event, chunk) => {
-        if (options.onChunk && chunk.type !== 'error') {
-          options.onChunk(chunk);
-        }
-        if (chunk.type === 'error') {
-          reject(new Error(chunk.error));
-        }
-      };
-
-      ipcRenderer.on('claude-stream-chunk', chunkHandler);
-
-      ipcRenderer.invoke('claude-api-stream', {
-        prompt: options.prompt,
-        messages: options.messages,
-        model: options.model,
-        temperature: options.temperature,
-        maxTokens: options.maxTokens,
-        system: options.system
-      })
-        .then(result => {
-          ipcRenderer.removeListener('claude-stream-chunk', chunkHandler);
-          resolve(result);
-        })
-        .catch(error => {
-          ipcRenderer.removeListener('claude-stream-chunk', chunkHandler);
-          reject(error);
-        });
-    });
-  },
-
   // AI provider: Claude (Anthropic) or Cherry Studio gateway
   aiGetProvider: () => ipcRenderer.invoke('ai:get-provider'),
   aiSetProvider: (settings) => ipcRenderer.invoke('ai:set-provider', settings),
   aiListCherryModels: () => ipcRenderer.invoke('ai:list-cherry-models'),
   aiTestProvider: () => ipcRenderer.invoke('ai:test-provider'),
 
-  // One request layer: always streaming, chunks tagged with the request id
+  // One request layer: always streaming, chunks tagged with the request id. Every AI feature sends through it (the
+  // old handlers and their two entries went in the long-manuscript stage P11)
   aiRequest: (request, onChunk) => {
     const id = request && request.id;
     if (id && typeof onChunk === 'function') aiChunkHandlers.set(id, onChunk);
@@ -106,10 +70,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // The text and summaries of the chapters marked "Ei tekoälylle", for the wire guard in main
   setProtectedText: (chapters) => ipcRenderer.send('ai:set-protected', chapters),
-
-  // Chat Memory Log of the old Liminal Engine: no caller since the long-manuscript stage P9 (P11 or the owner decides)
-  loadChatMemory: () => ipcRenderer.invoke('chat:load-memory'),
-  saveChatMemory: (entry) => ipcRenderer.invoke('chat:save-memory', entry),
 
   // Open a web page in the system browser (https only, checked in the main process)
   openExternal: (url) => ipcRenderer.invoke('open-external', url),

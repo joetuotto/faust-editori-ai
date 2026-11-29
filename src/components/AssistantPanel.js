@@ -53,7 +53,7 @@ import { ContextRow, useContextPreview } from './ContextRow.js';
 import { getAIClient } from '../services/ai/aiClient.js';
 import { getContextSession } from '../services/ai/contextSession.js';
 import { chaptersInOrder, isChapterBlocked } from '../services/ai/contextBuilder.js';
-import { failureReason } from '../services/ai/oldPaths.js';
+import { failureReason } from '../services/ai/failureNotice.js';
 import { lemmasReady, getLemmaCache } from '../services/language/lemmaCache.js';
 import { relocateTarget } from '../editor/suggestionModel.js';
 import { modelLabel } from '../services/format.fi.js';

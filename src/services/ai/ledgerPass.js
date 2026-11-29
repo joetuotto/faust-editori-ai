@@ -31,7 +31,7 @@ const { anchorQuote, judgeBatch } = require('./reviewPass.js');
 const { KINDS } = require('../story/ledger.js');
 // The reason of '<Toiminto> epäonnistui: <syy>.' and the sentences shown as they are (a stop, the
 // Tekoäly pois switch, the Ei tekoälylle wire guard): one rule with the other AI commands
-const { failureReason, asIsNotice } = require('./oldPaths.js');
+const { failureReason, asIsNotice } = require('./failureNotice.js');
 const { formatCount } = require('../format.fi.js');
 
 const LEDGER_PASS = Object.freeze({
