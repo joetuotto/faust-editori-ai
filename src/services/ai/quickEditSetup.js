@@ -312,6 +312,8 @@ export function setupQuickEdit({ getEditor, getProject, getChapterId, getControl
   const client = {
     modelFor: (role) => ai.modelFor(role),
     listModels: () => ai.listModels(),
+    // Pysäytä tekoäly reaches a run that still waits for Voikko's base forms (P9 follow-up, review A-03)
+    onCancelAll: (listener) => ai.onCancelAll(listener),
     requestEdit(options) {
       if (row.slot && options && Array.isArray(options.messages) && options.messages.length > 1) {
         const model = options.model || ai.modelFor(options.role);

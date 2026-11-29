@@ -2538,6 +2538,9 @@ function FAUSTApp() {
     // project's too: its panel remounts with the epoch (stage P9)
     oldPathTargetRef.current = { voice: null };
     setVoiceDiffView(null);
+    // A question typed and not sent stays with the previous project too (P9 review A-07 / C-11: the field is the app's,
+    // so that dictation can fill it)
+    setAiChatInput('');
     // Kirjoita rungosta: the run, its bar and which draft belongs to which step are the previous book's (stage P8)
     outlineRunRef.current.reset();
     outlineNotices.closeAll();
@@ -4379,16 +4382,16 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
           // Nothing is busy while the question is open
           setAiChatVoiceState('idle');
           const confirmed = await askConfirm(
-            'Lisätäänkö teksti viestiin?',
+            'Lisätäänkö teksti kysymykseen?',
             `Puheesta tunnistettiin: ”${result.transcript}”\n\n` +
-              'Jos teksti on oikein, se lisätään viestikenttään.',
+              'Jos teksti on oikein, se lisätään kysymyskenttään.',
             'Lisää teksti',
             'Peruuta'
           );
           if (!confirmed) return;
         }
 
-        // The heard text goes into the message field after what is already there; nothing is sent
+        // The heard text goes into the question field after what is already there; nothing is sent
         setAiChatInput(prev => (prev && prev.trim() ? prev + ' ' + result.transcript : result.transcript));
         setAiChatVoiceState('idle');
       } else {
@@ -4756,7 +4759,7 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
     // is-ai-off: the insert block hides its Uusi yritys while Tekoäly pois is on (I-09 CSS block)
     className: (focusMode ? 'faust-app faust-focus-mode' : 'faust-app') + (isFullScreen ? ' is-fullscreen' : '') + (aiDisabled ? ' is-ai-off' : ''),
     // Widths of the open side panels, for everything that centres on the editor pane
-    // (notifications, popovers, chat window); 0px for a closed panel
+    // (notifications, popovers); 0px for a closed panel
     style: {
       '--left-col-w': sidebarCollapsed ? '0px' : 'var(--sidebar-w)',
       '--right-col-w': rightNow.engine || rightNow.language ? 'var(--aipanel-w)' : rightNow.inspector ? 'var(--inspector-w)' : '0px'

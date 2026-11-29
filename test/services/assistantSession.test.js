@@ -7,7 +7,8 @@ const {
   ASSISTANT, ASKING_RULE, ASSISTANT_RULES, ASSISTANT_TEXT, ACTION_REASONS,
   createTurn, appendTurn, updateTurn, answeredPairs, recapLine, protectedPairs, createPairGuard, historyForRequest, historyBudget,
   asksForText, questionNames, requestRole, assistantRules, openChapterLabel, assistantTask, assistantRequest,
-  plainAnswer, askingOf, answerFromResult, questionTarget, draftOf, answerActions, startQuestion, chapterTextNow, prepareRequest
+  plainAnswer, askingOf, answerFromResult, questionTarget, draftOf, answerActions, startQuestion, chapterTextNow, prepareRequest,
+  followsUp, previousTurnBlock, chosenRole, choiceAfter, questionReading
 } = require('../../src/services/ai/assistantSession');
 const { buildContext } = require('../../src/services/ai/contextBuilder');
 const { relocateTarget } = require('../../src/editor/suggestionModel');
@@ -293,7 +294,8 @@ describe('what an answer\'s actions can do now (answerActions)', () => {
     const talk = a('Virke on pitkä mutta toimiva. Voisit harkita sen jakamista kahtia.', { requestRole: 'analysis' });
     const actions = answerActions(talk, q('Mitä mieltä olet tästä virkkeestä?', { target }), here());
     expect(actions.suggest).toEqual({ reason: ACTION_REASONS.notText, title: ASSISTANT_TEXT.suggestTip });
-    expect(ACTION_REASONS.notText).toBe('Vastaus on keskustelua, ei muutettua tekstiä. Pyydä muutosta esimerkiksi sanalla Lyhennä, Muotoile tai Kirjoita uudelleen.');
+    // The P9 follow-up (D-1): the way to a text request is the choice under the field
+    expect(ACTION_REASONS.notText).toBe('Vastaus on keskustelua, ei muutettua tekstiä. Kirjoita kysymys uudelleen ja valitse kentän alta Tekstipyyntö. Kysyvässä tilassa jokainen vastaus on keskustelua.');
     expect(actions.draft).toEqual({ reason: null, title: ASSISTANT_TEXT.draftTipTalk });
     expect(actions.copy).toEqual({ reason: null, title: ASSISTANT_TEXT.copyTip });
   });
@@ -530,5 +532,223 @@ describe('sending a question (startQuestion, chapterTextNow, prepareRequest; C-0
     expect(prepareRequest({ ...args, build: () => ({ blocked: 'no-chapter', messages: [] }) }))
       .toMatchObject({ ok: false, error: 'Vastaus epäonnistui: lähetettävää ei ole.' });
     expect(prepareRequest({ ...args, build: () => null })).toMatchObject({ ok: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The P9 follow-up (contract A8): the follow-up reference, the reading as a choice (D-1), the nits
+// ---------------------------------------------------------------------------
+
+describe('a question that leans on the previous turn (followsUp)', () => {
+  test.each([
+    'Missä kylässä hän asuu?',
+    'Entä hänen veljensä?',
+    'Mitä hän lupasi Annalle?',
+    'Mitä hänen terveydestään tiedetään?',
+    'Entä Pekka?',
+    'Ja Marketta?',
+    'Mutta miksi?',
+    'Miksi?',
+    'Kuinka vanha?',
+    'Missä he asuivat ennen Kuurantaa?',
+    'Kenelle heidän kirjeensä oli osoitettu?',
+    'Mikä se on?',
+    'Mitä mieltä olet tästä?',
+    'Onko tämä totta?',
+    'Kuinka vanha vaimonsa on?',
+    // The -Vn possessive after a local case or the essive (C-06)
+    'Mitä vaimolleen tapahtui?',
+    'Mitä veljellään on?',
+    'Missä kotonaan on?',
+    'Mitä talostaan tiedetään?',
+    // A short request for more (A-06)
+    'Kerro lisää.',
+    'Selitä tarkemmin.',
+    'Kirjoita kaksi virkettä, joissa hän odottaa laiturilla.',
+    'Where does she live?'
+  ])('leans on the previous turn: %s', (question) => {
+    expect(followsUp(question)).toBe(true);
+  });
+
+  test.each([
+    'Kuka on Risto?',
+    'Kuinka vanha Marketta on?',
+    'Kuka rakensi Varissaaren mökin?',
+    'Lyhennä tätä kohtaa.',
+    'Kirjoita jatko tälle kohtaukselle.',
+    'Mitä tässä luvussa tapahtuu?',
+    'Kirjoita kaksi virkettä, joissa Anna lukitsee oven.',
+    'Onko kansa vihainen?',
+    'Mitä sinä ajattelet Pekasta?',
+    'Kuka on päähenkilö?',
+    'Mikä Tiira?',
+    // A bare illative is not a possessive, and tänään is not one either (C-06)
+    'Miksi Pekka meni saareen?',
+    'Mitä Annalle tapahtui tänään?',
+    'Kirjoita lisää kohtauksia, joissa Anna kalastaa.',
+    '',
+    '   '
+  ])('stands on its own: %s', (question) => {
+    expect(followsUp(question)).toBe(false);
+  });
+
+  test('with a selection a demonstrative points at it; a personal pronoun and Entä still lean on the previous turn', () => {
+    expect(followsUp('Lyhennä tätä.')).toBe(true);
+    expect(followsUp('Lyhennä tätä.', { selection: true })).toBe(false);
+    expect(followsUp('Mitä se tarkoittaa?', { selection: true })).toBe(false);
+    expect(followsUp('Mitä hän tässä tarkoittaa?', { selection: true })).toBe(true);
+    expect(followsUp('Entä tämä?', { selection: true })).toBe(true);
+    // With a selection "lisää" is the verb (A-06)
+    expect(followsUp('Lisää tähän kuvausta.', { selection: true })).toBe(false);
+    // A sentence that ends after the demonstrative: the word after it is not its noun
+    expect(followsUp('Mitä mieltä olet tästä? Kohta on pitkä.')).toBe(true);
+  });
+});
+
+describe('the previous turn next to a follow-up question (historyForRequest previous, assistantRequest)', () => {
+  const risto = [q('Kuka on Risto?'), a('Risto Harju on kalastaja, jolla on vene Tiira.')];
+
+  test('the previous question and its answer\'s start, in <edellinen_vuoro>, counted with the history', () => {
+    expect(previousTurnBlock({ question: risto[0], answer: risto[1] }))
+      .toBe('<edellinen_vuoro>\nKysymys: Kuka on Risto?\nVastaus: Risto Harju on kalastaja, jolla on vene Tiira.\n</edellinen_vuoro>');
+    const history = historyForRequest(risto, 10000, { question: 'Missä kylässä hän asuu?' });
+    expect(history.previous).toBe(previousTurnBlock({ question: risto[0], answer: risto[1] }));
+    expect(history.chars).toBe('Kuka on Risto?'.length + risto[1].text.length + history.previous.length + 2);
+    // A question that stands on its own, no question, no earlier pair: nothing
+    expect(historyForRequest(risto, 10000, { question: 'Kuinka vanha Marketta on?' }).previous).toBe('');
+    expect(historyForRequest(risto, 10000).previous).toBe('');
+    expect(historyForRequest([], 10000, { question: 'Missä hän asuu?' }).previous).toBe('');
+  });
+
+  test('the newest pair that goes: a long answer is cut, bold marks go, a folded pair is still quoted, a protected one never', () => {
+    const long = [q('Kuka rakensi Varissaaren mökin?'), a(`**Ilmari Lind**, Marketan edesmennyt aviomies. ${'Hän oli merimies. '.repeat(30)}`)];
+    const block = historyForRequest(long, 10000, { question: 'Milloin hän kuoli?' }).previous;
+    expect(block).toMatch(/^<edellinen_vuoro>\nKysymys: Kuka rakensi Varissaaren mökin\?\nVastaus: Ilmari Lind, Marketan edesmennyt aviomies\. Hän oli merimies\./);
+    expect(block).toMatch(/…\n<\/edellinen_vuoro>$/);
+    expect(block.split('\n')[2].length).toBeLessThanOrEqual('Vastaus: '.length + ASSISTANT.PREVIOUS_ANSWER_CHARS);
+    // Over the budget the pair is folded into the recap, and the block still quotes it
+    const folded = historyForRequest(long, 100, { question: 'Milloin hän kuoli?' });
+    expect(folded).toMatchObject({ kept: 0, folded: 1 });
+    expect(folded.previous).toContain('Kysymys: Kuka rakensi Varissaaren mökin?');
+    // A pair that does not go (a chapter marked Ei tekoälylle) is not quoted either: the one before it is
+    const turns = [...risto, q('Mitä Kirjastossa lukee?'), a('SALAINEN.')];
+    const leaveOut = (pair) => (pair.answer.text === 'SALAINEN.' ? 'Kirjasto' : null);
+    expect(historyForRequest(turns, 10000, { question: 'Entä hänen ikänsä?', leaveOut }).previous).toContain('Kysymys: Kuka on Risto?');
+  });
+
+  test('the block stands right before the question, after the chapter\'s text; the recap stays at the turn\'s start', () => {
+    const question = 'Missä kylässä hän asuu?';
+    const built = {
+      system: 'JÄRJESTELMÄ',
+      messages: [{ role: 'user', content: `<seuraava_teksti>\nMarketta Lind odotti kuistilla.\n</seuraava_teksti>\n\n<kysymys>\n${question}\n</kysymys>` }],
+      parts: [{ id: 'instruction', text: question }],
+      blocked: null
+    };
+    const history = { ...historyForRequest(risto, 10000, { question }), recap: 'Aiemmin tässä keskustelussa kirjailija kysyi: ”Missä?”.' };
+    const last = assistantRequest(built, history).messages[2].content;
+    expect(last).toBe(`<aiempi_keskustelu>\nAiemmin tässä keskustelussa kirjailija kysyi: ”Missä?”.\n</aiempi_keskustelu>\n\n<seuraava_teksti>\nMarketta Lind odotti kuistilla.\n</seuraava_teksti>\n\n${history.previous}\n\n<kysymys>\n${question}\n</kysymys>`);
+    // Without the parts the question's block is found by its tag
+    const bare = assistantRequest({ ...built, parts: undefined }, { ...history, recap: '' }).messages[2].content;
+    expect(bare.indexOf('<edellinen_vuoro>')).toBeGreaterThan(bare.indexOf('</seuraava_teksti>'));
+    expect(bare).toMatch(/<\/edellinen_vuoro>\n\n<kysymys>\nMissä kylässä hän asuu\?\n<\/kysymys>$/);
+  });
+
+  test('the rule of the system text: a pronoun or a follow-up means the previous turn\'s subject, not the person by the caret', () => {
+    expect(ASSISTANT_RULES.conversation).toMatch(/^Aiemmat kysymykset ja vastaukset ovat saman keskustelun vuoroja\./);
+    expect(ASSISTANT_RULES.conversation).toContain('(hän, se, he, tämä)');
+    expect(ASSISTANT_RULES.conversation).toContain('<edellinen_vuoro>');
+    expect(ASSISTANT_RULES.conversation).toContain('ei sitä, joka puhuu tai mainitaan tekstissä kohdistimen kohdalla');
+    expect(ASSISTANT_RULES.conversation).toContain('Jos kysymys koskee valittua kohtaa (<valinta>), valinta ratkaisee.');
+    // One rule, the same for every question: the system text does not change with the question's form
+    expect(assistantRules().filter(rule => rule === ASSISTANT_RULES.conversation)).toHaveLength(1);
+  });
+
+  test('prepareRequest: the failing scenario of P9 gets the Risto turn next to the question; a selection with a demonstrative does not', () => {
+    const project = book();
+    const text = project.structure[1].content;
+    const ask = (input, extra = {}) => prepareRequest({
+      start: startQuestion({ input, chapterId: 'k2', epoch: 1, ...extra }), project, chapterId: 'k2', text, cursor: 0, past: risto, historyChars: 10000, build
+    });
+    const last = (prepared) => prepared.request.messages[prepared.request.messages.length - 1].content;
+    const follow = last(ask('Missä kylässä hän asuu?'));
+    expect(follow).toMatch(/<\/seuraava_teksti>\n\n<edellinen_vuoro>\nKysymys: Kuka on Risto\?\nVastaus: Risto Harju on kalastaja, jolla on vene Tiira\.\n<\/edellinen_vuoro>\n\n<kysymys>\nMissä kylässä hän asuu\?\n<\/kysymys>$/);
+    expect(last(ask('Kuinka vanha Anna on?'))).not.toContain('<edellinen_vuoro>');
+    const selected = selection => ({ text: selection, start: text.indexOf(selection), end: text.indexOf(selection) + selection.length });
+    expect(last(ask('Lyhennä tätä.', { selection: selected(LIBRARY) }))).not.toContain('<edellinen_vuoro>');
+    // The earlier turns still go as turns, and the system text is the same with or without the block
+    expect(ask('Missä kylässä hän asuu?').request.messages.slice(0, 2).map(m => m.content)).toEqual(['Kuka on Risto?', risto[1].text]);
+    expect(ask('Missä kylässä hän asuu?').request.system).toBe(ask('Kuinka vanha Anna on?').request.system);
+  });
+});
+
+describe('the reading of a question as a choice under the field (ruling D-1)', () => {
+  const names = ['Anna Virta'];
+
+  test('inference: the question\'s words decide while the author has not chosen', () => {
+    expect(chosenRole({ question: 'Kirjoita kaksi virkettä satamasta.' })).toBe('prose');
+    expect(chosenRole({ question: 'Kuka on Marketta?' })).toBe('analysis');
+    expect(chosenRole({ question: 'Anna kaksi versiota tästä lauseesta.', names })).toBe('analysis');
+    expect(questionReading({ question: 'Kirjoita kaksi virkettä satamasta.' })).toEqual({ role: 'prose', own: false, note: ASSISTANT_TEXT.choiceInferred });
+  });
+
+  test('override: the author\'s choice wins for the question being typed, either way', () => {
+    expect(chosenRole({ question: 'Anna kaksi versiota tästä lauseesta.', names, choice: 'prose' })).toBe('prose');
+    expect(chosenRole({ question: 'Kirjoita kaksi virkettä satamasta.', choice: 'analysis' })).toBe('analysis');
+    expect(questionReading({ question: 'Kuka on Marketta?', choice: 'prose' })).toEqual({ role: 'prose', own: true, note: ASSISTANT_TEXT.choiceOwn });
+    // A choice equal to the inference is the author's too: it holds while the words change
+    expect(questionReading({ question: 'Kuka on Marketta?', choice: 'analysis' })).toMatchObject({ role: 'analysis', own: true });
+    // Anything else is no choice
+    expect(chosenRole({ question: 'Kuka on Marketta?', choice: 'write' })).toBe('analysis');
+  });
+
+  test('reset: the choice goes when the field is empty again (sent or cleared), so the next question starts from the inference', () => {
+    expect(choiceAfter('prose', 'Anna kaksi versiota.')).toBe('prose');
+    expect(choiceAfter('prose', '')).toBeNull();
+    expect(choiceAfter('analysis', '   ')).toBeNull();
+    expect(choiceAfter(null, 'Kuka?')).toBeNull();
+    expect(choiceAfter('muu', 'Kuka?')).toBeNull();
+    // Nothing typed: no choice is shown
+    expect(questionReading({ question: '  ', choice: 'prose' })).toBeNull();
+  });
+
+  test('Kysyvä tila: every question is talk, whatever was chosen, and no choice is shown', () => {
+    expect(chosenRole({ question: 'Kirjoita kaksi virkettä satamasta.', asking: true })).toBe('analysis');
+    expect(chosenRole({ question: 'Kuka on Marketta?', asking: true, choice: 'prose' })).toBe('analysis');
+    expect(questionReading({ question: 'Kirjoita kaksi virkettä.', asking: true, choice: 'prose' })).toBeNull();
+  });
+
+  test('the role sent: startQuestion takes the choice, its budget and the answer turn\'s role follow it', () => {
+    const talk = startQuestion({ input: 'Kirjoita kaksi virkettä satamasta.', choice: 'analysis', chapterId: 'k2' });
+    expect(talk).toMatchObject({ role: 'analysis', tokens: ASSISTANT.ANSWER_TOKENS.analysis });
+    expect(talk.answerTurn.requestRole).toBe('analysis');
+    const text = startQuestion({ input: 'Anna kaksi versiota tästä lauseesta.', names, choice: 'prose', chapterId: 'k2' });
+    expect(text).toMatchObject({ role: 'prose', tokens: ASSISTANT.ANSWER_TOKENS.prose });
+    expect(startQuestion({ input: 'Kirjoita kohtaus.', asking: true, choice: 'prose', chapterId: 'k2' }).role).toBe('analysis');
+    // A text request's answer can be proposed over the selection; talk's cannot (answerActions reads requestRole)
+    expect(text.answerTurn.requestRole).toBe('prose');
+  });
+
+  test('the words: two nouns of the panel\'s own reading, each with what Liminal Engine then does', () => {
+    expect([ASSISTANT_TEXT.choiceTalk, ASSISTANT_TEXT.choiceText]).toEqual(['Kysymys', 'Tekstipyyntö']);
+    expect(ASSISTANT_TEXT.choiceTalkTip).toBe('Liminal Engine vastaa omin sanoin.');
+    expect(ASSISTANT_TEXT.choiceTextTip).toMatch(/^Liminal Engine kirjoittaa pelkkää tekstiä kirjan äänellä\./);
+    expect(ASSISTANT_TEXT.choiceLabel).toBe('Miten kysymys luetaan');
+  });
+});
+
+describe('the nits of P9 in this module', () => {
+  test('C-11: one folded question is "1 aiempi kysymys"', () => {
+    const questions = ['Ensimmäinen kysymys, joka on pitkä ' + 'ja jatkuu '.repeat(8), ...Array.from({ length: 5 }, (_, i) => `Kysymys ${i + 2} ${'sana '.repeat(14)}`)];
+    let line = '';
+    for (let n = questions.length; n > 0 && !/\(1 aiempi kysymys\)/.test(line); n -= 1) line = recapLine(questions.slice(0, n));
+    expect(line).toMatch(/^Aiemmin tässä keskustelussa kirjailija kysyi: \(1 aiempi kysymys\) ”/);
+    expect(line).not.toContain('1 aiempaa');
+  });
+
+  test('A-09: Lähetä\'s reason ends with a full stop; the low window note: Lähetä\'s title carries the whole key hint', () => {
+    expect(ASSISTANT_TEXT.needQuestion).toBe('Kirjoita ensin kysymys.');
+    const keys = { newline: '⇧Enter', hide: '⇧⌘K' };
+    expect(ASSISTANT_TEXT.sendTip(keys)).toBe('Lähetä kysymys (Enter). ⇧Enter vaihtaa riviä, ⇧⌘K tai Esc kätkee paneelin.');
+    expect(ASSISTANT_TEXT.keys(keys)).toBe('Enter lähettää · ⇧Enter vaihtaa riviä · ⇧⌘K tai Esc kätkee paneelin');
   });
 });

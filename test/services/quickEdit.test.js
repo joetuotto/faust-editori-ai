@@ -346,7 +346,17 @@ function makeAI() {
       return { id: `req-${calls.length}`, result, cancel: call.cancel };
     }),
     modelFor: jest.fn((role) => ai.models[role]),
-    listModels: jest.fn(async () => ai.list)
+    listModels: jest.fn(async () => ai.list),
+    // The client's Pysäytä tekoäly as aiClient has it: every running request is cancelled and the listeners hear it
+    cancelListeners: new Set(),
+    onCancelAll: jest.fn((listener) => {
+      ai.cancelListeners.add(listener);
+      return () => ai.cancelListeners.delete(listener);
+    }),
+    stopAll() {
+      for (const call of calls) if (!call.settled) call.cancel();
+      for (const listener of Array.from(ai.cancelListeners)) listener();
+    }
   };
   return ai;
 }
@@ -3182,6 +3192,127 @@ describe('the wait for the base forms before a request is built (stage P6)', () 
       expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
     }
   });
+
+  // P9 follow-up, review A-03: Pysäytä tekoäly did not reach a run that was still waiting for the base forms, so the
+  // request went out after the wait (seen with Kirjoita in the write prompt and a 4 s wait)
+  describe('Pysäytä tekoäly during the wait (the client\'s cancelAll)', () => {
+    const WRITE_TEXT = 'Ilta pimeni.\nÅke seisoi rannalla.|\nKolmas kappale.';
+
+    test('Kirjoita in the write prompt: nothing is built or sent, no draft opens, the field stays and the prompt says it was stopped', async () => {
+      const wait = waiter();
+      const h = harness({ marked: WRITE_TEXT, deps: { writeAtCursor: true, lemmasReady: wait.lemmasReady } });
+      h.quick.open();
+      h.send({ type: 'submit', instruction: 'Virke Plumbikoffista ja Vrenzeläisestä.' });
+      await flush();
+      expect(h.ai.onCancelAll).toHaveBeenCalledTimes(1);
+      h.ai.stopAll();
+      await flush();
+      expect(h.prompt).not.toBeNull();
+      expect(h.prompt.phase).toBe('idle');
+      expect(h.prompt.note).toBe('Pyyntö pysäytettiin.');
+      // The wait ends later: still nothing
+      wait.release(true);
+      await flush();
+      expect(h.context.build).not.toHaveBeenCalled();
+      expect(h.editor.startInsertBlock).not.toHaveBeenCalled();
+      expect(h.ai.requestEdit).not.toHaveBeenCalled();
+      // The listener went with the wait, and a new press waits and sends as before
+      expect(h.ai.cancelListeners.size).toBe(0);
+      h.send({ type: 'submit', instruction: 'Virke Plumbikoffista ja Vrenzeläisestä.' });
+      await flush();
+      wait.release(true);
+      await flush();
+      expect(h.editor.startInsertBlock).toHaveBeenCalledTimes(1);
+      expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+    });
+
+    test('an edit (Cmd+K) waiting the same way is stopped the same way', async () => {
+      const wait = waiter();
+      const h = harness({ deps: { lemmasReady: wait.lemmasReady } });
+      h.quick.open();
+      h.send({ type: 'submit', instruction: 'Tiivistä' });
+      await flush();
+      h.ai.stopAll();
+      wait.release(true);
+      await flush();
+      expect(h.context.build).not.toHaveBeenCalled();
+      expect(h.ai.requestEdit).not.toHaveBeenCalled();
+      expect(h.prompt.note).toBe('Pyyntö pysäytettiin.');
+    });
+
+    test('a step of Kirjoita rungosta: no draft, no request; the step ends as stopped with the words for its owner', async () => {
+      let release;
+      const lemmasReady = jest.fn(() => new Promise((resolve) => { release = resolve; }));
+      const h = harness({ marked: 'Ilta pimeni.\nÅke seisoi |rannalla|.\nKolmas kappale.', deps: { lemmasReady } });
+      const pending = h.quick.writeStep({ chapterId: 'chapter-1', place: 'end', direction: 'Åke löytää kirjeen.', buildTask: jest.fn(() => ({ id: 'write', instruction: 'x', answerTokens: 1600 })) });
+      await flush();
+      h.ai.stopAll();
+      expect(await pending).toEqual({ ok: false, code: 'cancelled', message: 'Pyyntö pysäytettiin.' });
+      release(true);
+      await flush();
+      expect(h.context.build).not.toHaveBeenCalled();
+      expect(h.editor.startInsertBlock).not.toHaveBeenCalled();
+      expect(h.ai.requestEdit).not.toHaveBeenCalled();
+    });
+
+    test('Uusi yritys of a draft: the draft stays as it was, nothing is sent, and a notice says the attempt was stopped', async () => {
+      const wait = waiter();
+      const h = harness({ marked: WRITE_TEXT, deps: { writeAtCursor: true, lemmasReady: wait.lemmasReady } });
+      h.quick.open();
+      h.send({ type: 'submit', instruction: 'Sumu nousee' });
+      await flush();
+      wait.release(true);
+      await flush();
+      h.lastCall.accept('Sumu nousi järveltä.');
+      await flush();
+      h.notify.mockClear();
+
+      h.blockAction('retry');
+      await flush();
+      h.ai.stopAll();
+      wait.release(true);
+      await flush();
+      expect(h.editor.retryInsertBlock).not.toHaveBeenCalled();
+      expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+      expect(h.notify).toHaveBeenCalledWith('info', 'Pyyntö pysäytettiin.');
+    });
+
+    test('a stop that comes with another project says nothing: the controller is reset right after it', async () => {
+      const wait = waiter();
+      const h = harness({ marked: WRITE_TEXT, deps: { writeAtCursor: true, lemmasReady: wait.lemmasReady } });
+      h.quick.open();
+      h.send({ type: 'submit', instruction: 'Sumu nousee' });
+      await flush();
+      wait.release(true);
+      await flush();
+      h.lastCall.accept('Sumu nousi järveltä.');
+      await flush();
+      h.notify.mockClear();
+      h.blockAction('retry');
+      await flush();
+      // As openProject does: the client's cancelAll, then the controller's reset, in one go
+      h.ai.stopAll();
+      h.quick.reset();
+      await flush();
+      expect(h.notify).not.toHaveBeenCalled();
+      expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+    });
+
+    test('a stop after the wait is over is the request\'s own: the listener is gone and the run is cancelled as before', async () => {
+      const wait = waiter();
+      const h = harness({ deps: { lemmasReady: wait.lemmasReady } });
+      h.quick.open();
+      h.send({ type: 'submit', instruction: 'Tiivistä' });
+      await flush();
+      wait.release(true);
+      await flush();
+      expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+      expect(h.ai.cancelListeners.size).toBe(0);
+      h.ai.stopAll();
+      await flush();
+      expect(h.lastCall.cancel).toHaveBeenCalled();
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -3246,6 +3377,10 @@ describe('a step of the outline (writeStep)', () => {
     const blank = harness({ marked: 'Ensimmäinen.\n\n|\n\nToinen.' });
     await blank.quick.writeStep({ chapterId: 'chapter-1', place: 'cursor', buildTask: () => STEP_TASK });
     expect(blank.editor.startInsertBlock.mock.calls[0][0].pos).toBe('Ensimmäinen.\n\n'.length);
+    // The P9 follow-up, A-08: at the chapter's start, before its heading, the step goes after the heading
+    const heading = harness({ marked: '|# Laituri\n\nEnsimmäinen kappale.' });
+    await heading.quick.writeStep({ chapterId: 'chapter-1', place: 'cursor', buildTask: () => STEP_TASK });
+    expect(heading.editor.startInsertBlock.mock.calls[0][0].pos).toBe('# Laituri'.length);
   });
 
   // Review of the stage, A-01: a step written at the end of a long chapter landed out of sight
@@ -3442,6 +3577,28 @@ describe('an answer of Liminal Engine as a draft or as suggestions (insertDraft,
     const inWord = harness({ marked: 'Ilta pim|eni.' });
     inWord.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META });
     expect(inWord.editor.startInsertBlock.mock.calls[0][0].pos).toBe('Ilta pimeni'.length);
+  });
+
+  // The P9 follow-up, review A-08: a chapter opened from the sidebar has its caret before its heading
+  test('the draft never goes above or into the chapter\'s heading line; at a later heading\'s start it stays before it', () => {
+    const top = harness({ marked: '|# Kirjasto\n\nKuurannan kirjasto sulkeutui kuudelta.' });
+    top.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META });
+    expect(top.editor.startInsertBlock.mock.calls[0][0].pos).toBe('# Kirjasto'.length);
+    const inside = harness({ marked: '# Kirja|sto\n\nKuurannan kirjasto sulkeutui kuudelta.' });
+    inside.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META });
+    expect(inside.editor.startInsertBlock.mock.calls[0][0].pos).toBe('# Kirjasto'.length);
+    // Blank lines before the chapter's heading change nothing
+    const blank = harness({ marked: '\n|## Äänet\n\nYö.' });
+    blank.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META });
+    expect(blank.editor.startInsertBlock.mock.calls[0][0].pos).toBe('\n## Äänet'.length);
+    // A later heading: the caret at its start is the author's place, before the scene
+    const later = harness({ marked: '# Kirjasto\n\nIlta pimeni.\n\n|## Toinen kohtaus\n\nÅke tuli.' });
+    later.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META });
+    expect(later.editor.startInsertBlock.mock.calls[0][0].pos).toBe('# Kirjasto\n\nIlta pimeni.\n\n'.length);
+    // Not a heading: a line that only begins with the mark
+    const hash = harness({ marked: '|#5 oli ovessa.' });
+    hash.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META });
+    expect(hash.editor.startInsertBlock.mock.calls[0][0].pos).toBe(0);
   });
 
   test('a chapter holds one pending draft, and no draft goes over a pending suggestion', () => {

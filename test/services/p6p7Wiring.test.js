@@ -181,8 +181,9 @@ describe('P6: a request to the model waits for the chapter\'s table, with a time
     expect(setup).toContain('lemmasReady: (chapterId, text, words) => lemmasReady({ project: getProject(), chapterId, text, words }),');
     const quick = read('src/services/ai/quickEdit.js');
     expect(quick).toContain('waiting = lemmasReady(chapterId, editor.value, words);');
-    // Uusi yritys of a draft goes through the same wait
-    expect(quick).toContain('whenLemmas(record, chapterId, record.direction, () => retryWrite(record, block.id, chapterId));');
+    // Uusi yritys of a draft goes through the same wait (and since the P9 follow-up's fix round 1, A-03, a stop
+    // during it is said: quickEdit.test.js)
+    expect(quick).toContain('whenLemmas(record, chapterId, record.direction, () => retryWrite(record, block.id, chapterId), () => {');
   });
 
   test('Kielenhuolto waits before it plans; Tarkista uudelleen tells the cache what was found', () => {

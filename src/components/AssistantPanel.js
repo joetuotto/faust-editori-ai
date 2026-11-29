@@ -23,8 +23,10 @@
  *                       (quickEdit.js insertDraft, suggestText); they answer { ok, code?, message? }
  *
  * The answer streams in through the request layer (aiClient, role `analysis` for talk, `prose` when the author asks
- * for text to insert); the request carries the earlier turns (assistantSession.js historyForRequest) and the context
- * of the `assistant` task profile, which the row Mitä malli näkee shows as for any other request. No control of the
+ * for text to insert: read from the question's words, and shown under the field as a choice the author can change for
+ * the question being typed, ruling D-1); the request carries the earlier turns (assistantSession.js historyForRequest,
+ * with the previous turn quoted next to a question that leans on it) and the context of the `assistant` task profile,
+ * which the row Mitä malli näkee shows as for any other request. No control of the
  * panel writes text: Lisää luonnoksena makes one pending draft at the caret, Ehdota valintaan suggestions over the
  * selection the question was about, Kopioi copies. The conversation lives for the session only; Tyhjennä clears it,
  * and another project starts a new one (app.js remounts the panel with the project epoch).
@@ -48,8 +50,8 @@ import { lemmasReady } from '../services/language/lemmaCache.js';
 import { relocateTarget } from '../editor/suggestionModel.js';
 import { modelLabel } from '../services/format.fi.js';
 import {
-  ASSISTANT, ASSISTANT_TEXT, appendTurn, updateTurn, historyForRequest, historyBudget, requestRole, questionNames,
-  openChapterLabel, assistantTask, assistantRequest, answerFromResult, answerActions, plainAnswer, draftOf,
+  ASSISTANT, ASSISTANT_TEXT, appendTurn, updateTurn, historyForRequest, historyBudget, chosenRole, choiceAfter, questionReading,
+  questionNames, openChapterLabel, assistantTask, assistantRequest, answerFromResult, answerActions, plainAnswer, draftOf,
   createPairGuard, startQuestion, chapterTextNow, prepareRequest
 } from '../services/ai/assistantSession.js';
 
@@ -57,6 +59,13 @@ const { createElement: e, useState, useEffect, useMemo, useRef } = React;
 
 const NONE = [];
 const NO_CHAPTER = 'Avaa ensin luku.';
+// The two readings of a question under the field (ruling D-1 of stage P9), drawn as the outline bar's place choice is
+const CHOICES = [
+  { value: 'analysis', label: ASSISTANT_TEXT.choiceTalk, title: ASSISTANT_TEXT.choiceTalkTip },
+  { value: 'prose', label: ASSISTANT_TEXT.choiceText, title: ASSISTANT_TEXT.choiceTextTip }
+];
+// A press on the choice keeps the focus in the question field, so Enter still sends
+const keepFocus = (ev) => ev.preventDefault();
 
 // A disabled button shows no tooltip of its own: the span around it carries the reason (menu spec B.8)
 function ActionButton({ label, title, reason, onClick }) {
@@ -79,6 +88,8 @@ export function AssistantPanel(props) {
   const [turns, setTurns] = useState(NONE);
   const [busy, setBusy] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  // The author's reading of the question being typed (null: the inference); it goes when the field is empty again
+  const [choice, setChoice] = useState(null);
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
   const busyRef = useRef(null);
@@ -95,7 +106,14 @@ export function AssistantPanel(props) {
   const hasSelection = !!(selection && typeof selection.text === 'string' && selection.text.trim() !== '' && !blocked);
   // The book's names: a question that opens with one is not read as a verb (Anna is not antaa)
   const names = useMemo(() => questionNames(project), [project && project.codex, project && project.characters, project && project.structure]);
-  const role = requestRole(input, { asking, names });
+  // The role goes by the author's choice under the field when there is one, else by the question's words (D-1); the
+  // model line, the row and the request follow it
+  const kept = choiceAfter(choice, input);
+  useEffect(() => {
+    if (choice !== kept) setChoice(kept);
+  }, [choice, kept]);
+  const role = chosenRole({ question: input, asking, names, choice: kept });
+  const reading = questionReading({ question: input, asking, names, choice: kept });
   const answerTokens = ASSISTANT.ANSWER_TOKENS[role];
   const chapters = useMemo(() => chaptersInOrder(project), [project && project.structure]);
   // Which earlier pairs no longer go because of a chapter marked "Ei tekoälylle" (kept across renders)
@@ -106,7 +124,12 @@ export function AssistantPanel(props) {
   // What the next question would carry of the conversation: the row and Näytä kehote show it, and the panel says
   // where the oldest turns were folded into the recap line and which pairs stay out
   const client = getAIClient();
-  const history = historyForRequest(turns, historyBudget(client.budgetFor(client.modelFor(role), answerTokens)), { leaveOut: leaveOutFor(project) });
+  const history = historyForRequest(turns, historyBudget(client.budgetFor(client.modelFor(role), answerTokens)), {
+    leaveOut: leaveOutFor(project),
+    // A question that leans on the previous turn gets it quoted next to it; Näytä kehote shows it (the P9 follow-up)
+    question: input,
+    selection: hasSelection
+  });
   const task = assistantTask({
     question: input, asking, role, hasSelection, blocked,
     chapterLabel: openChapterLabel(chapters, chapterId), recap: history.recap, overheadChars: history.chars
@@ -127,12 +150,18 @@ export function AssistantPanel(props) {
 
   useEffect(() => {
     aliveRef.current = true;
+    // Työkalut ▸ Tekoäly ▸ Pysäytä tekoäly stops the client's requests: a question still waiting for Voikko's base
+    // forms has none yet, so it is stopped here too (P9 review C-07)
+    const unlisten = getAIClient().onCancelAll(() => stop());
     return () => {
+      unlisten();
       aliveRef.current = false;
-      // Another project (the panel remounts): its question goes with it, and nothing waits for it any more
+      // Another project (the panel remounts): its question goes with it, and nothing waits for it any more. Its own
+      // send says nothing more after this (C-11: a late onBusy(false) would free a question of the new project)
       const running = busyRef.current;
       if (running) {
         running.cancelled = true;
+        if (running.wake) running.wake();
         if (running.handle) running.handle.cancel();
         if (onBusy) onBusy(false);
       }
@@ -152,24 +181,31 @@ export function AssistantPanel(props) {
     if (body && stickRef.current) body.scrollTop = body.scrollHeight;
   }, [turns.length, last && last.text.length, last && last.status, open]);
 
-  // The field takes the focus when the panel opens
+  // The field takes the focus when the panel opens; not when the panel is mounted open (another project was opened:
+  // the focus stays where the opening left it, P9 review C-11)
+  const wasOpenRef = useRef(open);
   useEffect(() => {
-    if (open && fieldRef.current && !busyRef.current) fieldRef.current.focus();
+    const was = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (open && !was && fieldRef.current && !busyRef.current) fieldRef.current.focus();
   }, [open]);
 
   const sendReason = !chapter ? NO_CHAPTER : held ? held : !input.trim() ? ASSISTANT_TEXT.needQuestion : null;
 
   async function send() {
     if (busyRef.current || held || !chapter) return;
-    const start = startQuestion({ input, asking, names, chapterId, epoch, selection: hasSelection ? selection : null, blocked, now: Date.now() });
+    const start = startQuestion({ input, asking, names, choice: kept, chapterId, epoch, selection: hasSelection ? selection : null, blocked, now: Date.now() });
     if (!start) return;
     const { question, questionTurn, answerTurn } = start;
     const past = turnsRef.current;
-    const holder = { handle: null, cancelled: false, streamed: '' };
+    // wake: a stop while the base forms are awaited ends the wait at once
+    const holder = { handle: null, cancelled: false, streamed: '', wake: null };
     stickRef.current = true;
     busyRef.current = holder;
     setBusy(holder);
     setTurns(appendTurn(appendTurn(past, questionTurn), answerTurn));
+    // The next question starts from the inference again (D-1)
+    setChoice(null);
     if (onInput) onInput('');
     if (onBusy) onBusy(true);
 
@@ -186,7 +222,8 @@ export function AssistantPanel(props) {
       });
       // Voikko's base forms of the chapter as it is now and of the question's words: a moment at most (stage P6)
       const waiting = lemmasReady({ project: projectRef.current, chapterId, text: textNow(), words: [question] });
-      if (waiting) await waiting;
+      if (waiting && !holder.cancelled) await Promise.race([waiting, new Promise((resolve) => { holder.wake = resolve; })]);
+      holder.wake = null;
       if (holder.cancelled || !aliveRef.current) {
         finish(answerFromResult({ ok: true, cancelled: true, text: '' }));
         return;
@@ -234,9 +271,12 @@ export function AssistantPanel(props) {
     } catch (error) {
       finish({ status: 'error', error: ASSISTANT_TEXT.failed(failureReason(error)) });
     } finally {
-      busyRef.current = null;
-      if (aliveRef.current) setBusy(null);
-      if (onBusy) onBusy(false);
+      // A panel that was unmounted meanwhile said its onBusy(false) then (C-11)
+      if (busyRef.current === holder) busyRef.current = null;
+      if (aliveRef.current) {
+        setBusy(null);
+        if (onBusy) onBusy(false);
+      }
     }
   }
 
@@ -244,6 +284,7 @@ export function AssistantPanel(props) {
     const running = busyRef.current;
     if (!running) return;
     running.cancelled = true;
+    if (running.wake) running.wake();
     if (running.handle) running.handle.cancel();
   }
 
@@ -344,8 +385,8 @@ export function AssistantPanel(props) {
   if (foldedLine && history.keptFrom === null) conversation.push(foldedLine);
 
   const hideKey = shortcut('CmdOrCtrl+Shift+K');
+  const keys = { newline: shortcut('Shift+X').replace(/X$/, 'Enter'), hide: hideKey };
   const placeholder = asking ? ASSISTANT_TEXT.placeholderAsking : hasSelection ? ASSISTANT_TEXT.placeholderSelection : ASSISTANT_TEXT.placeholder;
-  const reading = input.trim() && !asking ? (role === 'prose' ? ASSISTANT_TEXT.readText : ASSISTANT_TEXT.readTalk) : null;
   const clearReason = busy ? ASSISTANT_TEXT.clearBusy : turns.length === 0 ? ASSISTANT_TEXT.clearEmpty : null;
 
   return e('div', { className: 'faust-panel' },
@@ -359,7 +400,8 @@ export function AssistantPanel(props) {
         // The right column's one head recipe (V 6.2): the 24px close button; the focus goes to the manuscript
         e(IconButton, { icon: 'close', size: 'sm', label: `${ASSISTANT_TEXT.hide} (${hideKey})`, onClick: onClose }))),
 
-    // The model the next question goes to (the Proosa role's when the author asks for text), and Kysyvä tila
+    // The model the next question goes to (the Proosa role's for Tekstipyyntö: the reading chosen under the field), and
+    // Kysyvä tila
     e('div', { className: 'faust-assistant__strip' },
       e(AiModelBadge, { role, onOpenSettings: onOpenAISettings, config: aiConfig }),
       e('label', { className: 'faust-check', title: ASSISTANT_TEXT.askingHint },
@@ -407,11 +449,22 @@ export function AssistantPanel(props) {
         }),
         busy
           ? e('button', { type: 'button', className: 'faust-btn faust-btn--lg', title: ASSISTANT_TEXT.stopTip, onClick: stop }, ASSISTANT_TEXT.stop)
-          : e('span', { title: sendReason || ASSISTANT_TEXT.sendTip, style: { display: 'inline-flex' } },
+          : e('span', { title: sendReason || ASSISTANT_TEXT.sendTip(keys), style: { display: 'inline-flex' } },
             e('button', { type: 'button', className: 'faust-btn faust-btn--primary faust-btn--lg', disabled: !!sendReason, onClick: send }, ASSISTANT_TEXT.send))),
-      // How the typed question is read: a request for text or talk (fix round 1, C-01 and A-03). The key hint under it
-      // is hidden in a low window (A-06)
-      reading && e('div', { className: 'faust-meta faust-assistant__reading', title: ASSISTANT_TEXT.readTip }, reading),
-      e('div', { className: 'faust-meta faust-assistant__keys' },
-        `Enter lähettää · ${shortcut('Shift+X').replace(/X$/, 'Enter')} vaihtaa riviä · ${hideKey} tai Esc kätkee paneelin`)));
+      // How the typed question is read, as a choice (ruling D-1): the inference preselected, the author's press holds for
+      // this question; not in Kysyvä tila. The key hint under it is hidden in a low window (A-06), and Lähetä's title
+      // carries it whole
+      reading && e('div', { className: 'faust-assistant__reading' },
+        e('div', { className: 'faust-segmented', role: 'group', 'aria-label': ASSISTANT_TEXT.choiceLabel },
+          CHOICES.map(option => e('button', {
+            key: option.value,
+            type: 'button',
+            className: 'faust-segmented__option',
+            'aria-pressed': reading.role === option.value,
+            title: option.title,
+            onMouseDown: keepFocus,
+            onClick: () => setChoice(option.value)
+          }, option.label))),
+        e('span', { className: 'faust-meta', title: ASSISTANT_TEXT.choiceTip }, reading.note)),
+      e('div', { className: 'faust-meta faust-assistant__keys' }, ASSISTANT_TEXT.keys(keys))));
 }

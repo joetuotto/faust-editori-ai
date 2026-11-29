@@ -967,6 +967,22 @@ describe('createAIClient', () => {
     expect(context.rows.map(row => row.outcome)).toEqual(['cancelled', 'cancelled', 'cancelled']);
   });
 
+  // The P9 follow-up, review C-07: Pysäytä tekoäly also reaches a caller that has not sent yet (Liminal Engine waiting
+  // for Voikko's base forms)
+  test('onCancelAll: every cancelAll is heard, also with nothing running; a broken listener stops no other; unsubscribe', () => {
+    const context = setup();
+    const heard = [];
+    const stop = context.client.onCancelAll(() => heard.push('a'));
+    context.client.onCancelAll(() => { throw new Error('rikki'); });
+    context.client.onCancelAll(() => heard.push('b'));
+    expect(context.client.cancelAll()).toBe(0);
+    expect(heard).toEqual(['a', 'b']);
+    stop();
+    context.client.cancelAll();
+    expect(heard).toEqual(['a', 'b', 'b']);
+    expect(context.client.onCancelAll('ei funktio')()).toBeUndefined();
+  });
+
   test('with a cooldown the next request waits after a cancel before it sends', async () => {
     const timers = [];
     const context = setup({
@@ -1767,7 +1783,7 @@ describe('getAIClient', () => {
     expect(getAIClient()).toBe(client);
 
     for (const method of ['request', 'requestEdit', 'getConfig', 'refreshConfig', 'configSnapshot', 'modelFor', 'modelSettings',
-      'charsPerToken', 'budgetFor', 'listModels', 'cancelAll', 'activeCount', 'onActivity', 'setUsageSink', 'setScopeSource']) {
+      'charsPerToken', 'budgetFor', 'listModels', 'cancelAll', 'onCancelAll', 'activeCount', 'onActivity', 'setUsageSink', 'setScopeSource']) {
       expect(typeof client[method]).toBe('function');
     }
     expect(client.activeCount()).toBe(0);

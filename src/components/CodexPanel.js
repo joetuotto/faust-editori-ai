@@ -24,8 +24,8 @@
  * The form writes typed text 300 ms after the last key. So that those 300 ms are never lost:
  * onDirty() is called with the first key of every such batch (the app marks the project changed,
  * and the close guard and Avaa ask), and draftsRef.current = { flush(), pending() } lets the app
- * write the batch before a save. focusMode true closes the form (a floating window of the
- * keskustelu's kind, VF-40, R-9); focusEditor() takes the focus when the form closes and the place
+ * write the batch before a save. focusMode true closes the form (a floating window, VF-40,
+ * R-9); focusEditor() takes the focus when the form closes and the place
  * it came from is hidden. onToggleLedger() shows or closes Jatkuvuuskirja in the right column (the
  * button of the section's head, long-manuscript stage P4); ledgerOpen says whether it is shown.
  *
@@ -486,7 +486,7 @@ export function CodexPanel({
     if (open && !openEntry) setOpen(null);
   }, [open, openEntry]);
 
-  // Focus mode shows only the text: the form closes as Valmis closes it (the keskustelu closes too)
+  // Focus mode shows only the text: the form closes as Valmis closes it (the right column's panels close too)
   useEffect(() => {
     if (focusMode && sheetApiRef.current) sheetApiRef.current.close();
   }, [focusMode]);

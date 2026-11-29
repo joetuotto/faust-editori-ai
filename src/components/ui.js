@@ -1192,7 +1192,7 @@ export function Tooltip({ title, text, kbd, off = false, children }) {
     onFocus: () => { if (!lastInputWasPointer) show(true); },
     onBlur: hide,
     // Esc on a shown tooltip only hides it: the key is used here and goes to nothing else (the app's
-    // Esc chain skips a used key), so it never also closes a panel or the keskustelu
+    // Esc chain skips a used key), so it never also closes a panel
     onKeyDown: (ev) => {
       if (ev.key !== 'Escape' || !visible) return;
       ev.preventDefault();

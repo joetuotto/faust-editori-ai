@@ -3,7 +3,7 @@
  *
  * Kumoa and Tee uudelleen (Cmd+Z, ⇧⌘Z) come from the menu and reach
  * runHistory in app.js. With the focus in a text field outside the manuscript
- * (a chapter title, the notes, Etsi, the keskustelu field) the field's own
+ * (a chapter title, the notes, Etsi, Liminal Engine's question field) the field's own
  * steps are undone. The browser's own undo (document.execCommand) is one stack
  * for the whole window: past the field's steps it went on into the
  * manuscript's editing steps and changed the text out of sight. So every field

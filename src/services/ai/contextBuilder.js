@@ -151,15 +151,21 @@ const TASK_PROFILES = {
     payloadLabel: 'lukujen tiivistelmät'
   },
   // Liminal Engine (assistantSession.js, long-manuscript stage P9): a question about the book, or a request for text.
-  // The book's fields, Tarinakansio (always, and what the question or anywhere in the open chapter names), the
+  // The book's fields, the names as they are spelled (the contract's names part: P9 review C-09), Tarinakansio (always,
+  // and what the question or anywhere in the open chapter names), the
   // summaries of every other chapter (a question about the book is not only about what comes before the cursor), the
   // open chapter's own summary, its text around the cursor, the selection (the task's payload when there is one) and
   // what Jatkuvuuskirja has confirmed before this chapter. The question goes in <kysymys>. A chapter marked
   // "Ei tekoälylle" does not stop the request: nothing of it is sent, and the rest of the book is (bookWhenBlocked).
+  // The names go in the user message (namesWhere): they follow the open chapter, the caret and the question, and in the
+  // system text they changed it between two questions of one chapter, so the earlier turns, which come after the
+  // system text, lost their cached prefix (P9 follow-up, review C-01)
   assistant: {
     role: 'Olet kirjailijan avustaja. Vastaat kirjailijan kysymyksiin hänen käsikirjoituksestaan ja autat häntä kirjoittamaan sitä.',
-    parts: ['style', 'brief', 'avoid', 'codexAlways', 'codexMentioned', 'summaries', 'chapterSummary', 'ledgerState', 'ledgerOpen', 'before', 'after'],
+    parts: ['style', 'brief', 'avoid', 'codexAlways', 'names', 'codexMentioned', 'summaries', 'chapterSummary', 'ledgerState', 'ledgerOpen', 'before', 'after'],
     limits: { before: 6000, after: 2000, summaries: 6000 },
+    namesLead: 'Erisnimet ja termit kirjoitetaan näin',
+    namesWhere: 'user',
     summariesAll: true,
     summariesTag: 'kirjan_luvut',
     mentionsInChapter: true,
@@ -185,7 +191,12 @@ const USER_PARTS_BEFORE_PAYLOAD = [
 // The parts that hold entries of Jatkuvuuskirja. In a task that has the part `ledger` (the continuity check)
 // the three are one block of lines, each with its short id; elsewhere each is a block of its own.
 const LEDGER_PARTS = ['ledger', 'ledgerState', 'ledgerOpen'];
-const OPTIONAL_PARTS_BEFORE_PAYLOAD = [...SYSTEM_PARTS, ...USER_PARTS_BEFORE_PAYLOAD];
+// A profile whose names go in the user message (namesWhere 'user': the assistant) has them after the Tarinakansio
+// entries there, as they stand after the entries always sent in the system text of the others
+const NAMES_IN_USER = {
+  system: SYSTEM_PARTS.filter(id => id !== 'names'),
+  user: USER_PARTS_BEFORE_PAYLOAD.flatMap(id => (id === 'codexManual' ? [id, 'names'] : [id]))
+};
 
 const PART_TAGS = {
   style: 'tyyliohje',
@@ -518,6 +529,10 @@ function buildContext({
   const excluded = new Set(Array.isArray(exclude) ? exclude : []);
   const language = asText(project && project.language).trim() || 'fi';
   const folder = folderName(project);
+  // The order of the optional parts in the system text and in the user message
+  const namesInUser = profile.namesWhere === 'user';
+  const systemParts = namesInUser ? NAMES_IN_USER.system : SYSTEM_PARTS;
+  const userParts = namesInUser ? NAMES_IN_USER.user : USER_PARTS_BEFORE_PAYLOAD;
 
   const { charsPerToken, budgetChars, budgetTokens } = readBudget(budget, spec.overheadChars);
   const tokens = (chars) => Math.ceil(chars / charsPerToken);
@@ -640,7 +655,7 @@ function buildContext({
     const names = [...chosen.always, ...chosen.mentioned, ...chosen.manual].map(entry => entry.name.trim());
     // The proofreader is told to leave them alone; another task (a summary) how they are spelled
     const lead = profile.namesLead || 'Erisnimet ja termit, joita ei korjata';
-    if (names.length > 0) whole('names', 'system', 'erisnimet', `${lead}: ${names.join(', ')}`);
+    if (names.length > 0) whole('names', namesInUser ? 'user' : 'system', 'erisnimet', `${lead}: ${names.join(', ')}`);
   }
 
   if (wanted.has('summaries') && limits.summaries > 0) {
@@ -677,7 +692,8 @@ function buildContext({
       // Over the limit the oldest chapters are left out first
       const kept = lines.slice();
       while (kept.length > 0 && itemsText(kept).length > limits.summaries) kept.shift();
-      addPart('summaries', 'user', 'tiivistelmät', kept, itemsText(lines).length, 'first', { skippedNoAI });
+      // offered: the chapters whose summaries would go if they all fitted, so that the row can name those left out
+      addPart('summaries', 'user', 'tiivistelmät', kept, itemsText(lines).length, 'first', { skippedNoAI, offered: lines.map(line => line.number) });
       if (parts.summaries.state === 'sent' && kept.length < lines.length) {
         parts.summaries.state = kept.length > 0 ? 'cut' : 'dropped';
       }
@@ -779,8 +795,8 @@ function buildContext({
   };
   const instructionTag = asText(spec.instructionTag).trim() || profile.instructionTag || 'ohje';
   const render = () => {
-    const system = [head, ...SYSTEM_PARTS.flatMap(partBlock)];
-    const user = USER_PARTS_BEFORE_PAYLOAD.flatMap(partBlock);
+    const system = [head, ...systemParts.flatMap(partBlock)];
+    const user = userParts.flatMap(partBlock);
     if (payloadTag && payload) user.push(block(payloadTag, payload));
     user.push(...partBlock('after'));
     if (instruction) user.push(block(instructionTag, instruction));
@@ -871,6 +887,13 @@ function buildContext({
       extra.staleChapters = stale;
       const inside = [numbers.length > 0 ? chapters(numbers) : '', stale.length > 0 ? `${STALE_WORD}: ${chapters(stale)}` : ''].filter(Boolean);
       if (inside.length > 0) label = `${label} (${inside.join('; ')})`;
+      // What did not fit is named by the chapters left out, not by those sent: 'Ei mahtunut: tiivistelmät (luku 1)'
+      // when only chapter 4's went (P9 follow-up, review A-01). The label on the line stays the chapters sent.
+      const left = (Array.isArray(part.offered) ? part.offered : []).filter(number => !numbers.includes(number));
+      if ((part.state === 'cut' || part.state === 'dropped') && left.length > 0) {
+        extra.leftOutChapters = left;
+        extra.missingLabel = `${part.label} (${chapters(left)})`;
+      }
     }
     if (id === 'chapterSummary' && part.stale && part.items.length > 0) {
       extra.stale = true;
@@ -882,7 +905,8 @@ function buildContext({
   };
 
   push('task', 'tehtävän säännöt', 'system', head, head.length, 'sent', true);
-  OPTIONAL_PARTS_BEFORE_PAYLOAD.forEach(pushPart);
+  // In the order they are sent
+  [...systemParts, ...userParts].forEach(pushPart);
   if (payloadTag) push('payload', payloadLabel, 'user', payload, payload.length, payload ? 'sent' : 'empty', true);
   pushPart('after');
   // "oma ohje" is what the author wrote; a task sending a rule text of its own names it (editTask's instructionLabel)
@@ -941,9 +965,12 @@ function describeParts(built, folder = 'Tarinakansio') {
   segment('Jatkuvuuskirja', sum(LEDGER_PARTS));
   own('instruction');
 
+  // A part sent in part says so in its own brackets when its label has them ('x (y; osa)', never 'x (y) (osa)': P9
+  // verify round 1). The summaries name the chapters that were left out instead (missingLabel: P9 follow-up, A-01)
+  const cutLabel = (label) => (/\)$/.test(label) ? `${label.slice(0, -1)}; osa)` : `${label} (osa)`);
   const missing = list
     .filter(part => part.state === 'dropped' || part.state === 'cut')
-    .map(part => (part.state === 'cut' ? `${part.label} (osa)` : part.label));
+    .map(part => part.missingLabel || (part.state === 'cut' ? cutLabel(part.label) : part.label));
 
   return {
     line: `Lähetetään: ${segments.join(' · ')}`.trimEnd(),

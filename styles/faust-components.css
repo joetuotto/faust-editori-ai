@@ -1589,9 +1589,8 @@ button.faust-ledger__quote:hover { color: var(--text); }
 .faust-header__split { display: inline-flex; align-items: center; }
 .faust-header__split > .faust-btn:first-child { padding-right: var(--sp-2); border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .faust-header__split > .faust-btn + .faust-btn { width: 20px; min-width: 20px; border-top-left-radius: 0; border-bottom-left-radius: 0; box-shadow: inset 1px 0 0 var(--rule); }
-.faust-header__more { display: none; }
 @media (max-width: 1279px) { .faust-header [data-priority="2"] .faust-btn__label { display: none; } }
-@media (max-width: 1119px) { .faust-header [data-priority="3"] { display: none; } .faust-header__more { display: inline-flex; } }
+@media (max-width: 1119px) { .faust-header [data-priority="3"] { display: none; } }
 
 /* ---- Side panels: sidebar, Inspector and Liminal Engine share one shell and one motion ---- */
 :is(.faust-sidebar, .faust-inspector, .faust-aipanel)[data-state] {
@@ -1717,7 +1716,7 @@ button.faust-ledger__quote:hover { color: var(--text); }
 
 /* ---- Focus mode: the page alone ---- */
 /* CSS hides only what has no state of its own: the format bar, the meta row and the sigil
-   bar. Panels and the chat window follow their state, which toggleFocusMode()
+   bar. The panels follow their state, which toggleFocusMode()
    closes on entry and restores on exit; a panel command given in focus mode leaves it first. */
 .faust-focus-mode :is(.faust-formatbar, .faust-chapter-meta, .faust-sigilbar) { display: none !important; }
 .faust-focus-mode .faust-page { --page-pad-top: var(--sp-8); }
@@ -1758,10 +1757,17 @@ button.faust-ledger__quote:hover { color: var(--text); }
 .faust-assistant__folded { padding-bottom: var(--sp-2); border-bottom: var(--bw) dashed var(--rule); }
 .faust-assistant__left-out { margin-top: var(--sp-2); }      /* a pair that no longer goes to the model (fix round 1, A-01) */
 .faust-assistant__foot { display: flex; flex-direction: column; gap: var(--sp-2); max-height: 60%; overflow-y: auto; overscroll-behavior: contain; }
+/* How the typed question is read (ruling D-1): the segmented choice and, always under it, whether it was inferred. Under
+   it at every width: beside it the shorter note fitted in a 420px panel and the longer one did not, so a press moved the
+   choice and the field 20px up from under the pointer (P9 follow-up, review A-02) */
+.faust-assistant__reading { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
 /* A window lower than 720px: the field keeps two lines, so the conversation keeps its room. Kysyvä tila's hint stays
-   on the checkbox's title, the key hint on Lähetä's, and the selection shows one line (fix round 1, A-06) */
+   on the checkbox's title, the key hint on Lähetä's, and the selection shows one line (fix round 1, A-06). The empty
+   conversation drops its star and most of its air, so that it does not scroll (P9 review A-10) */
 @media (max-height: 719px) {
   .faust-assistant__foot .faust-textarea { min-height: 56px; }
   .faust-assistant__askhint, .faust-assistant__keys { display: none; }
   .faust-assistant__foot .faust-excerpt__text { -webkit-line-clamp: 1; }
+  .faust-assistant__body .faust-empty { padding: var(--sp-3) var(--sp-2); }
+  .faust-assistant__body .faust-empty__icon { display: none; }
 }

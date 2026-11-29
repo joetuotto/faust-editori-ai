@@ -610,19 +610,30 @@ describe('read-only context', () => {
     expect(summaries.text).toBe([5, 6, 7, 8, 9].map(lineOf).join('\n'));
     expect(summaries.fullChars).toBe([1, 2, 3, 4, 5, 6, 7, 8, 9].map(lineOf).join('\n').length);
     expect(describeParts(built).line).toContain('tiivistelmät (luvut 5–9) 254');
-    expect(describeParts(built).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 5–9) (osa)');
+    // What did not fit is named by the chapters left out, not by those sent (P9 follow-up, review A-01: the line read
+    // 'tiivistelmät (luku 4; osa)' when chapter 4's went and chapter 1's did not)
+    expect(describeParts(built).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1–4)');
+    expect(part(built, 'summaries').leftOutChapters).toEqual([1, 2, 3, 4]);
     // The limit is not the budget: nothing was touched by the drop order
     expect(built.dropped).toEqual([]);
 
     expect(part(call({ summaries: 253 }), 'summaries').label).toBe('tiivistelmät (luvut 6–9)');
-    // A limit under one line leaves nothing, and the part says so
+    expect(describeParts(call({ summaries: 253 })).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1–5)');
+    // A limit under one line leaves nothing, and the part says so; the line names every chapter left out
     expect(part(call({ summaries: 49 }), 'summaries')).toMatchObject({ label: 'tiivistelmät', state: 'dropped', text: '', items: [] });
+    expect(describeParts(call({ summaries: 49 })).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1–9)');
     expect(part(call({ summaries: 6000 }), 'summaries')).toMatchObject({ label: 'tiivistelmät (luvut 1–9)', state: 'sent' });
+    expect(part(call({ summaries: 6000 }), 'summaries').leftOutChapters).toBeUndefined();
+    expect(describeParts(call({ summaries: 6000 })).dropped).toBe('');
 
     // Ranges with gaps: chapters without a summary and excluded ones are left out of the label
     project.structure[3].synopsis = '';
     const gaps = buildContext({ task: 'edit', project, chapterId: 'k10', selection: { start: 0, end: 5 }, exclude: ['summary:k8'] });
     expect(part(gaps, 'summaries').label).toBe('tiivistelmät (luvut 1–3, 5–7, 9)');
+    // … and out of what did not fit: a chapter without a summary, or one the author switched off, was never offered
+    const gapsCut = buildContext({ task: { id: 'edit', limits: { summaries: 160 } }, project, chapterId: 'k10', selection: { start: 0, end: 5 }, exclude: ['summary:k8'] });
+    expect(part(gapsCut, 'summaries').label).toBe('tiivistelmät (luvut 6–7, 9)');
+    expect(describeParts(gapsCut).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1–3, 5)');
 
     // A long summary is one line of at most 600 characters
     project.structure[0].synopsis = `${'Pitkä virke toistuu tässä monta kertaa. '.repeat(30)}\nToinen rivi.`;
@@ -918,7 +929,8 @@ describe('budget', () => {
     expect(oneLess.dropped).toEqual(['summaries']);
     expect(part(oneLess, 'summaries')).toMatchObject({ state: 'cut', label: 'tiivistelmät (luku 3)', text: 'Luku 3: Perintö – Testamentti luetaan.', fullChars: 89 });
     expect(part(oneLess, 'summaries').items.map(item => item.key)).toEqual(['summary:c3']);
-    expect(describeParts(oneLess).dropped).toBe('Ei mahtunut: tiivistelmät (luku 3) (osa)');
+    // The line under the row names the chapter whose summary the model did not see (P9 follow-up, review A-01)
+    expect(describeParts(oneLess).dropped).toBe('Ei mahtunut: tiivistelmät (luku 1)');
     expect(oneLess.totalChars).toBe(1835 - 51);
 
     // Entries: the last of the list first. Two always entries, room for one.
@@ -966,7 +978,7 @@ describe('budget', () => {
     expect(part(second, 'after').state).toBe('sent');
     expect(part(second, 'before').state).toBe('sent');
     expect(user(second)).not.toContain('<luvun_tiivistelma>');
-    expect(describeParts(second).dropped).toBe('Ei mahtunut: tiivistelmät, luvun tiivistelmä');
+    expect(describeParts(second).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1, 3), luvun tiivistelmä');
   });
 
   test('names, avoid, brief and style are dropped whole, never cut', () => {
@@ -1381,7 +1393,7 @@ describe('parts and describeParts', () => {
     expect(part(cut, 'codexMentioned').items.map(entry => entry.key)).toEqual(['codex:b']);
     // The least mentioned entry went first
     expect(sent(cut)).not.toContain('Nuorin veli');
-    expect(describeParts(cut).dropped).toBe('Ei mahtunut: tiivistelmät, Tarinakansio: mainitut (osa), teksti jälkeen');
+    expect(describeParts(cut).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1, 3), Tarinakansio: mainitut (osa), teksti jälkeen');
   });
 
   test('the row line of the fixture', () => {
@@ -1401,15 +1413,16 @@ describe('parts and describeParts', () => {
     expect(big.total).not.toContain('1 609');
   });
 
-  test('dropped line: "Ei mahtunut: tiivistelmät, teksti jälkeen (osa)"', () => {
+  test('dropped line: "Ei mahtunut: tiivistelmät (luvut 1, 3), teksti jälkeen (osa)"', () => {
     const row = describeParts(buildAt(676));
-    expect(row.dropped).toBe('Ei mahtunut: tiivistelmät, teksti jälkeen (osa)');
+    // The summaries name the chapters left out (P9 follow-up, review A-01)
+    expect(row.dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1, 3), teksti jälkeen (osa)');
     expect(row.line).toBe('Lähetetään: valinta 85 · ympäröivä teksti 556 · tyyliohje 64 · käsikirjoituksen ydin 78 · vältettävät sanat 59 · Tarinakansio 164 · oma ohje 9');
     expect(row.total).toBe('noin 494 / 507 tokenia');
 
     expect(describeParts(buildAt(876)).dropped).toBe('');
-    expect(describeParts(buildAt(626)).dropped).toBe('Ei mahtunut: tiivistelmät, teksti jälkeen');
-    expect(describeParts(buildAt(536)).dropped).toBe('Ei mahtunut: tiivistelmät, Tarinakansio: mainitut, teksti ennen (osa), teksti jälkeen');
+    expect(describeParts(buildAt(626)).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1, 3), teksti jälkeen');
+    expect(describeParts(buildAt(536)).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 1, 3), Tarinakansio: mainitut, teksti ennen (osa), teksti jälkeen');
   });
 
   test('a nonfiction project says Käsikirjoituksen kansio in labels and in the row', () => {
@@ -2128,6 +2141,54 @@ describe('the assistant profile (Liminal Engine, long-manuscript stage P9)', () 
     // The open chapter's own summary is sent as such
     expect(text).toContain('<luvun_tiivistelma>\nPekka tapaa Riston satamassa.\n</luvun_tiivistelma>');
     expect(part(built, 'instruction').label).toBe('kysymys');
+  });
+
+  // The P9 follow-up, review C-09: the contract's names part (book fields, names, Tarinakansio …). Fix round 1, review
+  // C-01: in the user message, after the Tarinakansio entries there, never in the system text
+  test('the names as they are spelled, in the user message after the entries mentioned; in a protected chapter only the book\'s and the question\'s', () => {
+    const built = ask();
+    const text = userOf(built);
+    expect(text).toContain('<erisnimet>\nErisnimet ja termit kirjoitetaan näin: Merimiesarkun avain, Risto Harju, Marketta Lind\n</erisnimet>');
+    expect(text.indexOf('<tarinakansio_mainitut>')).toBeLessThan(text.indexOf('<erisnimet>'));
+    expect(text.indexOf('<erisnimet>')).toBeLessThan(text.indexOf('<jatkuvuuskirja_tila>'));
+    expect(built.system).not.toContain('<erisnimet>');
+    expect(part(built, 'names')).toMatchObject({ label: 'erisnimet', where: 'user', state: 'sent' });
+    // The row's list has the parts in the order they are sent
+    const order = built.parts.map(item => item.id);
+    expect(order.indexOf('codexMentioned')).toBeLessThan(order.indexOf('names'));
+    expect(order.indexOf('names')).toBeLessThan(order.indexOf('ledgerState'));
+    expect(describeParts(built).line).toMatch(/ · erisnimet \d+/);
+    // Switched off on the row, it is not sent
+    expect(userOf(ask({ exclude: ['names'] }))).not.toContain('<erisnimet>');
+    // A chapter marked Ei tekoälylle: the names its text holds are not looked for there, only the question's
+    const blocked = ask({ chapterId: 'k2', task: { instruction: 'Kuka on Risto?' }, text: 'SALAINEN TEKSTI. Marketta.' });
+    expect(userOf(blocked)).toContain('<erisnimet>\nErisnimet ja termit kirjoitetaan näin: Merimiesarkun avain, Risto Harju\n</erisnimet>');
+    expect(blocked.system).not.toContain('<erisnimet>');
+    // The other profiles keep the names in the system text, after the entries always sent there
+    const summary = buildContext({ task: 'summary', project: book(), chapterId: 'k3', budget });
+    expect(summary.system).toContain('<erisnimet>');
+    expect(part(summary, 'names').where).toBe('system');
+  });
+
+  // Fix round 1, review C-01: the names' order followed the mentions near the caret and in the question, so two
+  // questions of one chapter had two system texts and the conversation lost its cached prefix
+  test('the system text is the same for every question of one chapter and role, wherever the caret stands and whoever the question names', () => {
+    const project = book();
+    project.structure[2].content = 'Marketta tuli. Marketta istui.\n\nRisto korjasi verkkoja. Risto lauloi. Risto nauroi.\n\nAvain oli pöydällä.';
+    const content = project.structure[2].content;
+    const at = (cursor, instruction) => ask({ project, cursor, task: { instruction, limits: { before: 40, after: 40 } } });
+    const builds = [
+      at(0, 'Kuka on Risto?'),
+      at(content.length, 'Missä kylässä hän asuu?'),
+      at(content.indexOf('Risto lauloi'), 'Mitä Marketta Lind sanoi?'),
+      at(content.indexOf('Avain'), 'Kuka rakensi mökin?')
+    ];
+    for (const built of builds) expect(built.system).toBe(builds[0].system);
+    // … while the names in the user message follow the place and the question, as the entries mentioned there do
+    const names = builds.map(built => /<erisnimet>\n([\s\S]*?)\n<\/erisnimet>/.exec(userOf(built))[1]);
+    expect(new Set(names).size).toBeGreaterThan(1);
+    // Another chapter of the book: the system text is still the same
+    expect(ask({ project, chapterId: 'k1', task: { instruction: 'Kuka on Risto?' } }).system).toBe(builds[0].system);
   });
 
   test('Tarinakansio: what the question names, and what the open chapter names anywhere, also far from the cursor', () => {

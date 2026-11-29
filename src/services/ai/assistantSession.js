@@ -4,10 +4,11 @@
  * The one assistant of FAUST: the author asks about the book or asks for text, and the answer streams in through
  * the request layer (aiClient, role `analysis` for talk and `prose` when the author asks for text to insert). This
  * module holds what needs no React: the turns of the conversation, what of them goes with the next request
- * (historyForRequest: the oldest turns are folded into one short recap line when they do not all fit), which role a
- * question goes to, the rules of the system text (ASKING_RULE for Kysyvä tila), the task of the context builder's
- * `assistant` profile, the request as it is sent, the answer as a turn, and which of an answer's actions can be used
- * now (Lisää luonnoksena, Ehdota valintaan, Kopioi) and why not.
+ * (historyForRequest: the oldest turns are folded into one short recap line when they do not all fit, and a question
+ * that leans on the previous turn gets that turn quoted next to it), which role a question goes to (read from its words,
+ * or the author's choice under the field: ruling D-1), the rules of the system text (ASKING_RULE for Kysyvä tila), the
+ * task of the context builder's `assistant` profile, the request as it is sent, the answer as a turn, and which of an
+ * answer's actions can be used now (Lisää luonnoksena, Ehdota valintaan, Kopioi) and why not.
  *
  * The conversation lives for the session only: nothing here is stored. Nothing here writes manuscript text either:
  * an answer reaches a chapter only as one pending Tekoälyn luonnos or as suggestions, through quickEdit.js.
@@ -32,6 +33,9 @@ const ASSISTANT = Object.freeze({
   // The recap line of the folded turns, and how much of each folded question it quotes
   RECAP_MAX_CHARS: 400,
   RECAP_QUESTION_CHARS: 90,
+  // The previous turn quoted next to a question that leans on it (<edellinen_vuoro>): its question and its answer's start
+  PREVIOUS_QUESTION_CHARS: 200,
+  PREVIOUS_ANSWER_CHARS: 240,
   // The visible answer's budget by role; both are sent without reasoning, so that an answer comes in seconds
   ANSWER_TOKENS: Object.freeze({ analysis: 1500, prose: 1600 }),
   THINKING: 'off',
@@ -55,7 +59,13 @@ const RULES = Object.freeze({
   material: 'Nojaa vastauksessa annettuun aineistoon: tarinakansion kohteisiin, jatkuvuuskirjan kirjauksiin, lukujen tiivistelmiin ja käsikirjoituksen tekstiin. Jos vastausta ei ole aineistossa, sano se suoraan äläkä keksi.',
   blocks: blocksRule('<kirjan_luvut> kirjan muiden lukujen tiivistelmät;'),
   blocksEarlier: blocksRule('<aiemmat_luvut> avointa lukua edeltävien lukujen tiivistelmät;'),
-  conversation: 'Aiemmat kysymykset ja vastaukset ovat saman keskustelun vuoroja. Kun kirjailija viittaa niihin, jatka niistä.',
+  // A pronoun or a short follow-up means what the previous turn was about, not the person by the caret (the P9
+  // follow-up: `Missä kylässä hän asuu?` after `Kuka on Risto?` was answered about Marketta, who speaks at the chapter's
+  // start). The previous turn stands next to such a question in <edellinen_vuoro> (historyForRequest)
+  conversation: 'Aiemmat kysymykset ja vastaukset ovat saman keskustelun vuoroja. Kun kirjailija viittaa niihin, jatka niistä. '
+    + 'Jos kysymyksessä on pronomini (hän, se, he, tämä) tai se jatkaa edellistä kysymystä (Entä …?) sanomatta, kenestä tai mistä se kysyy, '
+    + 'se tarkoittaa sitä henkilöä tai asiaa, josta edellinen kysymys ja vastaus puhuivat (lohko <edellinen_vuoro>, kun se on mukana), '
+    + 'ei sitä, joka puhuu tai mainitaan tekstissä kohdistimen kohdalla. Jos kysymys koskee valittua kohtaa (<valinta>), valinta ratkaisee.',
   brevity: 'Vastaa tiiviisti. Älä toista kysymystä äläkä aineistoa sellaisenaan.',
   // The panel shows the answer as plain text (fix round 1, A-04): no markdown marks
   plain: 'Kirjoita tavallista tekstiä ilman markdown-merkintöjä: ei tähtiä, risuaitoja eikä lihavointia. Luettelon voi numeroida.',
@@ -90,8 +100,11 @@ const ASSISTANT_TEXT = Object.freeze({
   placeholderAsking: 'Kerro, mitä mietit…',
   fieldLabel: 'Kysymys Liminal Enginelle',
   send: 'Lähetä',
-  sendTip: 'Lähetä (Enter)',
-  needQuestion: 'Kirjoita ensin kysymys',
+  // The whole key hint is on Lähetä too: a window lower than 720 px hides the line under the field (P9 verify round 1).
+  // keys: { newline: '⇧Enter', hide: '⇧⌘K' } as the platform writes them (Dialogs.js shortcut)
+  sendTip: (keys) => `Lähetä kysymys (Enter). ${keys.newline} vaihtaa riviä, ${keys.hide} tai Esc kätkee paneelin.`,
+  keys: (keys) => `Enter lähettää · ${keys.newline} vaihtaa riviä · ${keys.hide} tai Esc kätkee paneelin`,
+  needQuestion: 'Kirjoita ensin kysymys.',
   stop: 'Pysäytä',
   stopTip: 'Pysäytä vastaus',
   draft: 'Lisää luonnoksena',
@@ -100,10 +113,17 @@ const ASSISTANT_TEXT = Object.freeze({
   // last whole sentence (C-03, A-05; the write flow's rule)
   draftTipTalk: 'Vastaus on keskustelua: se tulee kohdistimen kohdalle Tekoälyn luonnokseksi sellaisenaan. Se tulee lukuun vasta, kun hyväksyt sen.',
   draftTipCut: 'Vastaus jäi kesken: luonnokseen tulevat sen kokonaiset virkkeet. Luonnos tulee lukuun vasta, kun hyväksyt sen.',
-  // How the typed question is read (fix round 1, C-01 and A-03): the line under the field
-  readText: 'Luetaan tekstipyynnöksi: Liminal Engine kirjoittaa pelkkää tekstiä kirjan äänellä.',
-  readTalk: 'Luetaan kysymykseksi: Liminal Engine vastaa omin sanoin.',
-  readTip: 'Tekstipyynnöksi luetaan pyyntö, joka alkaa esimerkiksi sanalla Kirjoita, Jatka, Lyhennä, Muotoile tai Keksi repliikki. Vain tekstipyynnön vastauksen voi ehdottaa valinnan tilalle.',
+  // How the typed question is read, as a choice under the field (ruling D-1 of stage P9): the inference preselected, the
+  // author's choice for the question being typed, back to the inference once it is sent. Not shown in Kysyvä tila.
+  choiceLabel: 'Miten kysymys luetaan',
+  choiceTalk: 'Kysymys',
+  choiceTalkTip: 'Liminal Engine vastaa omin sanoin.',
+  choiceText: 'Tekstipyyntö',
+  choiceTextTip: 'Liminal Engine kirjoittaa pelkkää tekstiä kirjan äänellä. Vain tekstipyynnön vastauksen voi ehdottaa valinnan tilalle.',
+  choiceInferred: 'Päätelty kysymyksen sanoista.',
+  choiceOwn: 'Oma valintasi tälle kysymykselle.',
+  // Not "onko se kysymys vai tekstipyyntö": every question of the field is a question (P9 follow-up review, C-04)
+  choiceTip: 'Liminal Engine päättelee sanoista, vastaako se omin sanoin vai kirjoittaako tekstiä kirjan äänellä. Valintasi koskee kirjoitettavaa kysymystä; kun se on lähetetty, päätelmä on taas voimassa.',
   // A pair of the conversation that no longer goes to the model (fix round 1, A-01 and C-02)
   leftOut: (title) => `Kysymys ja vastaus eivät enää lähde mallille: luku ”${title}” on merkitty ”Ei tekoälylle”.`,
   suggest: 'Ehdota valintaan',
@@ -137,7 +157,8 @@ const ACTION_REASONS = Object.freeze({
   changed: 'Valittu kohta on muuttunut kysymyksen jälkeen.',
   cut: 'Vastaus katkesi kesken, joten sitä ei ehdoteta valinnan tilalle.',
   stopped: 'Vastaus pysäytettiin kesken, joten sitä ei ehdoteta valinnan tilalle.',
-  notText: 'Vastaus on keskustelua, ei muutettua tekstiä. Pyydä muutosta esimerkiksi sanalla Lyhennä, Muotoile tai Kirjoita uudelleen.',
+  // The choice shows only while a question is typed and never in Kysyvä tila, so the reason says both (C-05, A-05)
+  notText: 'Vastaus on keskustelua, ei muutettua tekstiä. Kirjoita kysymys uudelleen ja valitse kentän alta Tekstipyyntö. Kysyvässä tilassa jokainen vastaus on keskustelua.',
   noWholeSentence: 'Vastaus jäi kesken ennen ensimmäisen virkkeen loppua.'
 });
 
@@ -228,7 +249,9 @@ function recapLine(questions) {
   if (list.length === 0) return '';
   const head = 'Aiemmin tässä keskustelussa kirjailija kysyi: ';
   const kept = list.slice();
-  const line = (items, left) => `${head}${left > 0 ? `(${formatCount(left)} aiempaa kysymystä) ` : ''}${items.map(q => `”${q}”`).join('; ')}.`;
+  // One earlier question is "1 aiempi kysymys", more are "N aiempaa kysymystä" (P9 review C-11)
+  const earlier = (n) => (n === 1 ? '(1 aiempi kysymys) ' : `(${formatCount(n)} aiempaa kysymystä) `);
+  const line = (items, left) => `${head}${left > 0 ? earlier(left) : ''}${items.map(q => `”${q}”`).join('; ')}.`;
   while (kept.length > 1 && line(kept, list.length - kept.length).length > ASSISTANT.RECAP_MAX_CHARS) kept.shift();
   return cutAt(line(kept, list.length - kept.length), ASSISTANT.RECAP_MAX_CHARS);
 }
@@ -305,21 +328,100 @@ function createPairGuard() {
   };
 }
 
+// ---------------------------------------------------------------------------
+// A question that leans on the previous turn (the P9 follow-up)
+// ---------------------------------------------------------------------------
+
+// The pronouns that stand for someone or something named before (hän, se, he, tämä, tuo in their cases), and a few
+// English ones. The demonstratives also point at the text itself (tätä kohtaa, tässä luvussa): with a word of the text
+// after them they are not a follow-up.
+const PERSONAL = new Set([
+  'hän', 'hänen', 'häntä', 'hänet', 'hänelle', 'häneltä', 'hänellä', 'hänestä', 'häneen', 'hänessä', 'hänenä', 'häneksi',
+  'he', 'heidän', 'heitä', 'heidät', 'heille', 'heiltä', 'heillä', 'heistä', 'heihin', 'heissä', 'heiksi',
+  'she', 'him', 'her', 'his', 'hers', 'they', 'them', 'their'
+]);
+// Not "sinä" (you, more often than "in that") nor "tänä" (tänä päivänä)
+const DEMONSTRATIVE = new Set([
+  'se', 'sen', 'sitä', 'siitä', 'siihen', 'siinä', 'sillä', 'sille', 'siltä',
+  'ne', 'niiden', 'niitten', 'niitä', 'niistä', 'niihin', 'niissä', 'niillä', 'niille', 'niiltä',
+  'tämä', 'tämän', 'tätä', 'tästä', 'tähän', 'tässä', 'tällä', 'tälle', 'tältä',
+  'nämä', 'näiden', 'näitä', 'näistä', 'näihin', 'näissä', 'näillä', 'näille', 'näiltä',
+  'tuo', 'tuon', 'tuota', 'tuosta', 'tuohon', 'tuossa', 'tuolla', 'tuolle', 'tuolta',
+  'nuo', 'noiden', 'noita', 'noista', 'noihin', 'noissa', 'noilla', 'noille', 'noilta',
+  'it', 'this', 'that', 'these', 'those'
+]);
+// A word of the text or of the book after a demonstrative: the question is about that, not about the previous turn
+const TEXT_PLACE = /^(?:kohd|kohta|luku|luvu|valin|sana|teksti|käsikirjoit|kirja|tarin|tiivistelm|runko|rungo|askel|chapter|passage|text|book|story|word)/;
+// An opening that continues the previous question (Entä Pekka? Ja hänen veljensä? Mutta miksi?)
+const ELLIPTIC = new Set(['entä', 'entäs', 'entäpä', 'ja', 'mutta', 'eli', 'siis', 'no', 'and', 'but', 'so']);
+// A word of the third person's possessive: its owner was named before. -nsa/-nsä (veljensä, ikänsä, vaimonsa) and the
+// -Vn form after a local case or the essive (vaimolleen, veljellään, talostaan, kotonaan, mukanaan). A bare illative
+// (taloon, saareen) is not one, and a stem of three letters keeps out tänään (P9 follow-up review, C-06)
+const POSSESSIVE = /^\p{L}{3,}(?:nsa|nsä|(?:ll|lt|ss|st)(?:aan|ään)|(?:ll|ks)een|n(?:aan|ään))$/u;
+// A request for more of the previous answer (Kerro lisää. Selitä tarkemmin.): the words that ask for more, in a question
+// of at most three words; with a selection "lisää" is the verb (Lisää tähän kuvausta.), so only without one (A-06)
+const MORE = new Set(['lisää', 'tarkemmin', 'enemmän', 'more']);
+
+/**
+ * Does a question lean on the previous turn? A personal pronoun (hän, he in their cases), a demonstrative standing alone
+ * (se, tämä: not "tätä kohtaa"), a word with the third person's possessive (Entä hänen veljensä? Kuinka vanha vaimonsa
+ * on? Mitä vaimolleen tapahtui?), an opening that continues the previous question (Entä …? Ja …? Mutta …?), a short
+ * request for more (Kerro lisää.), or a question of one or two words with no name in it (Miksi? Kuinka vanha?). With a selection a demonstrative points at it (Lyhennä tätä.), so only
+ * the other signs count. Its words are read, not its meaning: the rule of the system text says how the model weighs
+ * the previous turn against the question's own words and the selection.
+ * @param {string} question
+ * @param {{ selection?: boolean }} [options] selection: the question goes with a selection
+ */
+function followsUp(question, options = {}) {
+  const tokens = tokensOf(question);
+  if (tokens.length === 0) return false;
+  const words = tokens.map(token => token.word);
+  const selected = isRecord(options) && options.selection === true;
+  if (ELLIPTIC.has(words[0])) return true;
+  if (!selected && words.length <= 3 && words.some(word => MORE.has(word))) return true;
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    if (PERSONAL.has(word) || POSSESSIVE.test(word)) return true;
+    if (DEMONSTRATIVE.has(word) && !selected) {
+      // "tätä kohtaa", "tässä luvussa", "tälle kohtaukselle": the text, unless a sentence ends between the two
+      const next = tokens[i].ends ? '' : (words[i + 1] || '');
+      if (!(next && (TEXT_PLACE.test(next) || isTextNoun(next)))) return true;
+    }
+  }
+  // Miksi? Kuinka vanha? A capital after the first word is a name, and the question is about it
+  const named = tokens.slice(1).some(token => token.as.charAt(0) !== token.as.charAt(0).toLocaleLowerCase('fi'));
+  return tokens.length <= 2 && /\?\s*$/.test(textOf(question).trim()) && !named;
+}
+
+/** The previous turn as the block that stands next to a follow-up question: its question and the start of its answer. */
+function previousTurnBlock(pair) {
+  if (!pair || !pair.question || !pair.answer) return '';
+  const question = cutAt(oneLine(pair.question.text), ASSISTANT.PREVIOUS_QUESTION_CHARS);
+  const answer = cutAt(oneLine(plainAnswer(pair.answer.text)), ASSISTANT.PREVIOUS_ANSWER_CHARS);
+  if (!question || !answer) return '';
+  return `<edellinen_vuoro>\nKysymys: ${question}\nVastaus: ${answer}\n</edellinen_vuoro>`;
+}
+
 /**
  * The earlier turns of the conversation for the next request, within budgetChars characters. The newest answered
  * questions are sent as they are, as alternating turns (user, assistant); when the rest do not fit, the oldest are
  * folded into one short recap line (their questions only), which goes in front of the new question
  * (assistantRequest). A failed answer and its question are left out, and so is a pair that `options.leaveOut` names a
  * reason for (protectedPairs: a chapter marked "Ei tekoälylle"); such a pair is not in the recap either.
- * @param {object} [options] { leaveOut?: (pair) => string|null }
- * @returns {{ messages: Array<{role, content}>, recap: string, folded: number, kept: number, keptFrom: number|null, chars: number,
- *   leftOut: Array<{ index: number, answerId: string, title: string }> }}
+ * When `options.question` leans on the previous turn (followsUp), the newest pair that goes is quoted once more in
+ * `previous`, which assistantRequest puts right before the question: in the last user turn the open chapter's text
+ * stood nearest to the question, and the person speaking there won over the previous turn (the P9 follow-up).
+ * @param {object} [options] { leaveOut?: (pair) => string|null, question?: string, selection?: boolean } selection: the
+ *   question goes with a selection (followsUp)
+ * @returns {{ messages: Array<{role, content}>, recap: string, previous: string, folded: number, kept: number,
+ *   keptFrom: number|null, chars: number, leftOut: Array<{ index: number, answerId: string, title: string }> }}
  *   folded: how many questions the recap stands for; keptFrom: the index in `turns` of the first turn sent whole (null
- *   when none is); chars: the characters of the messages and the recap block; leftOut: the pairs that do not go, with
- *   the chapter they belong to
+ *   when none is); chars: the characters of the messages, the recap block and the previous turn's block; leftOut: the
+ *   pairs that do not go, with the chapter they belong to
  */
 function historyForRequest(turns, budgetChars, options = {}) {
   const leaveOut = isRecord(options) && typeof options.leaveOut === 'function' ? options.leaveOut : null;
+  const question = isRecord(options) ? textOf(options.question) : '';
   const leftOut = [];
   const pairs = answeredPairs(turns).filter((pair) => {
     const title = leaveOut ? leaveOut(pair) : null;
@@ -349,8 +451,12 @@ function historyForRequest(turns, budgetChars, options = {}) {
     { role: 'user', content: pair.question.text },
     { role: 'assistant', content: pair.answer.text }
   ]);
-  const chars = messages.reduce((sum, message) => sum + message.content.length, 0) + (recap ? recapBlock(recap).length + 2 : 0);
-  return { messages, recap, folded: foldedPairs.length, kept: kept.length, keptFrom: kept.length > 0 ? kept[0].index : null, chars, leftOut };
+  // The newest pair that goes, also when it was folded (it is short here), next to a question that leans on it
+  const leans = pairs.length > 0 && question.trim() !== '' && followsUp(question, { selection: isRecord(options) && options.selection === true });
+  const previous = leans ? previousTurnBlock(pairs[pairs.length - 1]) : '';
+  const chars = messages.reduce((sum, message) => sum + message.content.length, 0)
+    + (recap ? recapBlock(recap).length + 2 : 0) + (previous ? previous.length + 2 : 0);
+  return { messages, recap, previous, folded: foldedPairs.length, kept: kept.length, keptFrom: kept.length > 0 ? kept[0].index : null, chars, leftOut };
 }
 
 const recapBlock = (recap) => `<aiempi_keskustelu>\n${recap}\n</aiempi_keskustelu>`;
@@ -518,6 +624,43 @@ function requestRole(question, options = {}) {
   return asksForText(question, options) ? 'prose' : 'analysis';
 }
 
+// The author's choice under the field (ruling D-1 of stage P9): 'analysis' (Kysymys) or 'prose' (Tekstipyyntö), or null
+const isChoice = (value) => value === 'analysis' || value === 'prose';
+
+/**
+ * The role a question is sent with (ruling D-1 of stage P9): in Kysyvä tila always talk; else the author's choice for
+ * the question being typed, when one was made; else what the question's words are read as (requestRole).
+ * @param {{ question?: string, asking?: boolean, names?: string[], choice?: 'analysis'|'prose'|null }} options
+ */
+function chosenRole({ question = '', asking = false, names = [], choice = null } = {}) {
+  if (asking === true) return 'analysis';
+  if (isChoice(choice)) return choice;
+  return requestRole(question, { names });
+}
+
+/**
+ * The author's choice after the field changed: it holds for the question being typed and goes when the field is empty
+ * again (the question was sent, or the author cleared it), so the next question starts from the inference.
+ */
+function choiceAfter(choice, input) {
+  return isChoice(choice) && textOf(input).trim() !== '' ? choice : null;
+}
+
+/**
+ * The choice under the field as the panel draws it: null when nothing is typed or in Kysyvä tila (every question is talk
+ * there); else the role that goes, whether it is the author's own choice, and the line that says so.
+ * @returns {{ role: 'analysis'|'prose', own: boolean, note: string } | null}
+ */
+function questionReading({ question = '', asking = false, names = [], choice = null } = {}) {
+  if (asking === true || textOf(question).trim() === '') return null;
+  const own = isChoice(choice);
+  return {
+    role: chosenRole({ question, asking, names, choice }),
+    own,
+    note: own ? ASSISTANT_TEXT.choiceOwn : ASSISTANT_TEXT.choiceInferred
+  };
+}
+
 // ---------------------------------------------------------------------------
 // The request
 // ---------------------------------------------------------------------------
@@ -565,18 +708,31 @@ function assistantTask({ question = '', asking = false, role = 'analysis', hasSe
   };
 }
 
+// The question's block, which the context builder puts last (the assistant profile's instructionTag)
+const QUESTION_TAG = 'kysymys';
+
 /**
  * The request as it is sent: the built system text, the earlier turns, and the new question with its context as the
- * last user turn; the recap of the folded turns stands at that turn's start. Null when the build has nothing to send.
+ * last user turn; the recap of the folded turns stands at that turn's start, and the previous turn's block (a question
+ * that leans on it: historyForRequest `previous`) right before the question, so that nothing of the chapter's text
+ * stands between the two. Null when the build has nothing to send.
  */
 function assistantRequest(built, history) {
   if (!built || !Array.isArray(built.messages) || built.messages.length === 0 || built.blocked) return null;
   const last = built.messages[built.messages.length - 1];
   const past = history && Array.isArray(history.messages) ? history.messages : [];
   const recap = history && history.recap ? recapBlock(history.recap) + '\n\n' : '';
+  let content = textOf(last.content);
+  const previous = history && typeof history.previous === 'string' ? history.previous : '';
+  if (previous) {
+    const asked = Array.isArray(built.parts) ? built.parts.find(part => part && part.id === 'instruction') : null;
+    const tail = asked ? `<${QUESTION_TAG}>\n${textOf(asked.text)}\n</${QUESTION_TAG}>` : null;
+    const at = tail && content.endsWith(tail) ? content.length - tail.length : content.lastIndexOf(`<${QUESTION_TAG}>\n`);
+    content = at >= 0 ? `${content.slice(0, at)}${previous}\n\n${content.slice(at)}` : `${content}\n\n${previous}`;
+  }
   return {
     system: textOf(built.system),
-    messages: [...past.map(message => ({ role: message.role, content: message.content })), { role: 'user', content: recap + textOf(last.content) }]
+    messages: [...past.map(message => ({ role: message.role, content: message.content })), { role: 'user', content: recap + content }]
   };
 }
 
@@ -689,14 +845,15 @@ function answerActions(answer, question, here) {
 /**
  * A question as it is asked: its text, its role and answer budget, the selection it is about, and its two turns (the
  * answer streams into the second). Null when the field holds nothing to send.
- * @param {{ input: string, asking?: boolean, names?: string[], chapterId: string, epoch?: number,
- *   selection?: {text, start, end}|null, blocked?: boolean, now?: number }} options selection: the manuscript's
- *   selection, which is not the question's in a chapter marked "Ei tekoälylle" (blocked)
+ * @param {{ input: string, asking?: boolean, names?: string[], choice?: 'analysis'|'prose'|null, chapterId: string,
+ *   epoch?: number, selection?: {text, start, end}|null, blocked?: boolean, now?: number }} options selection: the
+ *   manuscript's selection, which is not the question's in a chapter marked "Ei tekoälylle" (blocked); choice: the
+ *   author's choice under the field (chosenRole)
  */
-function startQuestion({ input = '', asking = false, names = [], chapterId = null, epoch = null, selection = null, blocked = false, now = Date.now() } = {}) {
+function startQuestion({ input = '', asking = false, names = [], choice = null, chapterId = null, epoch = null, selection = null, blocked = false, now = Date.now() } = {}) {
   const question = textOf(input).trim();
   if (!question) return null;
-  const role = requestRole(question, { asking, names });
+  const role = chosenRole({ question, asking, names, choice });
   const target = !blocked && selection ? questionTarget(chapterId, selection, epoch) : null;
   return {
     question,
@@ -741,7 +898,12 @@ function chapterTextNow({ project, chapterId, openChapterId, editorValue }) {
 function prepareRequest({ start, asking = false, project, chapterId, text = '', cursor = null, past = [], historyChars = 0, build, exclude, include = [], leaveOut = null }) {
   const bookOnly = isChapterBlocked(project, chapterId);
   const place = start.target && !bookOnly ? relocateTarget(textOf(text), start.target) : null;
-  const history = historyForRequest(past, historyChars, { leaveOut: typeof leaveOut === 'function' ? leaveOut : protectedPairs(project) });
+  const history = historyForRequest(past, historyChars, {
+    leaveOut: typeof leaveOut === 'function' ? leaveOut : protectedPairs(project),
+    // A question that leans on the previous turn gets it quoted next to it (the P9 follow-up)
+    question: start.question,
+    selection: !!place
+  });
   const task = assistantTask({
     question: start.question,
     asking,
@@ -785,9 +947,14 @@ module.exports = {
   createPairGuard,
   historyForRequest,
   historyBudget,
+  followsUp,
+  previousTurnBlock,
   asksForText,
   questionNames,
   requestRole,
+  chosenRole,
+  choiceAfter,
+  questionReading,
   assistantRules,
   openChapterLabel,
   assistantTask,

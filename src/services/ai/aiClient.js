@@ -234,6 +234,7 @@ function createAIClient(deps = {}) {
 
   const running = new Map();    // handle id → cancel()
   const activityListeners = new Set();
+  const cancelListeners = new Set();
   const promptHistory = new Map();   // model → last { promptChars, inputTokens }
   let memoryCalibration = {};   // used when there is no settings store
   let lastCancelAt = null;
@@ -388,11 +389,30 @@ function createAIClient(deps = {}) {
     };
   }
 
-  /** Stop every running request of this client. Returns how many there were. */
+  /**
+   * Stop every running request of this client. Returns how many there were. The listeners of onCancelAll hear it too:
+   * a caller that has not sent yet (Liminal Engine waiting for Voikko's base forms) stops before it sends.
+   */
   function cancelAll() {
     const cancels = Array.from(running.values());
     for (const cancel of cancels) cancel();
+    for (const listener of Array.from(cancelListeners)) {
+      try {
+        listener();
+      } catch {
+        // A broken listener must not keep the others from stopping
+      }
+    }
     return cancels.length;
+  }
+
+  /** listener() is called on every cancelAll (Pysäytä tekoäly, another project). Returns the unsubscribe. */
+  function onCancelAll(listener) {
+    if (typeof listener !== 'function') return noop;
+    cancelListeners.add(listener);
+    return () => {
+      cancelListeners.delete(listener);
+    };
   }
 
   function setUsageSink(fn) {
@@ -774,6 +794,7 @@ function createAIClient(deps = {}) {
     budgetFor,
     listModels,
     cancelAll,
+    onCancelAll,
     activeCount,
     onActivity,
     setUsageSink,

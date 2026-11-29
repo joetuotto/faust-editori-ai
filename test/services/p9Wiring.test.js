@@ -87,17 +87,19 @@ describe('the request: aiClient, the assistant profile, the waiting rule', () =>
     expect(panel).toContain('const handle = ai.request({');
     expect(panel).toMatch(/role: start\.role,\s*system: prepared\.request\.system,\s*messages: prepared\.request\.messages,\s*maxTokens: start\.tokens,\s*thinking: ASSISTANT\.THINKING,/);
     // What is sent is decided in assistantSession.js (startQuestion, chapterTextNow, prepareRequest: fix round 1, C-06)
-    expect(panel).toContain('const start = startQuestion({ input, asking, names, chapterId, epoch, selection: hasSelection ? selection : null, blocked, now: Date.now() });');
+    expect(panel).toContain('const start = startQuestion({ input, asking, names, choice: kept, chapterId, epoch, selection: hasSelection ? selection : null, blocked, now: Date.now() });');
     expect(panel).toContain('const prepared = prepareRequest({');
     expect(panel).toContain('build: (args) => getContextSession().build(args),');
     // The earlier pairs of a chapter marked Ei tekoälylle stay out, in the row and in the request (A-01)
     expect(panel).toContain('leaveOut: leaveOutFor(projectRef.current)');
-    expect(panel).toContain('{ leaveOut: leaveOutFor(project) });');
+    expect(panel).toMatch(/historyForRequest\(turns, [^\n]+, \{\n\s*leaveOut: leaveOutFor\(project\),/);
     expect(panel).toContain('useContextPreview({');
     expect(panel).toContain("e(ContextRow, { ...preview.rowProps, sent: sent || undefined })");
     expect(panel).not.toMatch(/callAIWithMode|claudeAPI|claudeAPIStream|electronAPI/);
-    // The base forms of the chapter and of the question are awaited a moment before the build (stage P6)
+    // The base forms of the chapter and of the question are awaited a moment before the build (stage P6); a stop ends
+    // the wait at once (the P9 follow-up, C-07)
     expect(panel).toContain('const waiting = lemmasReady({ project: projectRef.current, chapterId, text: textNow(), words: [question] });');
+    expect(panel).toContain('if (waiting && !holder.cancelled) await Promise.race([waiting, new Promise((resolve) => { holder.wake = resolve; })]);');
   });
 
   test('a question joins the waiting rule: it waits for the others and holds them while its answer comes', () => {
@@ -135,8 +137,9 @@ describe('no control of the panel writes text', () => {
 
 describe('fix round 1 of the stage: what the panel shows', () => {
   test('the reading of the typed question under the field, the answer without markdown, a left-out pair said under its answer', () => {
-    expect(panel).toContain("const reading = input.trim() && !asking ? (role === 'prose' ? ASSISTANT_TEXT.readText : ASSISTANT_TEXT.readTalk) : null;");
-    expect(panel).toContain("reading && e('div', { className: 'faust-meta faust-assistant__reading', title: ASSISTANT_TEXT.readTip }, reading),");
+    // The P9 follow-up (D-1): the reading is a choice; assistantSession.js chosenRole and questionReading decide
+    expect(panel).toContain('const role = chosenRole({ question: input, asking, names, choice: kept });');
+    expect(panel).toContain('const reading = questionReading({ question: input, asking, names, choice: kept });');
     expect(panel).toContain("e('div', { className: 'message-content is-selectable' }, plainAnswer(turn.text))");
     expect(panel).toContain("outTitle && e('div', { className: 'faust-field__hint faust-assistant__left-out' }, ASSISTANT_TEXT.leftOut(outTitle)))");
     // The actions' tooltips come with them (an answer to talk goes into a draft as it is)
@@ -152,8 +155,68 @@ describe('fix round 1 of the stage: what the panel shows', () => {
 
   test('a low window keeps room for the conversation (A-06)', () => {
     const css = read('styles/faust-components.css');
-    expect(css).toMatch(/@media \(max-height: 719px\) \{\n {2}\.faust-assistant__foot \.faust-textarea \{ min-height: 56px; \}\n {2}\.faust-assistant__askhint, \.faust-assistant__keys \{ display: none; \}\n {2}\.faust-assistant__foot \.faust-excerpt__text \{ -webkit-line-clamp: 1; \}\n\}/);
+    expect(css).toMatch(/@media \(max-height: 719px\) \{\n {2}\.faust-assistant__foot \.faust-textarea \{ min-height: 56px; \}\n {2}\.faust-assistant__askhint, \.faust-assistant__keys \{ display: none; \}\n {2}\.faust-assistant__foot \.faust-excerpt__text \{ -webkit-line-clamp: 1; \}\n/);
+    // The P9 follow-up, A-10: the empty conversation does not scroll in a low window
+    expect(css).toContain('  .faust-assistant__body .faust-empty { padding: var(--sp-3) var(--sp-2); }\n  .faust-assistant__body .faust-empty__icon { display: none; }\n}');
     expect(panel).toContain("asking && e('div', { className: 'faust-field__hint faust-assistant__askhint' }, ASSISTANT_TEXT.askingHint)),");
     expect(panel).toContain("e('div', { className: 'faust-meta faust-assistant__keys' },");
+  });
+});
+
+describe('the P9 follow-up (contract A8): how the panel is wired', () => {
+  test('D-1: the reading under the field is the segmented choice; a press keeps the focus in the field; the choice goes after sending', () => {
+    expect(panel).toContain("e('div', { className: 'faust-segmented', role: 'group', 'aria-label': ASSISTANT_TEXT.choiceLabel },");
+    expect(panel).toMatch(/className: 'faust-segmented__option',\s*'aria-pressed': reading\.role === option\.value,\s*title: option\.title,\s*onMouseDown: keepFocus,\s*onClick: \(\) => setChoice\(option\.value\)/);
+    expect(panel).toContain("e('span', { className: 'faust-meta', title: ASSISTANT_TEXT.choiceTip }, reading.note)");
+    // The model line follows the role that goes
+    expect(panel).toContain('e(AiModelBadge, { role, onOpenSettings: onOpenAISettings, config: aiConfig }),');
+    // Sent: back to the inference; an emptied field drops the choice (choiceAfter)
+    expect(panel).toMatch(/setTurns\(appendTurn\(appendTurn\(past, questionTurn\), answerTurn\)\);\s*\/\/[^\n]*\n\s*setChoice\(null\);/);
+    expect(panel).toContain('const kept = choiceAfter(choice, input);');
+    // The note always under the choice, so that a press does not move the choice and the field (fix round 1, A-02:
+    // beside it in a 420px panel the shorter note fitted and the longer one wrapped)
+    expect(read('styles/faust-components.css')).toContain('.faust-assistant__reading { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); }');
+    expect(read('styles/faust-components.css')).not.toMatch(/\.faust-assistant__reading \{[^}]*flex-wrap/);
+  });
+
+  test('A-03 (fix round 1): Pikamuokkaus\'s runs hear Pysäytä tekoäly through the client its controller gets', () => {
+    const setup = read('src/services/ai/quickEditSetup.js');
+    expect(setup).toContain('onCancelAll: (listener) => ai.onCancelAll(listener),');
+    expect(setup).toMatch(/const quickEdit = createQuickEdit\(\{[\s\S]*?\n\s*ai: client,/);
+  });
+
+  test('the follow-up reference: the row and the request carry the previous turn the same way (Näytä kehote shows what is sent)', () => {
+    expect(panel).toMatch(/historyForRequest\(turns, [^\n]+, \{\n\s*leaveOut: leaveOutFor\(project\),\n[^\n]*\n\s*question: input,\n\s*selection: hasSelection\n\s*\}\);/);
+    expect(panel).toContain('const sent = preview.built ? assistantRequest(preview.built, history) : null;');
+  });
+
+  test('C-07: Pysäytä tekoäly reaches a question still waiting for the base forms; C-11: a late onBusy(false) of an unmounted panel says nothing', () => {
+    expect(panel).toContain('const unlisten = getAIClient().onCancelAll(() => stop());');
+    expect(panel).toMatch(/function stop\(\) \{[\s\S]*?if \(running\.wake\) running\.wake\(\);[\s\S]*?running\.handle\.cancel\(\);/);
+    expect(panel).toMatch(/\} finally \{[\s\S]*?if \(aliveRef\.current\) \{\s*setBusy\(null\);\s*if \(onBusy\) onBusy\(false\);\s*\}/);
+  });
+
+  test('C-11: the field takes the focus when the panel opens, not when it is mounted open for another project', () => {
+    expect(panel).toContain('const wasOpenRef = useRef(open);');
+    expect(panel).toContain('if (open && !was && fieldRef.current && !busyRef.current) fieldRef.current.focus();');
+  });
+
+  test('A-07 / C-11: another project starts with an empty question field; C-08: the dictation question speaks of the question', () => {
+    expect(bodyOf('openProject')).toContain("setAiChatInput('');");
+    const voice = bodyOf('handleAiAssistantVoice');
+    expect(voice).toContain("'Lisätäänkö teksti kysymykseen?',");
+    expect(voice).toContain("'Jos teksti on oikein, se lisätään kysymyskenttään.',");
+    expect(voice).not.toMatch(/viesti/);
+  });
+
+  test('the low window: Lähetä carries the whole key hint; the line under the field is built from the same words', () => {
+    expect(panel).toContain("const keys = { newline: shortcut('Shift+X').replace(/X$/, 'Enter'), hide: hideKey };");
+    expect(panel).toContain('title: sendReason || ASSISTANT_TEXT.sendTip(keys)');
+    expect(panel).toContain("e('div', { className: 'faust-meta faust-assistant__keys' }, ASSISTANT_TEXT.keys(keys))");
+  });
+
+  test('C-10: the header\'s "more" button is gone from the stylesheet and the style sample', () => {
+    expect(read('styles/faust-components.css')).not.toMatch(/faust-header__more/);
+    expect(read('tyylinayte.html')).not.toMatch(/faust-header__more/);
   });
 });

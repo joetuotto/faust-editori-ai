@@ -41,6 +41,9 @@ const STEP_LABEL = 'Kirjoita rungosta';
 const STEP_GONE_TEXT = 'Askelta ei enää ole luvun rungossa.';
 const BUSY_TEXT = 'Edellinen tekoälypyyntö on vielä käynnissä.';
 const PROMPT_OPEN_TEXT = 'Pikamuokkaus on auki. Sulje se ensin.';
+// Pysäytä tekoäly before anything was sent (the wait for the base forms): the words of a stopped request elsewhere
+// (inlinePromptState's 'cancelled', outlinePass's OUTLINE_TEXT.stopped)
+const REQUEST_STOPPED_TEXT = 'Pyyntö pysäytettiin.';
 // The action of a write's draft and request: a step of an outline, or a write at the caret
 const actionOf = (record) => (record.step ? record.step.action : 'write-here');
 const labelOf = (record) => (record.step ? record.step.actionLabel : WRITE_LABEL);
@@ -69,8 +72,13 @@ const overBudgetText = (built) => {
  * Where a write at the caret lands. Notes and underline tags are only marks in
  * the editor, so the caret can stand inside one, and inside a word: the draft
  * then goes after the note, the underlined span or the word, never into it
- * (blockInsertText adds the spaces). textTools is taken when needed (contract 0.7).
+ * (blockInsertText adds the spaces). A heading line (# Otsikko) is not text to write into: with the caret inside it, or
+ * at the start of the chapter's own heading (a chapter opened from the sidebar has its caret there), the draft goes
+ * after the heading as a paragraph of its own, as a step of Kirjoita rungosta goes after the line the caret is in (P9
+ * review A-08). At the start of a later heading the draft goes before it, where the author put the caret.
+ * textTools is taken when needed (contract 0.7).
  */
+const HEADING_LINE = /^[ \t]*#{1,6}(?:[ \t]|$)/;
 function writePlace(value, pos) {
   const { WORD_CHAR, TODO_PATTERN_SOURCE, UNDERLINE_PATTERN_SOURCE } = require('../../editor/textTools.js');
   const source = String(value == null ? '' : value);
@@ -78,6 +86,12 @@ function writePlace(value, pos) {
   const lineStart = source.lastIndexOf('\n', at - 1) + 1;
   let lineEnd = source.indexOf('\n', at);
   if (lineEnd === -1) lineEnd = source.length;
+
+  if (HEADING_LINE.test(source.slice(lineStart, lineEnd))) {
+    const atLineStart = source.slice(lineStart, at).trim() === '';
+    const firstLine = source.slice(0, lineStart).trim() === '';
+    if (!atLineStart || firstLine) return lineEnd;
+  }
 
   const marks = new RegExp(`${TODO_PATTERN_SOURCE}|${UNDERLINE_PATTERN_SOURCE}|<\\/?u>`, 'g');
   for (const match of source.slice(lineStart, lineEnd).matchAll(marks)) {
@@ -148,6 +162,8 @@ function createQuickEdit(deps) {
   // P6): lemmasReady(chapterId, text, [instruction]) gives null when there is nothing to wait for, else a
   // promise that ends when they are there or a moment has passed (lemmaCache.js ready)
   const lemmasReady = typeof deps.lemmasReady === 'function' ? deps.lemmasReady : null;
+  // The client's Pysäytä tekoäly (aiClient.onCancelAll): it reaches a run that is still waiting for those base forms
+  const onCancelAll = ai && typeof ai.onCancelAll === 'function' ? (listener) => ai.onCancelAll(listener) : null;
 
   let sessions = [];        // edit sessions of this project, oldest first (memory only)
   let writes = [];          // one record per insert block, for "Uusi yritys"
@@ -502,7 +518,11 @@ function createQuickEdit(deps) {
   // a name the author wrote only in the instruction ("Kirjoita Pekan lähdöstä"; review of the stage, C-05).
   // With nothing to wait for the run starts in the same call, as it always did; during the wait a second
   // press starts nothing. `holder` is what the wait belongs to: the prompt, or the record of a draft.
-  function whenLemmas(holder, chapterId, instruction, go) {
+  // Pysäytä tekoäly during the wait (the client's cancelAll, heard through onCancelAll) ends it at once: nothing is
+  // built or sent, and `stopped` tells the owner a moment later (P9 follow-up, review A-03; Liminal Engine's panel
+  // does the same, C-07). A stop that comes with another project (openProject stops everything, then resets this
+  // controller) finds the owner gone by then, so it says nothing.
+  function whenLemmas(holder, chapterId, instruction, go, stopped) {
     if (holder.awaitingLemmas) return;
     const editor = getEditor();
     let waiting = null;
@@ -519,20 +539,39 @@ function createQuickEdit(deps) {
       return;
     }
     holder.awaitingLemmas = true;
-    const start = () => {
+    let over = false;
+    let unlisten = null;
+    const end = (next) => {
+      if (over) return;
+      over = true;
       holder.awaitingLemmas = false;
-      go();
+      if (unlisten) unlisten();
+      next();
     };
+    if (onCancelAll) {
+      try {
+        const off = onCancelAll(() => end(() => {
+          if (typeof stopped === 'function') Promise.resolve().then(stopped);
+        }));
+        unlisten = typeof off === 'function' ? off : null;
+      } catch (error) {
+        unlisten = null;
+      }
+    }
+    const start = () => end(go);
     waiting.then(start, start);
   }
 
-  // The wait of the open prompt; a prompt that was closed meanwhile is stopped by the run's own first check
+  // The wait of the open prompt; a prompt that was closed meanwhile is stopped by the run's own first check. A stop
+  // during the wait leaves the field as it is and says so under it (the words of the prompt's own stop)
   function afterLemmas(p, instruction, go) {
     if (prompt !== p) {
       go();
       return;
     }
-    whenLemmas(p, p.chapterId, instruction, go);
+    whenLemmas(p, p.chapterId, instruction, go, () => {
+      if (prompt === p) dispatchState(p, { type: 'note', note: REQUEST_STOPPED_TEXT });
+    });
   }
 
   function runEdit(p, run) {
@@ -1392,7 +1431,8 @@ function createQuickEdit(deps) {
         showDraftPlace(editor, pos);
         resolve({ ok: true, blockId: started.blockId });
       };
-      whenLemmas(holder, chapterId, direction, go);
+      // Pysäytä tekoäly during the wait: no draft, no request; the bar's owner says it as info (P9 follow-up, A-03)
+      whenLemmas(holder, chapterId, direction, go, () => resolve({ ok: false, code: 'cancelled', message: REQUEST_STOPPED_TEXT }));
     });
   }
 
@@ -1548,7 +1588,11 @@ function createQuickEdit(deps) {
     }
     // Built like the first attempt: after the base forms of the text as it is now and of the direction are
     // in (review of the stage, C-05: the retry used to build its context without the wait)
-    whenLemmas(record, chapterId, record.direction, () => retryWrite(record, block.id, chapterId));
+    // Pysäytä tekoäly during that wait: the draft stays as it is and a notice says the new attempt was stopped (a
+    // record that went with another project says nothing: P9 follow-up, A-03)
+    whenLemmas(record, chapterId, record.direction, () => retryWrite(record, block.id, chapterId), () => {
+      if (writes.includes(record)) notify('info', REQUEST_STOPPED_TEXT);
+    });
   }
 
   // The retry itself. It may start a moment after the press (whenLemmas), so everything is read again: the
