@@ -603,10 +603,20 @@ function blockedMessage(built) {
  * @param {Function} [params.onProgress] ({ batchIndex, batchCount, linesDone, linesTotal, corrections })
  * @param {Function} [params.onBatch] ({ batchIndex, batchCount, changes, setAside, baseText }); may
  *   return (or resolve to) { skipped: [{ index, reason }] }, the result of the caller's propose
+ * @param {() => (Promise<*>|*)} [params.prepare] awaited before anything is built (the app's wait for Voikko's
+ *   base forms, so that the names a batch is told to leave alone are the entries its text mentions in any
+ *   inflected form); what it resolves to is not read, and a rejection is not the run's failure
  * @returns {Promise<object>} ProofreadResult
  */
 async function runProofread(params) {
   const { deps, request, build, checkWords, signal, onProgress, onBatch } = params;
+  if (typeof params.prepare === 'function') {
+    try {
+      await params.prepare();
+    } catch (error) {
+      // Without the base forms the requests are built by the prefix rule
+    }
+  }
   const baseText = String(params.text == null ? '' : params.text);
   const options = { ...PROOFREAD_DEFAULTS, ...(params.options || {}) };
   const budget = budgetOf(params.budget || options.budget);

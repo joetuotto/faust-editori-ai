@@ -129,6 +129,9 @@ function normalizeLog(value, nowIso) {
  * it is not given. `role` is the role the request was sent with (`prose`,
  * `edit` or `analysis`: which of the author's model choices served it); null
  * when the caller named none, and missing in rows written before the field.
+ * `aside` marks a request its run does not depend on (the second question of
+ * the Jatkuvuus check): the field is there only when true, and its failure is
+ * not the run's outcome (mergeRequestRows).
  */
 function requestRow(fields, nowIso, id) {
   const f = isPlainObject(fields) ? fields : {};
@@ -140,6 +143,7 @@ function requestRow(fields, nowIso, id) {
   if (contextUsed !== null) contextUsed = Math.round(Math.min(1, Math.max(0, contextUsed)) * 100) / 100;
 
   return {
+    ...(f.aside === true ? { aside: true } : null),
     id: textOrNull(id) || nextRowId(at),
     at,
     kind: 'request',
@@ -326,9 +330,15 @@ function foldRows(archived, rows) {
 const addNullable = (a, b) => (numberOrNull(a) === null && numberOrNull(b) === null ? null : (numberOrNull(a) || 0) + (numberOrNull(b) || 0));
 
 // Requests of one run are one row. The worse outcome stays: a run with one
-// failed batch is not "valmis" because its last batch went through.
+// failed batch is not "valmis" because its last batch went through. A request
+// the run does not depend on (aside: the second question of the Jatkuvuus
+// check) that failed is counted with the run's requests and tokens, and the
+// row keeps the outcome the run had: the run is what its own requests made it
+// (ruling K-2 of long-manuscript stage P5: such a run read "virhe" in the log
+// while the tab said "Tarkistettu"). The merged row is the run's, not an aside.
 function mergeRequestRows(older, newer) {
-  const keepOlder = newer.outcome === 'ok' && older.outcome !== 'ok';
+  const failedAside = newer.aside === true && newer.outcome === 'error';
+  const keepOlder = failedAside || (newer.outcome === 'ok' && older.outcome !== 'ok');
   const from = keepOlder ? older : newer;
   const usedOlder = numberOrNull(older.contextUsed);
   const usedNewer = numberOrNull(newer.contextUsed);

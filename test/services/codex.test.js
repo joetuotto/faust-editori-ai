@@ -1250,3 +1250,159 @@ describe('research copy', () => {
     expect(findBySource(undefined, 'research:research-1')).toBeNull();
   });
 });
+
+// Long-manuscript stage P6: mentions by Voikko's base forms. The table is what the build machine's voikkospell
+// answered (test/fixtures/voikko-baseforms.json); the entries have no stem given as an alias.
+describe('mentions with Voikko\'s base forms (stage P6)', () => {
+  const { buildLemmaTable, lemmaIndex } = require('../../src/services/language/lemmas');
+  const TABLE = buildLemmaTable(require('../fixtures/voikko-baseforms.json'));
+  const TEXT = 'Pekan vene oli laiturissa. Anna antoi avaimen Pekalle ja katsoi Pekkaa. Zorblaxin talossa Pekka nauroi.';
+
+  test('Pekan, Pekalle and Pekkaa count for the entry Pekka with no alias; an invented name still matches by its beginning', () => {
+    const entries = [entry({ id: 'p', name: 'Pekka' }), entry({ id: 'z', name: 'Zorblax' })];
+    // The prefix rule alone: the forms whose stem changes are not found
+    expect(matchEntries(TEXT, entries).counts).toEqual({ p: 2, z: 1 });
+    const result = matchEntries(TEXT, entries, { lemmas: TABLE });
+    expect(result.counts).toEqual({ p: 4, z: 1 });
+    expect(result.forms.p).toEqual([{ form: 'Pekalle', count: 1 }, { form: 'Pekan', count: 1 }, { form: 'Pekka', count: 1 }, { form: 'Pekkaa', count: 1 }]);
+    expect(result.forms.z).toEqual([{ form: 'Zorblaxin', count: 1 }]);
+    expect(result.matches.map(match => TEXT.slice(match.start, match.end))).toEqual(['Pekan', 'Pekalle', 'Pekkaa', 'Zorblaxin', 'Pekka']);
+  });
+
+  test('an existing alias for a stem keeps working beside the name, and nothing is counted twice', () => {
+    const withStem = [entry({ id: 'p', name: 'Pekka Aaltonen', aliases: ['Pekka', 'Peka'] }), entry({ id: 'm', name: 'Marketta Lind', aliases: ['Marketta', 'Marketa'] })];
+    const text = 'Pekka Aaltosen auto. Pekan ja Pekalle. Marketan keppi, Marketalle ja Marketta Lindin talo.';
+    const result = matchEntries(text, withStem, { lemmas: TABLE });
+    expect(result.counts).toEqual({ p: 3, m: 3 });
+    expect(result.matches.map(match => match.text)).toEqual(['Pekka Aaltosen', 'Pekan', 'Pekalle', 'Marketan', 'Marketalle', 'Marketta Lindin']);
+    // The same entries without the stems: the same hits
+    const without = withStem.map(item => ({ ...item, aliases: item.aliases.slice(0, 1) }));
+    expect(matchEntries(text, without, { lemmas: TABLE }).matches.map(match => match.text)).toEqual(result.matches.map(match => match.text));
+    // Without Voikko the stems are what finds the forms whose stem changes
+    expect(matchEntries(text, withStem).counts).toEqual({ p: 3, m: 3 });
+    expect(matchEntries(text, without).matches.map(match => match.text)).toEqual(['Pekka', 'Marketta Lindin']);
+  });
+
+  test('the exclusions of an entry, [TODO: …] notes and an entry of two with the same words behave as before', () => {
+    const entries = [entry({ id: 'a', name: 'Mari', exclude: ['Marianne'] }), entry({ id: 'k', type: 'paikka', name: 'Katu', aliases: ['katu'] })];
+    const text = 'Mari ja Marianne kävelivät kadulla. [TODO: kysy Marilta, millä kadulla] Marille tuli kiire.';
+    const result = matchEntries(text, entries, { lemmas: TABLE });
+    expect(result.matches.map(match => match.text)).toEqual(['Mari', 'kadulla', 'Marille']);
+    expect(matchEntries(text, entries, { lemmas: TABLE, skipTodo: false }).counts).toEqual({ a: 3, k: 2 });
+    // Two entries of one name: the first takes the words, with the table as without it
+    const twins = [entry({ id: 'x', name: 'Talo' }), entry({ id: 'y', name: 'Talo' })];
+    expect(matchEntries('Talossa oli hiljaista.', twins, { lemmas: TABLE }).counts).toEqual({ x: 1, y: 0 });
+  });
+
+  test('matchPrepared takes an index of the text as well as the table, and lemmaVeto false only adds', () => {
+    const entries = [entry({ id: 'p', name: 'Pekka' }), entry({ id: 't', type: 'paikka', name: 'talo' })];
+    const text = 'Pekkasen talouden kirjat ja Pekan talossa.';
+    const prepared = prepareEntries(entries);
+    expect(matchPrepared(text, prepared, { lemmas: lemmaIndex(text, TABLE) })).toEqual(matchPrepared(text, prepared, { lemmas: TABLE }));
+    expect(matchPrepared(text, prepared, { lemmas: TABLE }).counts).toEqual({ p: 1, t: 1 });
+    expect(matchPrepared(text, prepared, { lemmas: TABLE, lemmaVeto: false }).counts).toEqual({ p: 2, t: 2 });
+    // The prefix rule alone finds Pekkasen and talouden, and not Pekan
+    expect(matchPrepared(text, prepared).matches.map(match => match.text)).toEqual(['Pekkasen', 'talouden', 'talossa']);
+    expect(matchPrepared(text, prepared, { lemmas: TABLE }).matches.map(match => match.text)).toEqual(['Pekan', 'talossa']);
+    expect(matchPrepared(text, prepared, { lemmas: null })).toEqual(matchPrepared(text, prepared));
+  });
+
+  describe('countMentions over the book', () => {
+    const entries = [entry({ id: 'p', name: 'Pekka' }), entry({ id: 'm', name: 'Marketta' })];
+    const chapters = [
+      { id: 'c1', content: 'Pekan vene. Marketta odotti.' },
+      { id: 'c2', content: 'Marketan keppi ja Pekalle tullut kirje.', noAI: true },
+      { id: 'c3', content: 'Pekkaa ei näkynyt.' }
+    ];
+
+    test('every chapter is counted by the base forms, a chapter marked Ei tekoälylle too: Voikko is no model', () => {
+      const result = countMentions(chapters, entries, { lemmas: TABLE });
+      expect(result.total).toEqual({ p: 3, m: 2 });
+      expect(result.byChapter).toEqual({ c1: { p: 1, m: 1 }, c2: { p: 1, m: 1 }, c3: { p: 1, m: 0 } });
+      expect(result.forms.p).toEqual([{ form: 'Pekalle', count: 1 }, { form: 'Pekan', count: 1 }, { form: 'Pekkaa', count: 1 }]);
+      expect(countMentions(chapters, entries).total).toEqual({ p: 1, m: 1 });
+    });
+
+    test('a cached chapter is read again when the table is another one, or when its own stamp changes', () => {
+      const matchSpy = jest.fn();
+      const cache = new Map();
+      const spied = (options) => {
+        const before = Array.from(cache.values()).map(hit => hit.result);
+        const result = countMentions(chapters, entries, { cache, ...options });
+        const after = Array.from(cache.values()).map(hit => hit.result);
+        matchSpy(after.filter((value, index) => value !== before[index]).length);
+        return result;
+      };
+      spied({});
+      expect(matchSpy).toHaveBeenLastCalledWith(3);
+      spied({});
+      expect(matchSpy).toHaveBeenLastCalledWith(0);
+      // Voikko's answers arrive: every chapter is read again, with the table
+      expect(spied({ lemmas: TABLE }).total).toEqual({ p: 3, m: 2 });
+      expect(matchSpy).toHaveBeenLastCalledWith(3);
+      spied({ lemmas: TABLE });
+      expect(matchSpy).toHaveBeenLastCalledWith(0);
+      // A table that grew is a new table: without stamps all three are read again
+      spied({ lemmas: new Map(TABLE) });
+      expect(matchSpy).toHaveBeenLastCalledWith(3);
+
+      // With stamps (lemmaCache.js): only the chapter whose own analysis changed is read again
+      const stamps = { c1: 'k1:1:0:1', c2: 'k2:1:0:1', c3: 'k3:1:0:1' };
+      const lemmaStamp = (id) => stamps[id];
+      spied({ lemmas: TABLE, lemmaStamp });
+      expect(matchSpy).toHaveBeenLastCalledWith(3);
+      spied({ lemmas: new Map(TABLE), lemmaStamp });
+      expect(matchSpy).toHaveBeenLastCalledWith(0);
+      stamps.c2 = 'k2b:1:0:1';
+      expect(spied({ lemmas: new Map(TABLE), lemmaStamp }).total).toEqual({ p: 3, m: 2 });
+      expect(matchSpy).toHaveBeenLastCalledWith(1);
+      // The setting is switched off: the prefix rule again, for every chapter
+      expect(spied({}).total).toEqual({ p: 1, m: 1 });
+      expect(matchSpy).toHaveBeenLastCalledWith(3);
+    });
+  });
+
+  test('selectForContext: an entry is mentioned by an inflected form of its name, and the counts are the folder\'s', () => {
+    const entries = [
+      entry({ id: 'p', name: 'Pekka' }),
+      entry({ id: 'm', name: 'Marketta', state: 'manual' }),
+      entry({ id: 'a', name: 'Anna' }),
+      entry({ id: 'z', name: 'Zorblax' })
+    ];
+    const text = 'Hän antoi kirjeen Pekalle. Marketan keppi kolahti, ja Zorblaxin laiva nousi.';
+    const plain = selectForContext({ entries, text });
+    expect(plain.mentioned.map(item => item.id)).toEqual(['z']);
+    const chosen = selectForContext({ entries, text, lemmas: TABLE });
+    expect(chosen.mentioned.map(item => item.id)).toEqual(['p', 'z']);
+    // "antoi" is the verb antaa, not Anna; Marketta is counted and, being Vain käsin, not sent
+    expect(chosen.mentionCounts).toEqual({ p: 1, m: 1, a: 0, z: 1 });
+    expect(selectForContext({ entries, text, lemmas: TABLE, detectMentions: false }).mentioned).toEqual([]);
+    expect(selectForContext({ entries, text, lemmas: null })).toEqual(plain);
+  });
+
+  // Fix round 1 of the stage. A-03: the luck of "Onnen hetki" counted for the name Onni. C-01: a first name
+  // Voikko does not know with a Finnish surname. C-02: an invented alias under a longer name.
+  test('the counts of the folder: a name is not the common word written the same way, and a name of two words is read word by word', () => {
+    const entries = [
+      entry({ id: 'o', name: 'Onni' }),
+      entry({ id: 'h', name: 'Helmi' }),
+      entry({ id: 'd', name: 'Dmitri Korhonen' }),
+      entry({ id: 'z', name: 'Zorblax Virta', aliases: ['Zorblax'] })
+    ];
+    const text = 'Onnen hetki oli lyhyt. Onnin takki oli märkä, ja onnea toivotettiin Onnille. Helmen sai Helmi, ja Helmin sormus kiilsi.\n'
+      + 'Tapasin Dmitri Korhosen. Dmitrin Korhoselle antama kirja jäi, ja Dmitri Korhonen lähti.\n'
+      + 'Zorblax Virtanen tuli myöhemmin. Zorblax Virran laiva oli lähtenyt.';
+    const result = countMentions([{ id: 'c1', content: text }], entries, { lemmas: TABLE });
+    expect(result.total).toEqual({ o: 2, h: 2, d: 3, z: 2 });
+    expect(result.forms.o.map(row => row.form)).toEqual(['Onnille', 'Onnin']);
+    expect(result.forms.h.map(row => row.form)).toEqual(['Helmi', 'Helmin']);
+    expect(result.forms.d.map(row => row.form)).toEqual(['Dmitri Korhonen', 'Dmitri Korhosen', 'Dmitrin Korhoselle']);
+    // The alias stands at "Zorblax Virtanen", where the longer name is another name
+    expect(result.forms.z.map(row => row.form)).toEqual(['Zorblax', 'Zorblax Virran']);
+    // Without Voikko: the prefix rule, as before (the longer name takes "Zorblax Virtanen")
+    expect(countMentions([{ id: 'c1', content: text }], entries, {}).total).toEqual({ o: 2, h: 2, d: 1, z: 2 });
+    // Kun mainitaan: "Onnen hetki" alone does not send the entry Onni
+    expect(selectForContext({ entries, text: 'Onnen hetki oli lyhyt, ja onnea riitti.', lemmas: TABLE }).mentioned).toEqual([]);
+    expect(selectForContext({ entries, text: 'Onnin takki oli märkä.', lemmas: TABLE }).mentioned.map(item => item.id)).toEqual(['o']);
+  });
+});

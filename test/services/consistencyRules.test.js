@@ -403,3 +403,84 @@ describe('Nimen kirjoitusasu: the places of one text (the check of Tarkistus, st
     expect(Object.keys(rules).sort()).toEqual(['differsByDoubledLetter', 'nameFindings', 'nameVariationHits', 'planNameFix', 'readable']);
   });
 });
+
+// Long-manuscript stage P6. The decision for this rule: with Voikko's base forms a word that Voikko reads as a
+// form of a known name is a form of it (so a correct inflected name is never a place of a misspelling), and the
+// prefix rule is not narrowed (so nothing the rule passes today becomes a hit). The table is what the build
+// machine's voikkospell answered (test/fixtures/voikko-baseforms.json).
+describe('Nimen kirjoitusasu with Voikko\'s base forms (stage P6)', () => {
+  const { buildLemmaTable } = require('../../src/services/language/lemmas');
+  const TABLE = buildLemmaTable(require('../fixtures/voikko-baseforms.json'));
+  const texts = (hits) => hits.map(hit => hit.text);
+  const withTable = { lemmas: TABLE };
+
+  test('a misspelling the rule lists today is listed with the table too, in every form it lists today', () => {
+    // Katarina is a name of its own for Voikko: no base form of it is Katariina
+    const project = book(['Katariina Lehto'], [
+      'Illalla tuli Katarina ja sanoi, ettei jää. Sitten Katarinan veli lähti, ja Katarinalle jäi avain.',
+      'Aamulla saapui Katariina, ja kaikki oli hyvin. Sitten Katariinan veli soitti.'
+    ]);
+    const content = project.structure[0].content;
+    const plain = nameVariationHits(project, content, 'ch1');
+    expect(texts(plain)).toEqual(['Katarina', 'Katarinan', 'Katarinalle']);
+    expect(nameVariationHits(project, content, 'ch1', withTable)).toEqual(plain);
+    expect(nameVariationHits(project, project.structure[1].content, 'ch2', withTable)).toEqual([]);
+
+    // A variation that is also a word (tuli, oli): listed in the middle of a sentence, as today
+    const words = book(['Olli', 'Tuuli'], [
+      'Pihalla seisoi Oli ja katsoi.',
+      'Oli ilta. Tuli sammui.\nOli kylmä.\n– Tuli jo, hän sanoi: Oli myöhä. Silloin Tuli nauroi.'
+    ]);
+    expect(nameVariationHits(words, words.structure[1].content, 'ch2', withTable)).toEqual(nameVariationHits(words, words.structure[1].content, 'ch2'));
+    expect(nameVariationHits(words, words.structure[1].content, 'ch2', withTable).map(hit => [hit.text, hit.name])).toEqual([['Tuli', 'Tuuli']]);
+    expect(texts(nameVariationHits(words, words.structure[0].content, 'ch1', withTable))).toEqual(['Oli']);
+
+    // A misspelling Voikko does not know at all
+    const unknown = book(['Marketta'], ['Kuistilla odotti Markketta, ja sitten Marketta nauroi.']);
+    expect(texts(nameVariationHits(unknown, unknown.structure[0].content, 'ch1', withTable))).toEqual(['Markketta']);
+  });
+
+  test('a correct inflected name whose stem changes is not a place of a misspelling: Pekan is a form of Pekka with no stem given', () => {
+    // The book writes Peka once. No stem is given as an alias (with Voikko none is needed)
+    const project = book(['Pekka Aaltonen'], ['Illalla tuli Peka ja istui. Sitten Pekan veli lähti, ja Pekalle jäi avain, kun Pekkaa väsytti.']);
+    const content = project.structure[0].content;
+    // Today, without the stem: every form that begins like the misspelling is listed with it
+    expect(texts(nameVariationHits(project, content, 'ch1'))).toEqual(['Peka', 'Pekan', 'Pekalle']);
+    // With the base forms: the misspelling alone. Pekan and Pekalle are forms of Pekka
+    const hits = nameVariationHits(project, content, 'ch1', withTable);
+    expect(hits.map(hit => [hit.text, hit.name, hit.variant])).toEqual([['Peka', 'Pekka', 'Peka']]);
+    expect(content.slice(hits[0].from, hits[0].to)).toBe('Peka');
+
+    // The same for a name of Tarinakansio, and the text is the one being written
+    const folder = book([], ['Vanha teksti.'], { codex: [{ id: 'x1', type: 'hahmo', name: 'Marketta Lind', aliases: [], exclude: [], description: '' }] });
+    const live = 'Kuistilla odotti Marketa, ja sitten Marketan keppi kolahti ja Marketalle tuli kiire.';
+    expect(texts(nameVariationHits(folder, live, 'ch1'))).toEqual(['Marketa', 'Marketan', 'Marketalle']);
+    expect(texts(nameVariationHits(folder, live, 'ch1', withTable))).toEqual(['Marketa']);
+  });
+
+  test('the table never takes a known form away: a word the prefix rule knows as a form stays one', () => {
+    // Marika begins like Mari, so today it is a form of the known name Mari and never a variation. Voikko reads
+    // Marika as a name of its own; were the table allowed to narrow the rule, Marika would become a variation of
+    // Maarika (one doubled letter)
+    const project = book(['Mari', 'Maarika'], ['Illalla tuli Marika kotiin, ja sitten Marikan veli soitti.']);
+    const content = project.structure[0].content;
+    expect(nameVariationHits(project, content, 'ch1')).toEqual([]);
+    expect(nameVariationHits(project, content, 'ch1', withTable)).toEqual([]);
+    // The partitive of a name is the name with one letter doubled (Annaa): a form, with the table as without it
+    const anna = book(['Anna'], ['Illalla hän katsoi Annaa, ja sitten Annan veli soitti.']);
+    expect(nameVariationHits(anna, anna.structure[0].content, 'ch1')).toEqual([]);
+    expect(nameVariationHits(anna, anna.structure[0].content, 'ch1', withTable)).toEqual([]);
+  });
+
+  test('the result follows the table it is given: the same project read with and without it, in any order', () => {
+    const project = book(['Pekka'], ['Illalla tuli Peka ja istui. Sitten Pekan veli lähti.']);
+    const content = project.structure[0].content;
+    expect(texts(nameVariationHits(project, content, 'ch1', withTable))).toEqual(['Peka']);
+    expect(texts(nameVariationHits(project, content, 'ch1'))).toEqual(['Peka', 'Pekan']);
+    expect(texts(nameVariationHits(project, content, 'ch1', { lemmas: null }))).toEqual(['Peka', 'Pekan']);
+    expect(texts(nameVariationHits(project, content, 'ch1', withTable))).toEqual(['Peka']);
+    // A table that knows none of the words changes nothing; something that is no table is none
+    expect(texts(nameVariationHits(project, content, 'ch1', { lemmas: new Map() }))).toEqual(['Peka', 'Pekan']);
+    expect(texts(nameVariationHits(project, content, 'ch1', { lemmas: {} }))).toEqual(['Peka', 'Pekan']);
+  });
+});

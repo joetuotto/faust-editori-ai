@@ -1160,6 +1160,21 @@ describe('createAIClient', () => {
     expect(summarize(log).requests).toBe(3);
   });
 
+  // Ruling K-2 at the close of long-manuscript stage P5: the second question of the Jatkuvuus check tells the
+  // log that its run does not depend on it (meta.aside), and its failure is then not the run's outcome
+  test('meta.aside reaches the row, and a failed aside leaves the run\'s merged row as its own request made it', async () => {
+    const context = setup();
+    await roundTrip(context, { role: 'analysis', meta: { action: 'review', actionLabel: 'Tarkistus: Jatkuvuus', runId: 'run-k2', chapterId: 'c1' } }, { usage: { inputTokens: 500, outputTokens: 100 } });
+    await roundTrip(context, { role: 'analysis', meta: { action: 'review', actionLabel: 'Tarkistus: Jatkuvuus (varmistus)', runId: 'run-k2', chapterId: 'c1', aside: true } },
+      { ok: false, stopReason: 'error', error: { code: 'unreachable', message: 'Yhdyskäytävä ei vastaa.', status: null } });
+    expect(context.rows).toHaveLength(2);
+    expect(context.rows[0]).not.toHaveProperty('aside');
+    expect(context.rows[1]).toMatchObject({ aside: true, outcome: 'error', reason: 'unreachable' });
+    const log = context.rows.reduce((current, row) => appendRow(current, row, row.at), undefined);
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({ actionLabel: 'Tarkistus: Jatkuvuus', outcome: 'ok', requests: 2, runId: 'run-k2' });
+  });
+
   // -------------------------------------------------------------------------
   // Scope
   // -------------------------------------------------------------------------

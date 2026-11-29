@@ -1027,6 +1027,32 @@ describe('describeBook and bookReport: a run over the whole book in words (stage
     expect(describeBook(done()).lines.join(' ')).not.toContain('Jatkuvuuskirjan kirjauksia');
   });
 
+  // Review of stage P6–P7, A-08: only the chapter's own tab said that its rows were not asked again
+  test('a chapter whose listed rows could not be asked of the model again says so on its line, and the notice names it', () => {
+    const run = done({
+      found: 8, leftOut: 0,
+      rows: [row('c2', 2, 'Kirjasto', 'ok', 0), { ...row('c4', 4, 'Paluu', 'ok', 7), unasked: 7 }, { ...row('c5', 5, '', 'partial', 1), unasked: 1 },
+        // A chapter that was not read has no rows to speak of, whatever its record says
+        { ...row('c6', 6, 'Loppu', 'failed', 0, 'Virhe.'), unasked: 2 }, { ...row('c7', 7, 'Jälki', 'ok', 0), unasked: 0 }]
+    });
+    expect(describeBook(run).lines).toEqual([
+      'Luku 2: Kirjasto – ei havaintoja',
+      'Luku 4: Paluu – 7 havaintoa, listattuja kohtia ei voitu kysyä mallilta uudelleen',
+      'Luku 5 – 1 havainto, osa luvusta jäi tarkistamatta, listattuja kohtia ei voitu kysyä mallilta uudelleen',
+      'Luku 6: Loppu – epäonnistui. Virhe.',
+      'Luku 7: Jälki – ei havaintoja'
+    ]);
+    expect(bookReport({ ...run, outcome: 'ok' }).detail)
+      .toBe('Havaintoja: Luku 4: Paluu (7), Luku 5 (1). Listattuja kohtia ei voitu kysyä mallilta uudelleen: Luku 4: Paluu, Luku 5.');
+    // More than five such chapters: five by name and the count of the rest
+    const many = done({ found: 7, leftOut: 0, rows: Array.from({ length: 7 }, (_unused, i) => ({ ...row(`c${i + 1}`, i + 1, '', 'ok', 1), unasked: 1 })) });
+    expect(bookReport(many).detail).toBe('Havaintoja: Luku 1 (1), Luku 2 (1), Luku 3 (1), Luku 4 (1), Luku 5 (1), ja 2 lukua lisää. '
+      + 'Listattuja kohtia ei voitu kysyä mallilta uudelleen: Luku 1, Luku 2, Luku 3, Luku 4, Luku 5, ja 2 lukua lisää.');
+    // A run whose every second question was answered says nothing of it
+    expect(describeBook(done()).lines.join(' ')).not.toContain('uudelleen');
+    expect(bookReport(done()).detail).not.toContain('uudelleen');
+  });
+
   test('a run that was stopped or cut short says how far it came', () => {
     const stopped = done({ outcome: 'stopped', found: 0, rows: [row('c1', 1, 'Avain', 'ok', 0), row('c2', 2, 'Kirjasto', 'stopped')] });
     expect(describeBook(stopped)).toMatchObject({ kind: 'warn', title: 'Koko kirjan tarkistus pysäytettiin: tarkistettu 1 luku 4:sta, ei havaintoja.' });

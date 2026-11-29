@@ -92,8 +92,9 @@ import { reviewHighlights, setFindingHighlights } from '../editor/reviewHighligh
 import { wrapGaps } from '../editor/wrapGaps.js';
 import { faceAt } from '../editor/markDrawing.js';
 import { modelLabel } from '../services/format.fi.js';
+import { useLemmas } from './useLemmas.js';
 
-const { createElement: e, useRef, useLayoutEffect, forwardRef } = React;
+const { createElement: e, useRef, useLayoutEffect, useMemo, forwardRef } = React;
 
 // The manuscript faces of Tietopaneeli ▸ Ulkoasu ▸ Fontti, in the order of that select: the key is
 // the stored setting and the option's text, `stack` the family the editor is set in, `face` the
@@ -432,7 +433,7 @@ export const FaustEditor = forwardRef(function FaustEditor(props, ref) {
     smartTyping: smartTypingOptions,
     // Vältettävät sanat and Tarinakansio ({ avoid: string[], codex: Entry[] } or null) and the Cmd-click
     // on an underlined name (entryId) (I-07)
-    termHighlights,
+    termHighlights: termLists,
     onMentionClick,
     // The open findings of the Tarkistus tab ({ version, items: [{ id, from, to }], activeId } or null:
     // null while the tab is not on screen) and a click on an underlined passage (findingId) (I-08)
@@ -441,6 +442,15 @@ export const FaustEditor = forwardRef(function FaustEditor(props, ref) {
     // The text's accessible name; a read-only text is never spell-checked
     label = 'Käsikirjoitus'
   } = props;
+
+  // The lists with Voikko's base forms beside them (long-manuscript stage P6): a mention is underlined in every
+  // inflected form Tarinakansio counts it in. A new object only when a list, a switch or the table changed; the
+  // table is looked words up in and nothing else, so typing asks Voikko nothing.
+  const { table: lemmaTable } = useLemmas();
+  const termHighlights = useMemo(
+    () => (termLists ? { ...termLists, lemmas: lemmaTable } : null),
+    [termLists, lemmaTable]
+  );
 
   const hostRef = useRef(null);
   const viewRef = useRef(null);

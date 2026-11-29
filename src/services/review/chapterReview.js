@@ -540,11 +540,27 @@ function withoutEntriesSentence(n) {
 }
 const readWithoutEntries = (rows) => rows.filter(row => BOOK_ROW_READ.includes(row.outcome) && (row.basis === 'no-entries' || row.basis === 'no-lines')).length;
 
+// The chapters of a run over the book whose listed rows could not be asked of the model again (ruling K-2 of
+// stage P5): their findings are shown as the model first listed them, and the chapter's own tab says so. The
+// book's result must say it too, or the author of a long book does not learn which chapters to look at (review
+// of stage P6–P7, A-08).
+const NOT_ASKED_AGAIN = 'listattuja kohtia ei voitu kysyä mallilta uudelleen';
+const notAskedAgain = (row) => BOOK_ROW_READ.includes(row.outcome) && Number.isFinite(row.unasked) && row.unasked > 0;
+/** The chapters whose rows were not asked again, as one sentence for the notice; '' for none. */
+function unaskedSentence(rows) {
+  const chapters = (Array.isArray(rows) ? rows : []).filter(row => isRecord(row) && notAskedAgain(row));
+  if (chapters.length === 0) return '';
+  const named = chapters.slice(0, 5).map(rowName);
+  if (chapters.length > 5) named.push(`ja ${chapterCount(chapters.length - 5)} lisää`);
+  return `Listattuja kohtia ei voitu kysyä mallilta uudelleen: ${named.join(', ')}.`;
+}
+
 /**
  * A run over the whole book in words, for the Tarkistus tab: one line for the whole, one for every chapter
- * that was reached, how many chapters were compared with no entry of Jatkuvuuskirja, and how many were left out.
+ * that was reached (with a word when its listed rows could not be asked of the model again), how many chapters
+ * were compared with no entry of Jatkuvuuskirja, and how many were left out.
  * @param {{label?: string, outcome: string, found: number, total: number, leftOut: number,
- *   rows: Array<{number: number, title: string, outcome: string, found: number, message: string|null}>}} summary
+ *   rows: Array<{number: number, title: string, outcome: string, found: number, message: string|null, unasked?: number}>}} summary
  * @returns {{kind: 'ok'|'warn'|'error', title: string, lines: string[]}}
  */
 function describeBook(summary) {
@@ -560,8 +576,9 @@ function describeBook(summary) {
   const lines = rows.map((row) => {
     const name = rowName(row);
     const count = Number.isFinite(row.found) ? row.found : 0;
-    if (row.outcome === 'ok') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}`;
-    if (row.outcome === 'partial') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}, osa luvusta jäi tarkistamatta`;
+    const again = notAskedAgain(row) ? `, ${NOT_ASKED_AGAIN}` : '';
+    if (row.outcome === 'ok') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}${again}`;
+    if (row.outcome === 'partial') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}, osa luvusta jäi tarkistamatta${again}`;
     if (row.outcome === 'stopped') return `${name} – pysäytettiin`;
     // A chapter with nothing to be compared with (the first chapter of a book, as a rule) says so in two words
     if (row.outcome === 'blocked' && /^Ei vertailtavaa/.test(asText(row.message))) return `${name} – ei vertailtavaa`;
@@ -596,7 +613,8 @@ function describeBook(summary) {
 
 /**
  * What Tarkista koko kirja tells in a notice when its run ends (the Tarkistus tab shows the same per chapter).
- * The notice names the chapters that got findings and says how many chapters were left out as Ei tekoälylle.
+ * The notice names the chapters that got findings and the chapters whose listed rows could not be asked of the
+ * model again, and says how many chapters were left out as Ei tekoälylle.
  * @param {object} summary the controller's summary of the run
  * @returns {{show: 'none'} | {show: 'notice', kind: string, text: string, detail?: string, keep: boolean, open: boolean,
  *   chapterId: string|null}} open: Näytä leads to the findings of `chapterId`, the first chapter that got some
@@ -613,7 +631,7 @@ function bookReport(summary) {
   const named = withFindings.slice(0, 5).map(row => `${rowName(row)} (${formatCount(row.found)})`);
   if (withFindings.length > 5) named.push(`ja ${chapterCount(withFindings.length - 5)} lisää`);
   const detail = [
-    named.length > 0 ? `Havaintoja: ${named.join(', ')}.` : '', withoutEntriesSentence(readWithoutEntries(rows)), leftOutSentence(given.leftOut)
+    named.length > 0 ? `Havaintoja: ${named.join(', ')}.` : '', unaskedSentence(rows), withoutEntriesSentence(readWithoutEntries(rows)), leftOutSentence(given.leftOut)
   ].filter(Boolean).join(' ') || undefined;
   const base = { show: 'notice', detail, open: found > 0, chapterId: first };
 

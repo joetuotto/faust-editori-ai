@@ -561,14 +561,40 @@ const withoutSentence = (text, sentence) => text.split(sentence).map(part => par
 // What a continuity run was compared with when no line of Jatkuvuuskirja went out (reviewPass.js runReview)
 const BASES = Object.freeze(['no-entries', 'no-lines']);
 
+// The rows a continuity run listed and did not show as findings, kept with the run's record (ruling K-3 of stage
+// P5: a true contradiction can stand among them, and the list was gone when the project was opened again). As
+// many as the pass keeps (REVIEW.DENIED_SHOWN), each cut to a length a record can carry.
+const DENIED_ROWS = Object.freeze({ MAX: 20, QUOTE_CHARS: 600, NOTE_CHARS: 1000 });
+
+/**
+ * The rows of a run's result, or of a stored record, as a record keeps them.
+ * @param {*} value
+ * @returns {Array<{quote: string, note: string, second?: true}>} second: the model took the row back when it
+ *   was asked about it again
+ */
+function deniedRowsOf(value) {
+  const rows = [];
+  for (const row of Array.isArray(value) ? value : []) {
+    if (rows.length >= DENIED_ROWS.MAX) break;
+    if (!isRecord(row)) continue;
+    const quote = asText(row.quote).slice(0, DENIED_ROWS.QUOTE_CHARS);
+    const note = asText(row.note).slice(0, DENIED_ROWS.NOTE_CHARS);
+    if (!quote && !note) continue;
+    rows.push(row.second === true ? { quote, note, second: true } : { quote, note });
+  }
+  return rows;
+}
+
 /**
  * The record of a finished run.
  * @param {object} result the run's result
  * @param {{at: string, scope: 'chapter'|'selection', suppressed?: number, fingerprint: string, model?: string|null,
  *   found?: number, unlocated?: number}} extra model: the display name; found and unlocated: what reached the list
- * @returns {object} with two optional fields of a continuity run (a record stored before 29 Nov 2026 has neither):
- *   denied: how many rows the model listed and said of itself that nothing is wrong in them; basis: 'no-entries'
- *   or 'no-lines' when the run was compared with no entry of Jatkuvuuskirja
+ * @returns {object} with optional fields of a continuity run (a record stored before they were added has none):
+ *   denied: how many rows the model listed and said of itself that nothing is wrong in them; deniedRows: those
+ *   rows ({ quote, note, second? }, at most DENIED_ROWS.MAX; a record of stage P5 has the count alone); unasked:
+ *   how many rows could not be asked of the model again and are shown as it first listed them; basis:
+ *   'no-entries' or 'no-lines' when the run was compared with no entry of Jatkuvuuskirja
  */
 function runRecord(result, extra) {
   const run = result || {};
@@ -577,6 +603,9 @@ function runRecord(result, extra) {
   const drafts = Array.isArray(run.drafts) ? run.drafts.length : 0;
   const more = {};
   if (count(run.denied) > 0) more.denied = count(run.denied);
+  const deniedRows = deniedRowsOf(run.deniedRows);
+  if (deniedRows.length > 0) more.deniedRows = deniedRows;
+  if (count(run.unasked) > 0) more.unasked = count(run.unasked);
   if (BASES.includes(run.basis)) more.basis = run.basis;
   return {
     ...more,
@@ -672,6 +701,18 @@ function deniedLine(n) {
 }
 
 /**
+ * The rows a quick continuity run could not ask of the model again (the second request failed, or its answer
+ * could not be read): they are shown as the model first listed them, and the line says so; '' for none.
+ */
+function unaskedLine(n) {
+  const unasked = count(n);
+  if (unasked === 0) return '';
+  return unasked === 1
+    ? 'Listattua kohtaa ei voitu kysyä mallilta uudelleen, joten se näytetään sellaisena kuin malli sen ensin listasi.'
+    : `Listattuja kohtia (${unasked}) ei voitu kysyä mallilta uudelleen, joten ne näytetään sellaisina kuin malli ne ensin listasi.`;
+}
+
+/**
  * The last run of a check in words.
  * @param {object|null} record
  * @param {{stale?: boolean, formatTime?: (iso: string) => string, folderName?: string}} [options] folderName:
@@ -719,6 +760,8 @@ function describeRun(record, options) {
   if (READ_OUTCOMES.includes(record.outcome)) {
     const denied = deniedLine(record.denied);
     if (denied) lines.push(denied);
+    const unasked = unaskedLine(record.unasked);
+    if (unasked) lines.push(unasked);
     const basis = basisLine(record.basis, folderName);
     if (basis) lines.push(basis);
   }
@@ -788,6 +831,9 @@ module.exports = {
   markRead,
   describeRun,
   deniedLine,
+  unaskedLine,
+  deniedRowsOf,
+  DENIED_ROWS,
   textFingerprint,
   modelStats,
   feedbackGroups

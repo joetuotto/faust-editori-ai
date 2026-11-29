@@ -2841,7 +2841,9 @@ describe('createDefaultReviewController', () => {
     '../../src/services/ai/aiClient.js', '../../src/services/format.fi.js', '../../src/services/ai/contextSession.js',
     '../../src/services/ai/contextBuilder.js', '../../src/services/story/codex.js',
     // Stage P5: the naming rule of the check Nimen kirjoitusasu, and Jatkuvuuskirja's own readers
-    '../../src/services/validation/consistencyRules.js', '../../src/services/story/ledger.js'
+    '../../src/services/validation/consistencyRules.js', '../../src/services/story/ledger.js',
+    // Stage P6: Voikko's base forms, for the naming rule and for the wait before a model check
+    '../../src/services/language/lemmaCache.js'
   ];
   const present = REQUIRED.every((file) => {
     try {
@@ -3296,21 +3298,26 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(h.view().lastRun.lines[1]).toBe(summary.message);
   });
 
-  // Review of stage P5, A-01, A-04 and C-02: what was left out, and what the chapter was compared with
-  test('the run\'s line says how many rows the model denied itself, and the rows can be read while the session lasts', async () => {
-    const h = start({ chapterId: 'c4' });
-    h.controller.selectCheck(continuity);
-    await h.runWith(answer([
+  // Review of stage P5, A-01, A-04 and C-02: what was left out, and what the chapter was compared with. Ruling
+  // K-3 at the close of the stage: the rows are kept with the run's record, not in the session's memory
+  test('the run\'s line says how many rows the model denied itself, and the rows are kept with the run\'s record', async () => {
+    const DENYING = [
       EYES_ANSWER,
       '',
       'LAINAUS: Pekka nyökkäsi.',
       'LÄHDE: K1',
       'HUOMIO: Nyökkäys ei liity K1:een; ei ristiriitaa.'
-    ].join('\n')));
+    ].join('\n');
+    const h = start({ chapterId: 'c4' });
+    h.controller.selectCheck(continuity);
+    await h.runWith(answer(DENYING), answer(STANDS));
     h.render();
     const record = h.chapter().reviewRuns.continuity;
     expect(record).toMatchObject({ outcome: 'ok', found: 1, denied: 1 });
     expect(record).not.toHaveProperty('basis');
+    expect(record).not.toHaveProperty('unasked');
+    // The row itself is in the record: its quote and its note, the entry named as the author knows it
+    expect(record.deniedRows).toEqual([{ quote: 'Pekka nyökkäsi.', note: 'Nyökkäys ei liity kirjaukseen (Luku 1: Avain); ei ristiriitaa.' }]);
     expect(h.view().lastRun.lines).toEqual([
       'Tarkistettu <17:02>. 1 havainto.',
       'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.'
@@ -3318,21 +3325,98 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(h.view().lastRun.denied).toEqual([{ quote: 'Pekka nyökkäsi.', note: 'Nyökkäys ei liity kirjaukseen (Luku 1: Avain); ei ristiriitaa.' }]);
     expect(h.view().findings).toHaveLength(1);
 
-    // The next run without such rows clears them; Tyhjennä and another project do too
+    // The next run without such rows clears them
     await h.runWith(answer('EI HAVAINTOJA'));
     h.render();
     expect(h.view().lastRun.denied).toEqual([]);
     expect(h.chapter().reviewRuns.continuity).not.toHaveProperty('denied');
+    expect(h.chapter().reviewRuns.continuity).not.toHaveProperty('deniedRows');
     await h.runWith(answer('LAINAUS: Pekka nyökkäsi.\nLÄHDE: K1\nHUOMIO: Ei ristiriitaa.'));
     h.render();
     expect(h.view().lastRun.denied).toHaveLength(1);
     expect(h.view().lastRun.lines).toEqual(['Tarkistettu <17:02>. Ei havaintoja.', 'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.']);
+    // The session ends (another project was opened and this one again): the rows are read from the record
     h.controller.reset();
     h.render();
     h.controller.selectCheck(continuity);
-    // The record keeps the count; the rows themselves were the session's
     expect(h.view().lastRun.lines[1]).toBe('Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.');
+    expect(h.view().lastRun.denied).toEqual([{ quote: 'Pekka nyökkäsi.', note: 'Ei ristiriitaa.' }]);
+    // A row the model took back when asked again says so, also after the session
+    await h.runWith(answer(EYES_ANSWER), answer('1: eri valo, sama väri EI RISTIRIITAA'));
+    h.render();
+    expect(h.chapter().reviewRuns.continuity.deniedRows).toEqual([{ quote: 'Marketta katsoi häntä sinisillä silmillään.', note: 'Silmät olivat harmaat.', second: true }]);
+    h.controller.reset();
+    h.render();
+    h.controller.selectCheck(continuity);
+    expect(h.view().lastRun.denied).toEqual([{ quote: 'Marketta katsoi häntä sinisillä silmillään.', note: 'Silmät olivat harmaat.', second: true }]);
+    // A record of stage P5 has the count and no rows: the line stands, the list is empty
+    const { deniedRows, ...countOnly } = h.chapter().reviewRuns.continuity;
+    h.store.project = { ...h.store.project, structure: h.store.project.structure.map(function strip(entry) {
+      if (entry.id === 'c4') return { ...entry, reviewRuns: { continuity: countOnly } };
+      return Array.isArray(entry.children) ? { ...entry, children: entry.children.map(strip) } : entry;
+    }) };
+    h.render();
+    expect(deniedRows).toHaveLength(1);
     expect(h.view().lastRun.denied).toEqual([]);
+    expect(h.view().lastRun.lines[1]).toContain('Malli listasi 1 kohdan');
+    // Tyhjennä takes the record, and the rows with it
+    h.controller.selectCheck(continuity);
+    await h.controller.clearCheck();
+    h.render();
+    expect(h.chapter().reviewRuns.continuity).toBeUndefined();
+    expect(h.view().lastRun.denied).toEqual([]);
+  });
+
+  // Ruling K-2 at the close of stage P5: a second question that failed was silent, and the run's usage row took
+  // the failed request's outcome
+  test('a second question that fails is said on the tab, and the run is still what its first answer made it', async () => {
+    const h = start({ chapterId: 'c4' });
+    h.controller.selectCheck(continuity);
+    await h.runWith(answer(EYES_ANSWER), failure('http_502', 'Yhdyskäytävä ei vastannut (502).'));
+    h.render();
+    expect(h.ai.request).toHaveBeenCalledTimes(2);
+    // The second request is marked as one the run does not depend on (the usage row keeps the run's outcome)
+    expect(h.ai.request.mock.calls[0][0].meta.aside).toBeUndefined();
+    expect(h.ai.request.mock.calls[1][0].meta).toMatchObject({ aside: true, actionLabel: 'Tarkistus: Jatkuvuus (varmistus)', runId: h.ai.request.mock.calls[0][0].meta.runId });
+    const record = h.chapter().reviewRuns.continuity;
+    expect(record).toMatchObject({ outcome: 'ok', found: 1, unasked: 1 });
+    expect(h.view().lastRun).toMatchObject({ kind: 'ok', outcome: 'ok' });
+    expect(h.view().lastRun.lines).toEqual([
+      'Tarkistettu <17:02>. 1 havainto.',
+      'Listattua kohtaa ei voitu kysyä mallilta uudelleen, joten se näytetään sellaisena kuin malli sen ensin listasi.'
+    ]);
+    expect(h.view().findings).toHaveLength(1);
+
+    // An answer that says nothing readable of any row is no answer either; a readable one clears the line
+    await h.runWith(answer(EYES_ANSWER), answer('En osaa sanoa.'));
+    h.render();
+    expect(h.chapter().reviewRuns.continuity).toMatchObject({ outcome: 'ok', unasked: 1 });
+    await h.runWith(answer(EYES_ANSWER), answer(STANDS));
+    h.render();
+    expect(h.chapter().reviewRuns.continuity).not.toHaveProperty('unasked');
+    expect(h.view().lastRun.lines).toEqual(['Tarkistettu <17:02>. 1 havainto.']);
+  });
+
+  // Review of stage P6–P7, A-08: the book's result was silent about a chapter whose rows were not asked again
+  test('a run over the book carries, chapter by chapter, that the listed rows could not be asked again', async () => {
+    const h = start();
+    // Avain: nothing listed. Paluu: one row, and the second question fails. Jälkeen: nothing listed.
+    h.queue.push(answer('EI HAVAINTOJA'), answer(EYES_ANSWER), failure('http_502', 'Yhdyskäytävä ei vastannut (502).'), answer('EI HAVAINTOJA'));
+    const summary = await h.controller.runBook(continuity, { label: 'Tarkista koko kirja' }).done;
+    expect(summary).toMatchObject({ outcome: 'ok', found: 1 });
+    expect(summary.rows).toEqual([
+      { chapterId: 'c1', number: 1, title: 'Avain', outcome: 'ok', found: 0, message: null },
+      { chapterId: 'c4', number: 4, title: 'Paluu', outcome: 'ok', found: 1, message: null, unasked: 1 },
+      { chapterId: 'c5', number: 5, title: 'Jälkeen', outcome: 'ok', found: 0, message: null }
+    ]);
+    const { describeBook, bookReport } = require('../../src/services/review/chapterReview');
+    expect(describeBook(summary).lines).toEqual([
+      'Luku 1: Avain – ei havaintoja',
+      'Luku 4: Paluu – 1 havainto, listattuja kohtia ei voitu kysyä mallilta uudelleen',
+      'Luku 5: Jälkeen – ei havaintoja',
+      '1 luku on merkitty ”Ei tekoälylle”, joten sitä ei tarkistettu.'
+    ]);
+    expect(bookReport(summary).detail).toContain('Listattuja kohtia ei voitu kysyä mallilta uudelleen: Luku 4: Paluu.');
   });
 
   test('a chapter compared with no entry of Jatkuvuuskirja says so in its result and before the run; the first chapter does not', async () => {
@@ -3493,5 +3577,78 @@ describe('Nimen kirjoitusasu: the naming rule of the old consistency check as a 
     const terms = setup({ project: book([{ id: 't', type: 'termi', name: 'Katariina' }]), deps: { nameVariations: () => [] } });
     terms.controller.selectCheck(naming);
     expect(terms.view().localMessage).toBe('Henkilöitä ei ole vielä lisätty, joten nimiä ei voi verrata.');
+  });
+});
+
+// Long-manuscript stage P6: Voikko's base forms reach the controller as `deps.lemmas` (the app's lemma cache)
+describe('Voikko\'s base forms: awaited before a model check, and followed by Nimen kirjoitusasu (stage P6)', () => {
+  test('a model check waits for the base forms of its chapter\'s text before anything is built or sent', async () => {
+    let release;
+    const ready = jest.fn(() => new Promise((resolve) => { release = resolve; }));
+    const h = setup({ deps: { lemmas: { table: () => null, ready } } });
+    h.controller.selectCheck(check('filler'));
+    h.queue.push(answer(FILLER_ANSWER));
+    expect(h.controller.run()).toBe(true);
+    await settle();
+    // Asked once, for the open chapter and the text the run reads, and for the words of the check's
+    // instruction: mentions are looked for in it too (review of the stage, C-05)
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(ready.mock.calls[0][0]).toEqual({ project: h.store.project, chapterId: 'c1', text: CHAPTER_1, words: [check('filler').instruction] });
+    expect(check('filler').instruction).toMatch(/täytesanat/);
+    // Nothing was planned, built for sending or sent while the wait lasts, and the tab shows the run
+    expect(h.ai.request).not.toHaveBeenCalled();
+    expect(h.view().running).toMatchObject({ here: true, batches: 0 });
+    release(true);
+    await settle();
+    h.render();
+    expect(h.ai.request).toHaveBeenCalledTimes(1);
+    expect(h.view().running).toBeNull();
+    expect(h.quotes()).toEqual(['Hän vain katsoi merta.', 'Lopuksi hän vain lähti kotiin.']);
+  });
+
+  test('nothing to wait for, a wait that ran out and a wait that failed all let the run go on', async () => {
+    for (const ready of [() => null, () => Promise.resolve(false), () => Promise.reject(new Error('Voikko kaatui')), () => { throw new Error('rikki'); }]) {
+      const h = setup({ deps: { lemmas: { table: () => null, ready } } });
+      h.controller.selectCheck(check('filler'));
+      await h.runWith(answer(FILLER_ANSWER));
+      expect(h.ai.request).toHaveBeenCalledTimes(1);
+      expect(h.chapter().reviewRuns.filler.outcome).toBe('ok');
+    }
+    // Pysäytä during the wait: nothing is sent
+    let release;
+    const h = setup({ deps: { lemmas: { table: () => null, ready: () => new Promise((resolve) => { release = resolve; }) } } });
+    h.controller.selectCheck(check('filler'));
+    h.queue.push(answer(FILLER_ANSWER));
+    h.controller.run();
+    await settle();
+    h.controller.stop();
+    release(true);
+    await settle();
+    h.render();
+    expect(h.ai.request).not.toHaveBeenCalled();
+    expect(h.chapter().reviewRuns.filler.outcome).toBe('stopped');
+  });
+
+  test('the hits of Nimen kirjoitusasu are read again when the table of base forms is another one', () => {
+    let table = null;
+    const nameVariations = jest.fn(() => []);
+    const h = setup({
+      project: makeProject({ characters: [{ id: 'h1', name: 'Pekka' }], structure: [{ id: 'c1', title: 'Laituri', content: 'Illalla tuli Peka ja istui. Sitten Pekan veli soitti.' }] }),
+      deps: { nameVariations, lemmas: { table: () => table, ready: () => null } }
+    });
+    h.controller.selectCheck(check('name-variation'));
+    h.view();
+    const before = nameVariations.mock.calls.length;
+    // Nothing changed: the view is the memoised one
+    h.render();
+    h.view();
+    expect(nameVariations).toHaveBeenCalledTimes(before);
+    // The cache's table grew (a new Map): the same project and text are read again
+    table = new Map([['pekan', ['pekka']]]);
+    h.render();
+    h.view();
+    expect(nameVariations).toHaveBeenCalledTimes(before + 1);
+    h.view();
+    expect(nameVariations).toHaveBeenCalledTimes(before + 1);
   });
 });

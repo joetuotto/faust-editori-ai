@@ -4,7 +4,12 @@
  * Marks the words of the avoid list and underlines the mentions of
  * Tarinakansio entries. Both lists change while the editor is open, so the
  * compiled lists live in a state field that an effect replaces: no
- * compartment is needed and the document is never touched. An effects-only
+ * compartment is needed and the document is never touched. The config may
+ * carry Voikko's base forms (`lemmas`, long-manuscript stage P6): a mention
+ * is then underlined in every inflected form its entry is counted in
+ * (Pekan for Pekka). The table is only looked words up in: nothing here asks
+ * Voikko, so a key press costs what it cost. The avoid list is matched
+ * without it, as before. An effects-only
  * transaction does not count as a document change, so onChange, undo and the
  * typewriter centring are not triggered.
  *
@@ -41,7 +46,7 @@ function isMac(view) {
 function createTermHighlightKit(cm) {
   const { StateField, StateEffect, Decoration, ViewPlugin, EditorView } = cm;
 
-  // Effect value: { avoid: string[], codex: Entry[] } or null
+  // Effect value: { avoid: string[], codex: Entry[], lemmas?: Map|null } or null
   const setTermHighlightConfig = StateEffect.define();
 
   // A term's pattern is cut at word boundaries, so the line of a mark never starts or ends on white space.
@@ -54,7 +59,9 @@ function createTermHighlightKit(cm) {
     const avoid = compileTerms(config && Array.isArray(config.avoid) ? config.avoid : []);
     const prepared = prepareEntries(config && Array.isArray(config.codex) ? config.codex : []);
     const hasMentions = prepared.some(entry => entry.terms.pattern !== null);
-    return { avoid, prepared, hasMentions, marksByHint: new Map() };
+    // The mentions are matched as Tarinakansio counts them: with Voikko's base forms when the app has them
+    const lemmas = config && config.lemmas instanceof Map ? config.lemmas : null;
+    return { avoid, prepared, hasMentions, lemmas, marksByHint: new Map() };
   }
 
   // One mark per entry: the tooltip and the id are the same for all its
@@ -118,7 +125,8 @@ function createTermHighlightKit(cm) {
         }
       }
       if (entryMarks) {
-        for (const match of matchPrepared(text, config.prepared).matches) {
+        const found = config.lemmas ? matchPrepared(text, config.prepared, { lemmas: config.lemmas }) : matchPrepared(text, config.prepared);
+        for (const match of found.matches) {
           const mark = entryMarks.get(match.entryId);
           if (mark) marks.push(mark.range(from + match.start, from + match.end));
         }
@@ -153,7 +161,7 @@ function createTermHighlightKit(cm) {
 
   /**
    * The extension. callbacks: { onMentionClick?(entryId) }, read at click time.
-   * @param {{ avoid: string[], codex: object[] } | null} initialConfig
+   * @param {{ avoid: string[], codex: object[], lemmas?: Map|null } | null} initialConfig
    */
   function termHighlight(initialConfig, callbacks = {}) {
     const openOnClick = EditorView.domEventHandlers({

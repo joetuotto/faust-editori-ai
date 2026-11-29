@@ -41,6 +41,7 @@ import { runProofread, proofreadTask, proofBudget, modelNote } from '../services
 import proofreadModelNotes from '../services/ai/proofreadModelNotes.js';
 import { isChapterBlocked, MESSAGES } from '../services/ai/contextBuilder.js';
 import { buildVoikkoInput, voikkoFindings, nameHits } from '../services/language/voikkoCheck.js';
+import { lemmasReady, getLemmaCache } from '../services/language/lemmaCache.js';
 import {
   TYPOGRAPHY_META, VOIKKO_META, PROOFREAD_META, setAsideReason, runSummary, languageName, typographyView,
   excerptAround, proofPlan, batchNumberOf, notRunText, resumePlace, locatePassage, setAsideChanges,
@@ -149,11 +150,15 @@ export function LanguagePanel(props) {
   const [guard, setGuard] = useState(() => (wordCheck ? wordCheck.source() : null));
   const [voikko, setVoikko] = useState(null);
   // Tarkista uudelleen looks for Voikko again (main rebuilds the menu); the word checker then takes
-  // what was found, so an installation made while FAUST runs guards the next run
+  // what was found, so an installation made while FAUST runs guards the next run. The lemma cache takes the
+  // same answer (stage P6): the base forms of mentions and Etsi ▸ Kaikki taivutusmuodot follow it too
   const refreshCheckers = (recheck) => {
     const status = api && typeof api.voikkoStatus === 'function'
       ? api.voikkoStatus(recheck ? { recheck: true } : undefined).then(
-        (found) => { setVoikko(found || { available: false, reason: 'not-found' }); },
+        (found) => {
+          setVoikko(found || { available: false, reason: 'not-found' });
+          if (recheck) getLemmaCache().noteStatus(found || { available: false, reason: 'not-found' });
+        },
         () => { setVoikko({ available: false, reason: 'not-found' }); })
       : Promise.resolve();
     status.then(() => (wordCheck ? wordCheck.refresh() : null)).then((source) => setGuard(source || null), () => setGuard(null));
@@ -299,6 +304,9 @@ export function LanguagePanel(props) {
       budget,
       deps: textDeps,
       meta: { chapterId: startedFor },
+      // A moment's wait for Voikko's base forms of this text (stage P6): the names a batch is told to leave
+      // alone are then the entries the text mentions in any inflected form
+      prepare: () => lemmasReady({ project: projectRef.current, chapterId: startedFor, text: runText }),
       // Every batch is built for the run's own text, with the parts switched off in the row
       build: (task) => contextSession.build({
         task: withLabel(task), project: projectRef.current, chapterId: startedFor, text: runText, role: 'edit',

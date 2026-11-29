@@ -7,7 +7,8 @@ const manuscript = require('./utils/manuscript');
 const importFolder = require('./utils/importFolder');
 const aiContextMenu = require('./utils/aiContextMenu');
 // Voikko's command-line tools, when installed ("brew install libvoikko"); detection never delays the window
-const voikko = require('./utils/voikko').createVoikko();
+const { createVoikko, baseFormsOf: voikkoBaseForms } = require('./utils/voikko');
+const voikko = createVoikko();
 const path = require('path');
 const fs = require('fs').promises;
 
@@ -1402,9 +1403,13 @@ ipcMain.handle('voikko:status', async (_event, { recheck = false } = {}) => {
   if (recheck) createMenu();
   return status;
 });
-ipcMain.handle('voikko:analyze', async (_event, { words, suggest } = {}) => {
-  try { return { success: true, results: await voikko.analyze(Array.isArray(words) ? words : [], { suggest: !!suggest }) }; }
-  catch (error) { return { success: false, error: error.message }; }
+// baseForms: the caller wants only the base form of each reading (the lemma tables of long-manuscript stage P6:
+// one batch per chapter, and nothing of the answer is kept on disk)
+ipcMain.handle('voikko:analyze', async (_event, { words, suggest, baseForms } = {}) => {
+  try {
+    const results = await voikko.analyze(Array.isArray(words) ? words : [], { suggest: !!suggest });
+    return { success: true, results: baseForms === true ? voikkoBaseForms(results) : results };
+  } catch (error) { return { success: false, error: error.message }; }
 });
 ipcMain.handle('voikko:grammar', async (_event, { paragraphs } = {}) => {
   try { return { success: true, results: await voikko.grammar(Array.isArray(paragraphs) ? paragraphs : []) }; }

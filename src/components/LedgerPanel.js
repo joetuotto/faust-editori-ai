@@ -44,6 +44,8 @@ import { formatCount } from '../services/format.fi.js';
 import { MESSAGES } from '../services/ai/contextBuilder.js';
 import { locateQuote } from '../editor/locateQuote.js';
 import { folderName, TYPE_LABELS } from '../services/story/codex.js';
+import { getLemmaCache } from '../services/language/lemmaCache.js';
+import { useLemmas } from './useLemmas.js';
 import {
   KINDS, KIND_LABELS, STATUS_LABELS, PROMISE_LABELS, LEDGER, LEDGER_TEXT, entryCount, normalizeLedger, sourceChanged,
   canConfirm, confirm as confirmEntry, reject, confirmAll, editEntry, addEntry, reanchorLedger, linkSubject, linkPicked, groupByKind, countLedger,
@@ -280,6 +282,8 @@ export function LedgerPanel(props) {
   const chapterId = chapter ? chapter.id : null;
   const chapterTitle = (chapter && asText(chapter.title).trim()) || TEXT.untitled;
   const codex = project && Array.isArray(project.codex) ? project.codex : NONE;
+  // Voikko's base forms, when the app has them: the link of a name to Tarinakansio reads them (stage P6)
+  const { table: lemmaTable, active: lemmaActive } = useLemmas();
   const folder = folderName(project);
   const codexById = useMemo(() => new Map(codex.filter(entry => entry && entry.id).map(entry => [entry.id, entry])), [codex]);
 
@@ -341,7 +345,7 @@ export function LedgerPanel(props) {
   // automatic: when the name is corrected (a model's KUKA can be the wrong person), the link follows the new name
   const openEdit = (entry, ownerId) => openForm({
     mode: 'edit', chapterId: ownerId, entryId: entry.id, kind: entry.kind, subject: entry.subject, subjectId: entry.subjectId,
-    linkTouched: linkPicked(entry.subject, entry.subjectId, codex), text: entry.text, quote: entry.quote, from: entry.from, to: entry.to,
+    linkTouched: linkPicked(entry.subject, entry.subjectId, codex, lemmaTable), text: entry.text, quote: entry.quote, from: entry.from, to: entry.to,
     note: entry.note
   });
 
@@ -367,13 +371,29 @@ export function LedgerPanel(props) {
     else if (editor && typeof editor.focus === 'function') editor.focus();
   }, [form]);
 
-  // A typed name links itself to Tarinakansio until the author picks the link by hand
+  // A typed name links itself to Tarinakansio until the author picks the link by hand. With Voikko's base forms
+  // (stage P6) an inflected name whose stem changes links too (Pekan → Pekka, with no stem given as an alias)
   const changeForm = (patch) => setForm((current) => {
     if (!current) return current;
     const next = { ...current, ...patch, error: null };
-    if (typeof patch.subject === 'string' && !next.linkTouched) next.subjectId = linkSubject(patch.subject, codex);
+    if (typeof patch.subject === 'string' && !next.linkTouched) next.subjectId = linkSubject(patch.subject, codex, lemmaTable);
     return next;
   });
+  // The words of a typed name are asked of Voikko after a pause in typing (they may stand nowhere in the text),
+  // and a link nobody picked by hand follows the answer
+  const formSubject = form && !form.linkTouched ? asText(form.subject).trim() : '';
+  useEffect(() => {
+    if (!formSubject || !lemmaActive) return undefined;
+    const timer = setTimeout(() => { getLemmaCache().warmTerms([formSubject]); }, 400);
+    return () => clearTimeout(timer);
+  }, [formSubject, lemmaActive]);
+  useEffect(() => {
+    setForm((current) => {
+      if (!current || current.linkTouched) return current;
+      const id = linkSubject(current.subject, codex, lemmaTable);
+      return id === current.subjectId ? current : { ...current, subjectId: id };
+    });
+  }, [lemmaTable]);
 
   const saveForm = () => {
     if (!form) return;
@@ -390,7 +410,7 @@ export function LedgerPanel(props) {
       kind: form.kind, subject: form.subject, subjectId: form.subjectId, text: form.text, quote: form.quote,
       from: form.from, to: form.to
     };
-    const meta = { codex, deps: DEPS };
+    const meta = { codex, lemmas: lemmaTable, deps: DEPS };
     // A new entry is made in the open chapter. Checked first on what is on screen: a refusal is said in
     // the form, and nothing is written
     const check = form.chapterId === chapterId && chapter ? addEntry({ ...chapter, content: text }, fields, meta) : null;

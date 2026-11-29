@@ -13,6 +13,7 @@
  */
 
 const { parseTerm, parseTermList, compileTerms, findTermMatches, todoRanges } = require('../../editor/termMatch.js');
+const { lemmaIndex } = require('../language/lemmas.js');
 
 const TYPES = {
   fiction: ['hahmo', 'paikka', 'esine', 'kasite', 'juonilanka'],
@@ -276,6 +277,13 @@ function sortedForms(counts) {
  * longest match wins, so nothing is counted twice. [TODO: …] notes are
  * skipped unless options.skipTodo is false.
  *
+ * options.lemmas: Voikko's base forms (a table or an index of this text,
+ * src/services/language/lemmas.js). With them a name is found in every
+ * inflected form ("Pekka" in "Pekan" without a stem given as an alias) and a
+ * word that only begins like the name is not ("Pekkasen" for "Pekka"); a word
+ * or a name Voikko does not know is matched by its beginning as before.
+ * options.lemmaVeto false only adds the base-form matches (termMatch.js).
+ *
  * @returns {{ matches: Array<{entryId, start, end, text}>, counts: object, forms: object }}
  */
 function matchPrepared(text, prepared, options = {}) {
@@ -291,11 +299,17 @@ function matchPrepared(text, prepared, options = {}) {
   const value = typeof text === 'string' ? text : '';
   if (value) {
     const skip = options && options.skipTodo === false ? undefined : todoRanges(value);
+    // The text is read into words once for all the entries
+    const lemmas = options && options.lemmas ? lemmaIndex(value, options.lemmas) : null;
+    const lemmaVeto = !(options && options.lemmaVeto === false);
 
     const pool = [];
     list.forEach((item, order) => {
       if (!item.terms.pattern) return;
-      for (const hit of findTermMatches(value, item.terms, { exclude: item.exclude, skip })) {
+      const found = lemmas
+        ? findTermMatches(value, item.terms, { exclude: item.exclude, skip, lemmas, lemmaVeto })
+        : findTermMatches(value, item.terms, { exclude: item.exclude, skip });
+      for (const hit of found) {
         pool.push({ entryId: item.id, start: hit.start, end: hit.end, text: hit.text, order });
       }
     });
@@ -332,10 +346,18 @@ function matchEntries(text, entries, options = {}) {
  * content string and entries list are the very ones of the previous call is
  * not scanned again, so typing rescans only the open chapter; a new entries
  * list rescans every chapter; chapters that are gone leave the cache.
+ *
+ * options.lemmas: Voikko's base forms, as matchPrepared takes them.
+ * options.lemmaStamp(chapterId): a string that changes when the base forms
+ * of that chapter's words change (lemmaCache.js stamp); a cached chapter is
+ * scanned again when its stamp differs, so a table that grows for one chapter
+ * does not rescan the others.
  * @returns {{ total: object, byChapter: object, forms: object }}
  */
 function countMentions(chapters, entries, options = {}) {
   const cache = options && options.cache instanceof Map ? options.cache : null;
+  const lemmas = options && options.lemmas ? options.lemmas : null;
+  const stampOf = lemmas && options && typeof options.lemmaStamp === 'function' ? options.lemmaStamp : null;
   const prepared = prepareEntries(entries);
   const total = {};
   const merged = {};
@@ -350,12 +372,14 @@ function countMentions(chapters, entries, options = {}) {
     if (!chapter) continue;
     const content = asText(chapter.content);
     const hit = cache ? cache.get(chapter.id) : null;
+    // What the chapter was read with: no table, or the table as it stood for this chapter
+    const stamp = lemmas ? (stampOf ? `v:${stampOf(chapter.id)}` : lemmas) : null;
     let result;
-    if (hit && hit.content === content && hit.entries === entries) {
+    if (hit && hit.content === content && hit.entries === entries && hit.stamp === stamp) {
       result = hit.result;
     } else {
-      result = matchPrepared(content, prepared);
-      if (cache) cache.set(chapter.id, { content, entries, result });
+      result = lemmas ? matchPrepared(content, prepared, { lemmas }) : matchPrepared(content, prepared);
+      if (cache) cache.set(chapter.id, { content, entries, stamp, result });
     }
     seen.add(chapter.id);
     byChapter[chapter.id] = result.counts;
@@ -379,11 +403,12 @@ function countMentions(chapters, entries, options = {}) {
  * include and exclude hold keys of the form 'codex:<id>'. An entry in state
  * "Ei koskaan" or without a name or a description is never returned.
  * With detectMentions false nothing is matched and "Kun mainitaan" behaves
- * like "Vain käsin".
+ * like "Vain käsin". lemmas: Voikko's base forms, as matchPrepared takes
+ * them; with them an entry is mentioned by any inflected form of its name.
  *
  * @returns {{ always: object[], mentioned: object[], manual: object[], mentionCounts: object }}
  */
-function selectForContext({ entries, text, include = [], exclude = [], detectMentions = true } = {}) {
+function selectForContext({ entries, text, include = [], exclude = [], detectMentions = true, lemmas = null } = {}) {
   const list = (entries || []).filter(isRecord);
   const excluded = new Set(exclude || []);
   const eligible = (entry) => stateOf(entry) !== 'never'
@@ -407,15 +432,17 @@ function selectForContext({ entries, text, include = [], exclude = [], detectMen
   let mentioned = [];
   let mentionCounts = {};
   if (detectMentions) {
+    // The text is read into words once for both passes
+    const options = lemmas ? { lemmas: lemmaIndex(typeof text === 'string' ? text : '', lemmas) } : {};
     // The counts are the ones the folder shows: every entry takes part
-    mentionCounts = matchEntries(text, list).counts;
+    mentionCounts = matchEntries(text, list, options).counts;
 
     // What is sent is decided among the entries that can go out as mentions.
     // Matched together with the rest, an entry that is never sent, has no
     // description or was switched off for this request would take the words
     // away from an entry of the same name that can be sent.
     const candidates = list.filter(entry => eligible(entry) && stateOf(entry) === 'mentioned' && !manualIds.has(entry.id));
-    const own = matchEntries(text, candidates);
+    const own = matchEntries(text, candidates, options);
 
     const firstAt = {};
     for (const match of own.matches) {

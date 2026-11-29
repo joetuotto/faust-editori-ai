@@ -27,7 +27,7 @@ const { runLocalCheck, clampLimit } = require('./localChecks.js');
 const {
   STATUSES, createFinding, normalizeFindings, statusesFor, reanchorOne, reanchorAll, mergeRun, shiftRanges,
   applyStatus, removeByCheck, storable, capStored, filterForList, countByStatus, highlightItems, runRecord,
-  normalizeRuns, markRead, describeRun, textFingerprint, modelStats, feedbackGroups
+  normalizeRuns, markRead, describeRun, textFingerprint, modelStats, feedbackGroups, deniedRowsOf
 } = require('./findings.js');
 const {
   REVIEW, planReview, runReview, renderReviewRequest, buildReviewTask, fixChanges, hasBackground, nothingToCompare
@@ -139,6 +139,9 @@ function changedSpan(before, after) {
  * @param {Function} [deps.normaliseModelText] (modelText, originalText) → string
  * @param {Function} [deps.effectiveLineStartDash] (project) → 'list' | 'dialogue'
  * @param {Function} [deps.nameVariations] (project, text, chapterId) → the places of the check Nimen kirjoitusasu
+ * @param {{table: () => (Map|null), ready: (what: {project: object, chapterId: *, text: string}) => (Promise<*>|null)}} [deps.lemmas]
+ *   Voikko's base forms (src/services/language/lemmaCache.js): table() is read for the check Nimen kirjoitusasu and
+ *   tells the view when it changed; ready() is awaited, a moment at most, before a model check plans its requests
  * @param {{numberedChapters: Function, confirmedBeforeCount: Function}} [deps.ledger] Jatkuvuuskirja's own readers
  *   (src/services/story/ledger.js): the chapters as the book numbers them, and how many confirmed entries the
  *   chapters before one hold for a request (a chapter marked "Ei tekoälylle" counts none)
@@ -165,9 +168,9 @@ function createReviewController(deps) {
   let state = freshState();
   // Failed batches of the last run, by chapter and check: kept in memory only
   const details = new Map();
-  // The rows the last continuity run left out because the model said in them itself that nothing is wrong, by
-  // chapter and check: in memory only, so that the author can read them under the run's line
-  const denials = new Map();
+  // The rows the last continuity run left out because the model said in them itself that nothing is wrong are
+  // kept with the run's record (chapter.reviewRuns, findings.js runRecord): they are there after the project
+  // is opened again (ruling K-3 of stage P5; until then they were session memory)
   // Finding id → the suggestion group "Näytä ehdotus" opened for it
   const fixes = new Map();
   // In-memory local hit id → the id it was stored under. A second decision
@@ -205,6 +208,8 @@ function createReviewController(deps) {
   };
 
   const latestProject = () => (env && typeof env.getProject === 'function' ? env.getProject() : null) || (env ? env.project : null);
+  // Voikko's base forms as they are now, or null (none given, no Voikko, the setting off)
+  const lemmaTable = () => (given.lemmas && typeof given.lemmas.table === 'function' ? given.lemmas.table() || null : null);
   const editorOf = () => (env && typeof env.getEditor === 'function' ? env.getEditor() : null);
   const languageOf = (project) => (project && typeof project.language === 'string' && project.language ? project.language : 'fi');
   const folderOf = (project) => {
@@ -294,8 +299,8 @@ function createReviewController(deps) {
         return row;
       });
       // outcome: a refusal ('blocked') is not shown as a failure that could be tried again. denied: the rows
-      // the run left out as denials, while this session still has them ({ quote, note })
-      const denied = record ? (denials.get(detailKey(chapterId, check.id)) || []) : [];
+      // the run listed and did not show as findings, as its record keeps them ({ quote, note, second? })
+      const denied = record ? deniedRowsOf(record.deniedRows) : [];
       lastRun = {
         ...describeRun(record, { stale, formatTime: given.formatTime, folderName: folderOf(project) }),
         outcome: record ? record.outcome : null, failed, denied
@@ -398,7 +403,9 @@ function createReviewController(deps) {
       env ? env.liveText : null,
       env && env.selection ? env.selection.from : null,
       env && env.selection ? env.selection.to : null,
-      rev
+      rev,
+      // The hits of Nimen kirjoitusasu follow the base forms: a table that grew is a new table
+      lemmaTable()
     ];
     if (!viewMemo || viewMemo.key.some((value, index) => value !== key[index])) {
       viewMemo = { key, ...compute() };
@@ -646,7 +653,10 @@ function createReviewController(deps) {
       // The slower run with reasoning says so (Tarkista perusteellisesti)
       ...(run.check.thorough === true ? { thorough: true } : null),
       // A continuity run that was compared with no entry of Jatkuvuuskirja ('no-entries' | 'no-lines')
-      ...(result && result.basis ? { basis: result.basis } : null)
+      ...(result && result.basis ? { basis: result.basis } : null),
+      // Rows of the run that could not be asked of the model again (ruling K-2): the run over the book says in
+      // which chapters (review of stage P6–P7, A-08)
+      ...(result && Number.isFinite(result.unasked) && result.unasked > 0 ? { unasked: result.unasked } : null)
     };
   };
 
@@ -666,10 +676,6 @@ function createReviewController(deps) {
     const failed = Array.isArray(result.failed) ? result.failed.slice() : [];
     if (failed.length > 0) details.set(detailKey(chapterId, check.id), failed);
     else details.delete(detailKey(chapterId, check.id));
-    const deniedRows = Array.isArray(result.deniedRows) ? result.deniedRows.filter(isRecord) : [];
-    // second: the model took the row back when it was asked about it again (reviewPass.js confirmTask)
-    if (deniedRows.length > 0) denials.set(detailKey(chapterId, check.id), deniedRows.map(row => ({ quote: asText(row.quote), note: asText(row.note), ...(row.second === true ? { second: true } : null) })));
-    else denials.delete(detailKey(chapterId, check.id));
 
     const at = nowIso();
     const model = modelLabelOf(result.model) || null;
@@ -830,6 +836,13 @@ function createReviewController(deps) {
       noAIMessage: noAIMessage(),
       ledger: hasLedger(check, project, chapterId),
       measure,
+      // A moment's wait for Voikko's base forms of this text (stage P6): the Tarinakansio entries and the
+      // ledger's subjects the text mentions are then found in their inflected forms. The words of the check's
+      // instruction are asked too: mentions are looked for in it as well, and an own check may name someone
+      // in an inflected form (review of the stage, C-05)
+      prepare: given.lemmas && typeof given.lemmas.ready === 'function'
+        ? () => given.lemmas.ready({ project: latestProject(), chapterId, text, words: [asText(check.instruction)] })
+        : undefined,
       onProgress: (progress) => {
         if (state.run !== active) return;
         active.completed = progress.batch;
@@ -1033,7 +1046,9 @@ function createReviewController(deps) {
       outcome: gone ? 'blocked' : summary.outcome, found: summary.found,
       message: gone ? NOTICES.chapterGone : summary.message,
       // The chapter was read without any entry of Jatkuvuuskirja to compare it with: the book's result counts these
-      ...(!gone && summary.basis ? { basis: summary.basis } : null)
+      ...(!gone && summary.basis ? { basis: summary.basis } : null),
+      // Its listed rows could not be asked again and are shown as first listed: the book's result names the chapter
+      ...(!gone && summary.unasked > 0 ? { unasked: summary.unasked } : null)
     });
 
     const ends = (!gone && summary.outcome === 'stopped') || summary.reasons.some(reason => BOOK_ENDING_REASONS.includes(reason));
@@ -1364,7 +1379,6 @@ function createReviewController(deps) {
           return { ...chapter, findings: storable(removeByCheck(normalizeFindings(chapter.findings), check.id)), reviewRuns: runs };
         });
         details.delete(detailKey(chapterId, check.id));
-        denials.delete(detailKey(chapterId, check.id));
         state.selectedId = null;
         state.selectedBy = null;
         touch(true);
@@ -1399,7 +1413,6 @@ function createReviewController(deps) {
     epoch += 1;
     state = freshState();
     details.clear();
-    denials.clear();
     fixes.clear();
     storedAs.clear();
     viewMemo = null;
@@ -1461,6 +1474,7 @@ function createDefaultReviewController() {
   const { projectKind, folderName } = require('../story/codex.js');
   const { nameVariationHits } = require('../validation/consistencyRules.js');
   const { numberedChapters, confirmedBeforeCount } = require('../story/ledger.js');
+  const { getLemmaCache, lemmasReady } = require('../language/lemmaCache.js');
 
   // The avoid list is compiled once per list, not once per key press. The
   // caller hands over a new array each time, so the key is the words.
@@ -1487,7 +1501,9 @@ function createDefaultReviewController() {
     checkTypography,
     normaliseModelText,
     effectiveLineStartDash,
-    nameVariations: nameVariationHits,
+    // With Voikko's base forms a correct inflected name is a form of its name without a stem given as an alias
+    nameVariations: (project, text, chapterId) => nameVariationHits(project, text, chapterId, { lemmas: getLemmaCache().table() }),
+    lemmas: { table: () => getLemmaCache().table(), ready: lemmasReady },
     ledger: { numberedChapters, confirmedBeforeCount },
     // The client is asked for at each use: it is created on its first call
     ai: {

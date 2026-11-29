@@ -14,7 +14,17 @@
 
 const BOTH = ['fiction', 'nonfiction'];
 
-const CONTINUITY_DESCRIPTION = (folder) => `Malli vertaa lukua ${folder}, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.`;
+// The last sentence says that the quick run asks the model twice (ruling K-4 at the close of stage P5: the
+// second request was nowhere to be seen). It names the commands, so it is true beside Tarkista perusteellisesti
+// too, which asks once.
+const CONTINUITY_TWICE = 'Tarkista ja Tarkista koko kirja kysyvät mallilta sen listaamista kohdista vielä toisen kerran, ennen kuin kohdat näytetään; Tarkista perusteellisesti kysyy kerran.';
+const CONTINUITY_DESCRIPTION = (folder) => `Malli vertaa lukua ${folder}, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat. ${CONTINUITY_TWICE}`;
+
+// Näytä kehote of the Jatkuvuus check shows the rules of the second request under the first (ruling K-4)
+const CONFIRM_TEXT = Object.freeze({
+  label: 'Toinen pyyntö: järjestelmäviesti',
+  hint: 'Jos malli listaa kohtia, ne lähetetään sille vielä kerran näillä säännöillä. Mukana ovat tarkistettava teksti, listatut kohdat ja kirjaukset, joihin ne nojaavat. Kohta, josta malli silloin vastaa EI RISTIRIITAA, jää pois havainnoista ja näkyy tarkistuksen tuloksen alla.'
+});
 
 // Nimen kirjoitusasu, in the words of each kind of project (a novel has hahmot and a character list, a
 // nonfiction book has henkilöt in its folder). The description names what the rule cannot see (review of stage
@@ -436,6 +446,7 @@ module.exports = {
   ANALYSIS_LEFT_OUT,
   THOROUGH_TEXT,
   BOOK_TEXT,
+  CONFIRM_TEXT,
   continuityBasisHint,
   thoroughCheck,
   GROUP_LABELS,

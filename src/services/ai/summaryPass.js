@@ -345,6 +345,8 @@ function defaultRunId() {
  *   steps is the number of requests the run makes
  * @param {() => string} [params.makeId]
  * @param {string} [params.noAIMessage] the builder's sentence for a protected chapter
+ * @param {() => (Promise<*>|*)} [params.prepare] awaited before the plan is made (the app's wait for Voikko's
+ *   base forms); what it resolves to is not read, and a rejection is not the run's failure
  * @returns {{done: Promise<object>, cancel: () => void}}
  *
  * The result: { runId, outcome: 'ok'|'failed'|'stopped'|'blocked', summary, requests, parts, reason,
@@ -411,6 +413,15 @@ function runSummary(params) {
   };
 
   async function work() {
+    // The app waits here, a moment at most, for Voikko's base forms of the chapter (lemmaCache.js): the names
+    // the request spells out are the entries its text mentions, in any inflected form
+    if (params && typeof params.prepare === 'function') {
+      try {
+        await params.prepare();
+      } catch (error) {
+        // Without the base forms the request is built by the prefix rule
+      }
+    }
     const plan = planSummary({ text, build, noAIMessage });
     if (plan.blocked) return fail('blocked', plan.blocked.reason, plan.blocked.message);
     measure = plan.measure;
@@ -481,8 +492,10 @@ function runChapterSummary({ getProject, chapterId, text, onProgress } = {}) {
   const { getAIClient } = require('./aiClient.js');
   const { getContextSession } = require('./contextSession.js');
   const { MESSAGES } = require('./contextBuilder.js');
+  const { lemmasReady } = require('../language/lemmaCache.js');
   return runSummary({
     text,
+    prepare: () => lemmasReady({ project: getProject(), chapterId, text }),
     build: (task, measure) => getContextSession().build({
       task, project: getProject(), chapterId, text, role: 'analysis', answerTokens: task.answerTokens, measure
     }),

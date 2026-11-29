@@ -66,17 +66,17 @@ const MODULES = {
   // Stage I-06: the decisions of Kielen työkalut that need no React (src/components/LanguagePanel.js)
   'src/services/language/languageTools.js': ['TEXT_DEPS', 'TYPOGRAPHY_META', 'VOIKKO_META', 'PROOFREAD_META', 'SET_ASIDE_REASONS', 'setAsideReason', 'runSummary', 'languageName', 'typographyView', 'excerptAround', 'proofPlan', 'batchNumberOf', 'notRunText', 'resumePlace', 'locatePassage', 'setAsideChanges', 'voikkoWordRows', 'voikkoChange'],
   'src/editor/smartTypingCore.js': ['createSmartTypingKit'],
-  'utils/voikko.js': ['createVoikko', 'parseSpellOutput', 'parseGrammarOutput', 'parseSuggestions', 'codePointToUtf16', 'sanitizeLine', 'CANDIDATE_DIRS', 'GC_ARG_SETS'],
+  'utils/voikko.js': ['createVoikko', 'parseSpellOutput', 'parseGrammarOutput', 'parseSuggestions', 'codePointToUtf16', 'sanitizeLine', 'CANDIDATE_DIRS', 'GC_ARG_SETS', 'baseFormsOf'],
   'src/services/language/voikkoCheck.js': ['tokenizeWords', 'buildVoikkoInput', 'voikkoFindings', 'nameHits'],
   'src/editor/plainView.js': ['plainView', 'PLAIN_PATTERNS'],
   // I-08's review fixes add canAddCustomCheck (the 30-check limit of review.customChecks)
   // Long-manuscript stage P3 adds the check Pika-arvio (QUICK_CHECK_ID) and the set of Analysoi luku
-  'src/services/review/reviewChecks.js': ['BUILTIN_CHECKS', 'DEFAULT_CHECK_IDS', 'QUICK_CHECK_ID', 'CONTINUITY_CHECK_ID', 'ANALYSIS_LEFT_OUT', 'THOROUGH_TEXT', 'BOOK_TEXT', 'continuityBasisHint', 'thoroughCheck', 'GROUP_LABELS', 'CUSTOM_LIMITS', 'checksFor', 'analysisChecks', 'findCheck', 'describeCheck', 'makeCustomCheck', 'validateCustomCheck', 'normalizeCustomChecks', 'canAddCustomCheck'],
+  'src/services/review/reviewChecks.js': ['BUILTIN_CHECKS', 'DEFAULT_CHECK_IDS', 'QUICK_CHECK_ID', 'CONTINUITY_CHECK_ID', 'ANALYSIS_LEFT_OUT', 'THOROUGH_TEXT', 'BOOK_TEXT', 'continuityBasisHint', 'thoroughCheck', 'GROUP_LABELS', 'CUSTOM_LIMITS', 'checksFor', 'analysisChecks', 'findCheck', 'describeCheck', 'makeCustomCheck', 'validateCustomCheck', 'normalizeCustomChecks', 'canAddCustomCheck', 'CONFIRM_TEXT'],
   // I-08's review fixes add nothingToCompare (the panel's preview says Ei vertailtavaa before a run)
   // Stage P3 adds pickAcrossBatches (a check with a limit for the whole run: Pika-arvio keeps five findings)
-  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'ledgerSources', 'ledgerReference', 'hasBackground', 'deniesItself', 'nameEntries', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare'],
+  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'ledgerSources', 'ledgerReference', 'hasBackground', 'deniesItself', 'nameEntries', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare', 'confirmRules', 'confirms'],
   'src/services/review/localChecks.js': ['LOCAL', 'PERSON_TYPES', 'avoidWordFindings', 'longSentenceFindings', 'typographyQuestionFindings', 'nameVariationFindings', 'runLocalCheck', 'sentenceWordCount', 'clampLimit'],
-  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'REF_KINDS', 'SUMMARY_ONLY', 'ledgerRefs', 'onSummaryOnly', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'deniedLine', 'textFingerprint', 'modelStats', 'feedbackGroups'],
+  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'REF_KINDS', 'SUMMARY_ONLY', 'ledgerRefs', 'onSummaryOnly', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'deniedLine', 'textFingerprint', 'modelStats', 'feedbackGroups', 'unaskedLine', 'deniedRowsOf', 'DENIED_ROWS'],
   'src/services/review/reviewController.js': ['createReviewController', 'createDefaultReviewController'],
   'src/editor/reviewHighlightsCore.js': ['createReviewHighlightsKit'],
   'utils/importFolder.js': ['CHAPTER_EXTENSIONS', 'naturalCompare', 'fileStem', 'cleanImportTitle', 'pairSynopsisFiles', 'classifyEntries', 'readImportFolder', 'resolveSubfolder'],
@@ -115,8 +115,13 @@ const MODULES = {
   'src/services/review/chapterReview.js': ['REVIEW_TEXT', 'TEMPO_LABELS', 'formatScore', 'findingCount', 'hasQuickRun', 'oldReview', 'openFindingCount', 'wasChecked', 'chapterBadge', 'preferredCheckId', 'SIGIL_NAMES', 'RUN_NAMES', 'waitReason', 'waitNotice', 'sigilTip', 'analysisTip', 'quickTip', 'quickReport', 'quickDoneNotice', 'describeSet', 'analysisReport', 'thoroughReport', 'elapsedWords', 'leftOutSentence', 'describeBook', 'bookReport'],
   // Stage P4: Jatkuvuuskirja. The entries of a chapter (chapter.ledger), their place in the text, their link to
   // Tarinakansio and the lists the panel and the later stages read; and the extraction on the request layer
-  'src/services/story/ledger.js': ['KINDS', 'KIND_LABELS', 'KIND_PLURALS', 'STATUSES', 'STATUS_LABELS', 'PROMISE_LABELS', 'LEDGER', 'LEDGER_TEXT', 'entryCount', 'createEntry', 'normalizeLedger', 'sourceChanged', 'canConfirm', 'confirm', 'reject', 'confirmAll', 'editEntry', 'resolvePromise', 'anchorQuoteIn', 'reanchorLedger', 'rememberedPlace', 'linkSubject', 'capLedger', 'addProposals', 'addEntry', 'groupByKind', 'countLedger', 'needsReminder', 'numberedChapters', 'chapterLabel', 'bookLedger', 'openPromises', 'stateBefore', 'selectForReview', 'formatEntryLine', 'entryName', 'confirmedBeforeCount', 'findEntry', 'resolveChoices'],
+  'src/services/story/ledger.js': ['KINDS', 'KIND_LABELS', 'KIND_PLURALS', 'STATUSES', 'STATUS_LABELS', 'PROMISE_LABELS', 'LEDGER', 'LEDGER_TEXT', 'entryCount', 'createEntry', 'normalizeLedger', 'sourceChanged', 'canConfirm', 'confirm', 'reject', 'confirmAll', 'editEntry', 'resolvePromise', 'anchorQuoteIn', 'reanchorLedger', 'rememberedPlace', 'linkSubject', 'capLedger', 'addProposals', 'addEntry', 'groupByKind', 'countLedger', 'needsReminder', 'numberedChapters', 'chapterLabel', 'bookLedger', 'openPromises', 'stateBefore', 'selectForReview', 'formatEntryLine', 'entryName', 'confirmedBeforeCount', 'findEntry', 'resolveChoices', 'nameMentioned', 'linkPicked'],
   'src/services/ai/ledgerPass.js': ['LEDGER_PASS', 'LABELS', 'NONE_MARKERS', 'KIND_WORDS', 'LEDGER_ROLE', 'LEDGER_INSTRUCTION', 'LEDGER_PASS_TEXT', 'ledgerRules', 'ledgerTask', 'renderLedgerRequest', 'planLedger', 'readKind', 'parseEntries', 'anchorEntries', 'runLedger', 'runChapterLedger', 'extractionReport'],
+  // Stage P6: Voikko's base forms for mentions. The lemma table (pure), the renderer's cache of it (one batch a
+  // chapter, keyed by a hash of the text, memory only), and stage P7: Etsi ▸ Kaikki taivutusmuodot over them
+  'src/services/language/lemmas.js': ['buildLemmaTable', 'lemmaKey', 'matchLemma', 'wordKey', 'wordsOf', 'tokensOf', 'termWords', 'termBases', 'lemmaIndex', 'tableOf'],
+  'src/services/language/lemmaCache.js': ['createLemmaCache', 'getLemmaCache', 'lemmasReady', 'projectTerms', 'LEMMA_CACHE'],
+  'src/services/language/lemmaSearch.js': ['LEMMA_SEARCH', 'LEMMA_SEARCH_TEXT', 'searchWord', 'searchAllForms', 'groupByChapter', 'formsFound', 'runFormSearch'],
   // Stage P5: Tunnista juonilangat on the request layer. It proposes threads; the author confirms them
   'src/services/ai/threadPass.js': ['THREADS', 'THREAD_TEXT', 'THREAD_TYPE_LABELS', 'REASONS', 'threadCount', 'proposalCount', 'threadMaterial', 'chapterBlock', 'threadPayload', 'threadRules', 'threadTask', 'planThreads', 'parseThreads', 'mergeProposals', 'judgeAnswer', 'runThreads', 'runBookThreads', 'alreadyThread', 'threadFromProposal', 'chapterWords', 'threadChapters', 'withoutRejected', 'rejectedSentence', 'leftOutSentence', 'threadsReport']
 };
@@ -916,7 +921,9 @@ const AI_CLIENT_FILES = [
   'src/services/format.fi.js',
   'src/services/settingsStore.js'
 ];
-const CONTEXT_SESSION_FILES = ['src/services/ai/contextSession.js', 'src/services/ai/contextBuilder.js', ...AI_CLIENT_FILES];
+// Stage P6: the session reads Voikko's base forms from the app's lemma cache
+const LEMMA_CACHE_FILES = ['src/services/language/lemmaCache.js', 'src/services/language/lemmas.js', 'src/services/project/chapterTimes.js', 'src/services/settingsStore.js'];
+const CONTEXT_SESSION_FILES = ['src/services/ai/contextSession.js', 'src/services/ai/contextBuilder.js', ...LEMMA_CACHE_FILES, ...AI_CLIENT_FILES];
 // What createDefaultReviewController requires inside the function (P-07 brief), with P-07's own modules
 const REVIEW_CONTROLLER_FILES = [
   'src/services/review/reviewController.js',
@@ -1021,7 +1028,8 @@ describe('lazy defaults resolve', () => {
     ['src/services/settingsStore.js', 'getSettingsStore', ['src/services/settingsStore.js']],
     ['src/services/ai/aiClient.js', 'getAIClient', AI_CLIENT_FILES],
     ['src/services/ai/contextSession.js', 'getContextSession', CONTEXT_SESSION_FILES],
-    ['src/services/review/reviewController.js', 'createDefaultReviewController', REVIEW_CONTROLLER_FILES]
+    ['src/services/review/reviewController.js', 'createDefaultReviewController', REVIEW_CONTROLLER_FILES],
+    ['src/services/language/lemmaCache.js', 'getLemmaCache', LEMMA_CACHE_FILES]
   ];
   for (const [file, name, needs] of getters) {
     gated(`${name}() returns an object over window.electronAPI`, needs, async () => {

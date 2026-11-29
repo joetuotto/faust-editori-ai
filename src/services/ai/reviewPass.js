@@ -1178,6 +1178,17 @@ const TURNS = /(?<![\p{L}])(?:mutta|jos|ellei|elleivät|paitsi|kuitenkin|silti|v
 // A sentence the model adds to its verdict under its own word for it: "… ei kuitenkaan ole ristiriita K11:n
 // kanssa. Tarkennus: K11 koskee aiempaa hetkeä, ei tätä kohtausta."
 const ELABORATION = /[.!?;]\s+Tarkennus\s*:\s*/iu;
+// Ruling K-5 at the close of stage P5: two forms the filter dropped although the note says what is wrong.
+//  - The Tarkennus goes on to another entry than the denial was about, or holds an entry against the text:
+//    "… ei ole ristiriita K3:n kanssa. Tarkennus: K5:n mukaan ranne oli vasen, tekstissä oikea." That is the
+//    finding itself, against K5.
+//  - "vaan" after the denial names what the passage is in contradiction with instead: "… ei ole ristiriidassa
+//    sen kanssa, että Pekka kertoi asiasta, vaan sen kanssa, milloin." (A plain "…, vaan tarkennus" is still a
+//    reason: it names nothing the passage contradicts.)
+const ENTRY_IDS = /(?<![\p{L}\p{N}])K\s?(\d{1,4})(?![\p{L}\p{N}])/giu;
+const HOLDS_AGAINST_TEXT = /(?<![\p{L}])mukaan(?![\p{L}])[^.!?;]*,\s*(?:mutta\s+|kun\s+taas\s+)?tekstissä(?![\p{L}])/iu;
+const TURNS_TO_ANOTHER = /^[,;:]?\s+vaan\s+[^.!?]*(?<![\p{L}])(?:kanssa|ristiriidassa|ristiriita)(?![\p{L}])/iu;
+const idsIn = (text) => new Set(Array.from(text.matchAll(ENTRY_IDS), match => Number(match[1])));
 // The note ends by saying that the two agree: "Kirjeiden määrä täsmää.", "Tiedot ovat yhtäpitävät."
 const AGREES_END = /(?<![\p{L}])(?:täsmää|täsmäävät|yhtäpitäv(?:ä|ät|iä))$/iu;
 const NEGATION = /(?<![\p{L}])(?:ei|eivät|eikä|eivätkä|en|et|emme|ette)(?![\p{L}])/iu;
@@ -1196,7 +1207,8 @@ function endsInDenial(note) {
   if (why && !TURNS.test(why[1]) && !ASSERTS.test(why[1])) return !ASSERTS.test(end.slice(0, why.index));
   const reason = REASON_AFTER.exec(end);
   if (reason) {
-    if (BUT.test(reason[0])) return false;
+    // "…, vaan sen kanssa, milloin": the contradiction is with something else, and the note says with what (K-5)
+    if (BUT.test(reason[0]) || TURNS_TO_ANOTHER.test(reason[0])) return false;
     end = withoutEndMarks(end.slice(0, reason.index));
   }
   const match = DENIAL_END.exec(end);
@@ -1213,11 +1225,20 @@ function deniesItself(finding) {
   const note = asText(finding && finding.note).trim();
   if (!note) return false;
   if (DENIAL.test(note)) return true;
-  // What the model adds as a Tarkennus explains the verdict before it, unless it says that something is wrong
+  // What the model adds as a Tarkennus explains the verdict before it, unless it says that something is wrong:
+  // in so many words, by going on to an entry the verdict did not name, or by holding an entry against the text
   const more = ELABORATION.exec(note);
   if (more) {
+    const head = note.slice(0, more.index + 1);
     const tail = note.slice(more.index + more[0].length);
-    if (!ASSERTS.test(tail) && !BUT.test(tail) && endsInDenial(note.slice(0, more.index + 1))) return true;
+    if (!ASSERTS.test(tail) && !BUT.test(tail) && endsInDenial(head)) {
+      // A Tarkennus that is itself the verdict again ("Tarkennus: ristiriitaa ei ole, koska kirjaus K1 kertoo
+      // tiistaista ja teksti torstaista.") names its entry only to say why
+      if (DENIAL.test(tail) || endsInDenial(tail)) return true;
+      const named = idsIn(head);
+      const another = Array.from(idsIn(tail)).some(id => !named.has(id));
+      return !(another || HOLDS_AGAINST_TEXT.test(tail));
+    }
   }
   return endsInDenial(note);
 }
@@ -1312,6 +1333,18 @@ function confirmTask(drafts, ledger) {
   };
 }
 
+/**
+ * The rules of the second request, for Näytä kehote (ruling K-4 of stage P5): the author can read what the
+ * model is told when it is asked about its rows again. The request itself is built when a first answer has
+ * rows in it; it carries the part's text again, the rows and the earlier entries they rest on.
+ * @param {string} [language] the project's language code
+ * @returns {{role: string, rules: string[], system: string}} system: the system text as it is sent
+ */
+function confirmRules(language = 'fi') {
+  const rule = LANGUAGE_RULES[language] || LANGUAGE_RULES.fi;
+  return { role: CONFIRM_ROLE, rules: CONFIRM_RULES.slice(), system: [CONFIRM_ROLE, rule, ...CONFIRM_RULES].join('\n') };
+}
+
 // A row's number at the start of a line of the answer, and the words a row's answer ends with. Only the whole
 // "EI RISTIRIITAA" takes a row away: a bare "EI" after a reason was seen to mean "no, these cannot both be
 // true" (29 Nov 2026: "Ranne vaihtuu oikeaksi, vaikka aiemmin vasen EI"), so it decides nothing
@@ -1319,13 +1352,17 @@ const VERDICT_ROW = /^[ \t]*[*_#>-]{0,3}[ \t]*(\d{1,2})[*_]{0,2}[ \t]*[:.)][ \t]
 const VERDICT_WORDS = '(EI\\s+RISTIRIITAA|NO\\s+CONTRADICTION|RISTIRIITA|CONTRADICTION)';
 const VERDICT_LAST = new RegExp(`(?<![\\p{L}])${VERDICT_WORDS}[\\s\\p{P}\\p{S}]*$`, 'iu');
 const VERDICT_CAPITALS = new RegExp(`(?<![\\p{L}])${VERDICT_WORDS}(?![\\p{L}])`, 'gu');
+// The verdict a row's line opens with, in capitals as it was asked for
+const VERDICT_FIRST = new RegExp(`^[\\s\\p{P}\\p{S}]*${VERDICT_WORDS}(?![\\p{L}])`, 'u');
 const isDenial = (words) => /^(?:EI|NO)\s/iu.test(words);
 
 /**
  * The answer of the second look: for each row 'no' (the model says there is no contradiction), 'yes', or null
  * when the answer says nothing readable of it. A row's answer runs from its number to the next row's number;
- * the words it ends with decide, or failing that the last verdict written in capitals. A number answered twice
- * keeps its first answer.
+ * the words it ends with decide, or failing that the last verdict written in capitals. A line that opens with
+ * one verdict and ends with the other ("1: RISTIRIITA, vaikka väite sanoo EI RISTIRIITAA") is read by the one
+ * it opens with: what it ends with is then a quotation (ruling K-5 of stage P5). A number answered twice keeps
+ * its first answer.
  * @param {string} answerText
  * @param {number} count how many rows were asked
  * @returns {Array<'yes'|'no'|null>}
@@ -1341,9 +1378,13 @@ function parseVerdicts(answerText, count) {
     if (mark.index < 0 || mark.index >= verdicts.length || verdicts[mark.index] !== null) return;
     const body = text.slice(mark.body, at + 1 < marks.length ? marks[at + 1].from : text.length);
     // The row's own line first: what a model adds under its last row (a summary) is not that row's answer
-    const last = VERDICT_LAST.exec(body.split('\n')[0]) || VERDICT_LAST.exec(body);
+    const line = body.split('\n')[0];
+    const first = VERDICT_FIRST.exec(line);
+    const last = VERDICT_LAST.exec(line) || VERDICT_LAST.exec(body);
     const capitals = last ? null : body.match(VERDICT_CAPITALS);
-    const words = last ? last[1] : capitals ? capitals[capitals.length - 1] : null;
+    let words = last ? last[1] : capitals ? capitals[capitals.length - 1] : null;
+    // The line opens with the other verdict: that one is the answer
+    if (first && words && isDenial(first[1]) !== isDenial(words)) words = first[1];
     if (words) verdicts[mark.index] = isDenial(words) ? 'no' : 'yes';
   });
   return verdicts;
@@ -1407,14 +1448,19 @@ function pickAcrossBatches(entries, max) {
  * @param {boolean} [params.ledger] for the continuity check: the chapters before hold confirmed entries
  * @param {{charsPerToken: number, calibrated: boolean}} [params.measure] a measurement held from an earlier run
  *   of the same command (Tarkista koko kirja); the result hands the run's own back as `measure`
+ * @param {() => (Promise<*>|*)} [params.prepare] awaited before the plan is made and anything is built: the app
+ *   waits here, for a moment at most, until Voikko's base forms of the chapter are there (lemmaCache.js ready).
+ *   What it resolves to is not read, and a rejection is not the run's failure
  * @returns {{done: Promise<object>, cancel: () => void}}
  *
  * The result: { runId, checkId, outcome: 'ok'|'partial'|'failed'|'stopped'|'blocked', batches, done, failed,
- * drafts, covered, unlocated, duplicates, denied, deniedRows, withdrawn, basis, model, logId, dropped, message,
- * measure }. `denied` counts the findings of a continuity check that said of themselves that nothing is wrong and
+ * drafts, covered, unlocated, duplicates, denied, deniedRows, withdrawn, unasked, basis, model, logId, dropped,
+ * message, measure }. `denied` counts the findings of a continuity check that said of themselves that nothing is wrong and
  * were left out, and `deniedRows` holds them ({ quote, note }, at most REVIEW.DENIED_SHOWN). The rows the model
  * took back when it was asked about each one again (check.confirm, confirmTask) are counted in `denied` too, and
- * by themselves in `withdrawn`; their row has `second: true`. `basis` is null, or for a
+ * by themselves in `withdrawn`; their row has `second: true`. `unasked` counts the rows that were to be asked
+ * again and could not be (the second request failed or its answer could not be read): they are in `drafts` as the
+ * first answer gave them. `basis` is null, or for a
  * continuity run that carried no line of Jatkuvuuskirja 'no-entries' (the chapters before hold no confirmed
  * entry) or 'no-lines' (they do, and none was sent). `duplicates` counts the rows that repeated another row:
  * the same passage against the same source, or a row that said so itself. `done` counts the batches that were
@@ -1451,6 +1497,7 @@ function runReview(params) {
     denied: 0,
     deniedRows: [],
     withdrawn: 0,
+    unasked: 0,
     basis: null,
     model: null,
     logId: null,
@@ -1473,11 +1520,16 @@ function runReview(params) {
 
   // The second look at the rows of one answer (confirmTask): the drafts the model stands behind, or null when
   // the run was stopped meanwhile. A request that cannot be built or sent, or an answer that cannot be read,
-  // takes nothing away: the rows stay as the first answer gave them.
+  // takes nothing away: the rows stay as the first answer gave them, and the run says that they were not asked
+  // again (result.unasked, ruling K-2 of stage P5: a second question that failed was silent).
   async function secondLook(plan, batch, drafts, ledger) {
+    const unasked = () => {
+      result.unasked += drafts.length;
+      return drafts;
+    };
     const task = { ...confirmTask(drafts, ledger), payload: batch.text };
     const built = (plan.measure ? build(task, plan.measure) : build(task)) || {};
-    if (built.blocked || built.overBudget) return drafts;
+    if (built.blocked || built.overBudget) return unasked();
 
     active = request({
       system: built.system,
@@ -1485,14 +1537,18 @@ function runReview(params) {
       maxTokens: task.answerTokens,
       thinking: 'off',
       temperature: 0,
-      meta: { action: 'review', actionLabel: `Tarkistus: ${check.label} (varmistus)`, instruction: '', chapterId, runId }
+      // aside: the run does not depend on this request. When it fails the run is still what its first answer
+      // made it, and the run's usage row keeps that outcome (usageLog.js mergeRequestRows)
+      meta: { action: 'review', actionLabel: `Tarkistus: ${check.label} (varmistus)`, instruction: '', chapterId, runId, aside: true }
     });
     const answer = (await active.result) || {};
     active = null;
     if (answer.cancelled || cancelled) return null;
-    if (answer.ok === false || answer.refused) return drafts;
+    if (answer.ok === false || answer.refused) return unasked();
 
     const verdicts = parseVerdicts(answer.text, drafts.length);
+    // An answer that says nothing readable of any row is no answer to the second question
+    if (verdicts.every(verdict => verdict === null)) return unasked();
     return drafts.filter((draft, index) => {
       if (verdicts[index] !== 'no') return true;
       result.denied += 1;
@@ -1564,7 +1620,7 @@ function runReview(params) {
     }
 
     // What the run had counted before this part (a stop during the second look takes the part's share back)
-    const counted = { denied: result.denied, rows: result.deniedRows.length, failed: result.failed.length };
+    const counted = { denied: result.denied, rows: result.deniedRows.length, failed: result.failed.length, unasked: result.unasked };
     let findings = parsed.findings;
     if (judged.status === 'truncated') {
       // The last finding of a cut answer was cut mid-way
@@ -1602,6 +1658,7 @@ function runReview(params) {
         result.denied = counted.denied;
         result.deniedRows.length = counted.rows;
         result.failed.length = counted.failed;
+        result.unasked = counted.unasked;
         return 'stopped';
       }
       anchored.unlocated = kept.filter(draft => !draft.located).length;
@@ -1620,6 +1677,13 @@ function runReview(params) {
   }
 
   async function work() {
+    if (typeof params.prepare === 'function') {
+      try {
+        await params.prepare();
+      } catch (error) {
+        // Without the base forms the request is built by the prefix rule
+      }
+    }
     const plan = planReview({ check, text, range, note, build, deps, noAIMessage, ledger: params.ledger, measure: params.measure });
     result.measure = plan.measure;
     if (plan.blocked) {
@@ -1748,6 +1812,8 @@ module.exports = {
   hasBackground,
   deniesItself,
   confirmTask,
+  confirmRules,
+  confirms,
   parseVerdicts,
   nameEntries,
   resolveSource,

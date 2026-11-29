@@ -234,7 +234,7 @@ describe('findTermMatches', () => {
   test('an empty list has a null pattern and finds nothing', () => {
     for (const list of [[], undefined, null, ['...', '']]) {
       const compiled = compileTerms(list);
-      expect(compiled).toEqual({ terms: [], pattern: null, sticky: null });
+      expect(compiled).toEqual({ terms: [], pattern: null, sticky: null, parts: [], rank: [] });
       expect(findTermMatches('Mari tuli.', compiled)).toEqual([]);
     }
     expect(findTermMatches('', compileTerms(['Mari']))).toEqual([]);
@@ -298,5 +298,176 @@ describe('countTerms', () => {
     expect(countTerms('', ['hehku'])).toEqual([{ term: 'hehku', count: 0 }]);
     expect(countTerms(undefined, ['hehku'])).toEqual([{ term: 'hehku', count: 0 }]);
     expect(countTerms('hehku', [])).toEqual([]);
+  });
+});
+
+// Long-manuscript stage P6: with Voikko's base forms a term matches the words that share a base form with it.
+// The table is built from what the build machine's voikkospell answered (test/fixtures/voikko-baseforms.json).
+describe('with a lemma table (Voikko\'s base forms)', () => {
+  const { buildLemmaTable, lemmaIndex } = require('../../src/services/language/lemmas');
+  const TABLE = buildLemmaTable(require('../fixtures/voikko-baseforms.json'));
+  const withTable = (terms, text, options) => found(terms, text, { lemmas: TABLE, ...options });
+  const DIAERESIS = '̈';
+
+  test('a name is found in the forms whose stem changes, with no stem given as an alias', () => {
+    const text = 'Pekan vene oli laiturissa. Anna antoi avaimen Pekalle ja katsoi Pekkaa. Pekkakin nauroi, Pekka.';
+    expect(withTable(['Pekka'], text)).toEqual(['Pekan', 'Pekalle', 'Pekkaa', 'Pekkakin', 'Pekka']);
+    // Without a table: the prefix rule alone, as before
+    expect(found(['Pekka'], text)).toEqual(['Pekkaa', 'Pekkakin', 'Pekka']);
+    expect(withTable(['Marketta'], 'Marketan keppi. Hän vei sen Marketalle.')).toEqual(['Marketan', 'Marketalle']);
+    expect(withTable(['talo'], 'Talossa oli hiljaista. Hän meni taloon ja katsoi talon ikkunoita, kaikkia taloja.')).toEqual(['Talossa', 'taloon', 'talon', 'taloja']);
+    expect(withTable(['Äiti', 'Öljymäki', 'yö'], 'Äidin ääni kuului Öljymäellä koko yön. – Äiti!')).toEqual(['Äidin', 'Öljymäellä', 'yön', 'Äiti']);
+  });
+
+  test('the place of a hit is its place in the text, also after ä and ö and when a letter is decomposed', () => {
+    const text = `Yöllä A${DIAERESIS}idin ja Pekan talo paloi.`;
+    const matches = findTermMatches(text, compileTerms(['Äiti', 'Pekka']), { lemmas: TABLE });
+    expect(matches.map(match => [text.slice(match.start, match.end), match.term])).toEqual([[`A${DIAERESIS}idin`, 0], ['Pekan', 1]]);
+    expect(matches[0]).toEqual({ start: 6, end: 12, text: `A${DIAERESIS}idin`, term: 0 });
+  });
+
+  test('a word that only begins like the term is another word, when Voikko knows both', () => {
+    const text = 'Pekkasen talouden talonmies ja Mariannen sisko asuivat Annankadulla. Pekka, Anna, Mari ja talo.';
+    const terms = ['Pekka', 'Anna', 'Mari', 'talo'];
+    expect(found(terms, text)).toEqual(['Pekkasen', 'talouden', 'talonmies', 'Mariannen', 'Annankadulla', 'Pekka', 'Anna', 'Mari', 'talo']);
+    expect(withTable(terms, text)).toEqual(['Pekka', 'Anna', 'Mari', 'talo']);
+    // lemmaVeto false keeps what the prefix rule finds and adds the base-form hits
+    expect(withTable(['Pekka', 'talo'], 'Pekkasen talo ja Pekan talossa.', { lemmaVeto: false })).toEqual(['Pekkasen', 'talo', 'Pekan', 'talossa']);
+    expect(withTable(['Pekka', 'talo'], 'Pekkasen talo ja Pekan talossa.')).toEqual(['talo', 'Pekan', 'talossa']);
+  });
+
+  test('a term written in its base form is that word alone: the name Anna is not the verb antaa', () => {
+    const text = 'Antoi Annalle avaimen. Annan kirja. Hän antoi sen Annaa katsomatta.';
+    expect(withTable(['Anna'], text)).toEqual(['Annalle', 'Annan', 'Annaa']);
+  });
+
+  test('an invented name, and a stem given as an alias, are matched by their beginning as before', () => {
+    const text = 'Zorblaxin laiva nousi. Zorblax katsoi Pekan avaimeen.';
+    expect(withTable(['Zorblax'], text)).toEqual(['Zorblaxin', 'Zorblax']);
+    // The stems of the old way keep working beside the name
+    expect(withTable(['Pekka', 'Peka'], 'Pekan ja Pekalle ja Pekkaa.')).toEqual(['Pekan', 'Pekalle', 'Pekkaa']);
+    expect(withTable(['Peka'], 'Pekan ja Pekalle ja Pekkaa.')).toEqual(['Pekan', 'Pekalle']);
+    expect(withTable(['avaime'], 'Hän otti avaimen.')).toEqual(['avaimen']);
+    // A word of the text Voikko does not know falls back too: the prefix decides
+    expect(withTable(['talo'], 'Hän asui talosssa.')).toEqual(['talosssa']);
+    // A word the table was never given (typed after the last analysis)
+    expect(withTable(['kissa'], 'Kissalle ja kissan.')).toEqual(['Kissalle', 'kissan']);
+  });
+
+  test('a capital that opens the term must open the word; a small letter matches both', () => {
+    expect(withTable(['Virta'], 'Anna Virran talo. Hän ui virran mukana Virralle.')).toEqual(['Virran', 'Virralle']);
+    expect(withTable(['virta'], 'Anna Virran talo. Hän ui virran mukana.')).toEqual(['Virran', 'virran']);
+    expect(withTable(['talo'], 'Talossa ja talossa.')).toEqual(['Talossa', 'talossa']);
+    expect(withTable(['Äiti'], 'äidin ja Äidin')).toEqual(['Äidin']);
+  });
+
+  test('a name of several words matches word by word, on one line with spaces between', () => {
+    expect(withTable(['Anna Virta'], 'Anna Virran talo ja Annan Virralle tullut kirje. Anna Virta.')).toEqual(['Anna Virran', 'Annan Virralle', 'Anna Virta']);
+    expect(found(['Anna Virta'], 'Anna Virran talo. Anna Virta.')).toEqual(['Anna Virta']);
+    expect(withTable(['Pekka Aaltonen'], 'Pekka Aaltosen auto, Pekka Aaltoselle.')).toEqual(['Pekka Aaltosen', 'Pekka Aaltoselle']);
+    // Not over a comma, a line break or another word
+    expect(withTable(['Anna Virta'], 'Anna, Virran talo.\nAnna\nVirran talo. Anna ja Virran talo.')).toEqual([]);
+    // One word of the name alone is not the name
+    expect(withTable(['Anna Virta'], 'Annalle tuli kirje.')).toEqual([]);
+    // A word of the name that Voikko does not know is read by its beginning, the others by their base forms,
+    // whichever word it is (review of the stage, C-01: the first word used to be the only way in)
+    expect(withTable(['Zorblax Virta'], 'Zorblaxin Virran laiva.')).toEqual(['Zorblaxin Virran']);
+    expect(withTable(['Anna Zorblax'], 'Annan Zorblaxin laiva.')).toEqual(['Annan Zorblaxin']);
+  });
+
+  test('a first name Voikko does not know and a Finnish surname: the surname is found in the forms whose stem changes (C-01)', () => {
+    // voikkospell: "W: Dmitri", Korhosen → Korhonen
+    const text = 'Tapasin Dmitri Korhosen. Dmitrin Korhoselle antama kirja. Dmitri Korhonen itse. Dmitri Virtasen talo.';
+    expect(withTable(['Dmitri Korhonen'], text)).toEqual(['Dmitri Korhosen', 'Dmitrin Korhoselle', 'Dmitri Korhonen']);
+    // Without a table the prefix rule alone, as before
+    expect(found(['Dmitri Korhonen'], text)).toEqual(['Dmitri Korhonen']);
+    // The capital of the unknown word is still asked for, and the words still stand on one line with spaces between
+    expect(withTable(['Dmitri Korhonen'], 'dmitri Korhosen ja Dmitri, Korhosen ja Dmitri\nKorhosen.')).toEqual([]);
+    // Another surname after the unknown first name is not the name
+    expect(withTable(['Dmitri Korhonen'], 'Dmitri Virtasen talo.')).toEqual([]);
+    // lemmaVeto false (Nimen kirjoitusasu) finds the same forms
+    expect(withTable(['Dmitri Korhonen'], 'Tapasin Dmitri Korhosen.', { lemmaVeto: false })).toEqual(['Dmitri Korhosen']);
+  });
+
+  test('a hit that is taken away gives its place to the shorter term the expression would have tried next (C-02)', () => {
+    // "Zorblax Virtanen" begins like the longer name and is another one: the alias of one word still stands there
+    const terms = compileTerms(['Zorblax', 'Zorblax Virta']);
+    const text = 'Zorblax Virtanen tuli. Zorblax Virran laiva.';
+    expect(findTermMatches(text, terms, { lemmas: TABLE }).map(match => [match.text, match.term])).toEqual([['Zorblax', 0], ['Zorblax Virran', 1]]);
+    // As with a short term Voikko knows
+    expect(withTable(['Mari', 'Mari Virta'], 'Mari Virtanen tuli.')).toEqual(['Mari']);
+    // The words the long hit covered are read again: a term that begins inside it is found
+    expect(withTable(['Zorblax Virta', 'Virtanen'], 'Zorblax Virtanen tuli.')).toEqual(['Virtanen']);
+    // A shorter term that is itself another word there is taken away too, and nothing is left
+    expect(withTable(['Pekka', 'Pekka Aalto'], 'Pekkasen Aaltonen.')).toEqual([]);
+    // Without a table the long term has the place, as before
+    expect(findTermMatches(text, terms).map(match => [match.text, match.term])).toEqual([['Zorblax Virtanen', 1], ['Zorblax', 0]]);
+  });
+
+  test('a name Voikko knows as a name is the name: the common word written the same way is another word (A-03)', () => {
+    // voikkospell: Onnen → onni; Onnin, Onnille → Onni, onni; Helmen → helmi; Helmin → Helmi, helmi
+    const text = 'Onnen hetki oli lyhyt. Onnin takki oli märkä, ja onnea toivotettiin Onnille. Helmen sai Helmi, ja Helmin sormus kiilsi. Onni!';
+    expect(withTable(['Onni', 'Helmi'], text)).toEqual(['Onnin', 'Onnille', 'Helmi', 'Helmin', 'Onni']);
+    // The prefix rule never found these, so nothing it finds is lost
+    expect(found(['Onni', 'Helmi'], text)).toEqual(['Onnin', 'Onnille', 'Helmi', 'Helmin', 'Onni']);
+    // The common word, written small, finds every form in both cases, the name's too
+    expect(withTable(['onni'], 'Onnen hetki. Onnin takki ja onnea.')).toEqual(['Onnen', 'Onnin', 'onnea']);
+    // Tuulen is the wind's, Tuuli (Voikko: tuuli, tulla, Tuuli) can be the name
+    expect(withTable(['Tuuli'], 'Tuulen suunta kääntyi. Tuuli nauroi.')).toEqual(['Tuuli']);
+    // A name Voikko knows only as a common word (äiti, kuuranta) is compared as before
+    expect(withTable(['Äiti', 'Kuuranta'], 'Äidin talo Kuurannassa.')).toEqual(['Äidin', 'Kuurannassa']);
+    // An alias in another form means the name too: Annan is Anna, not antaa
+    expect(withTable(['Annan'], 'Antoi Annalle avaimen.')).toEqual(['Annalle']);
+  });
+
+  test('where Voikko gives a word both a name and a common word, the way it is written decides (A-07)', () => {
+    // Anna → antaa, Anna; annoin → antaa, anto, Anna
+    const text = 'Anna antoi kirjan. Pekka ja Anna tulivat, ja Annan piti antaa se. Minä annoin sen.';
+    // In the middle of a sentence a capital is a name; at its start it may be either; a small letter is no name
+    expect(withTable(['antaa'], text)).toEqual(['Anna', 'antoi', 'antaa', 'annoin']);
+    expect(withTable(['anna'], 'Annoin kirjan Annalle. Minä annoin sen. – Anna se tänne, anna nyt! Pekka ja Anna.')).toEqual(['Annoin', 'Annalle', 'Anna', 'anna', 'Anna']);
+    // After a comma, a quotation mark or a dash inside the sentence the word is still in the middle of it
+    expect(withTable(['antaa'], '”Tule”, Anna sanoi. Pekka – Anna oli jo mennyt – jäi. Hän (Anna) tuli.')).toEqual([]);
+    // After a colon and at the start of a line of dialogue it opens a sentence
+    expect(withTable(['antaa'], 'Hän sanoi: ”Anna se.”\n– Anna jo!')).toEqual(['Anna', 'Anna']);
+  });
+
+  test('where two terms claim the same words, the one the expression would try first stands, and nothing overlaps', () => {
+    const text = 'Pekka Aaltosen talo ja Pekan talo.';
+    const matches = findTermMatches(text, compileTerms(['Pekka', 'Pekka Aaltonen', 'talo']), { lemmas: TABLE });
+    expect(matches.map(match => [match.text, match.term])).toEqual([['Pekka Aaltosen', 1], ['talo', 2], ['Pekan', 0], ['talo', 2]]);
+    for (let i = 1; i < matches.length; i++) expect(matches[i].start).toBeGreaterThanOrEqual(matches[i - 1].end);
+  });
+
+  test('a quoted item is that exact word, and the exclude list and the skipped ranges mean what they meant', () => {
+    expect(withTable(['”Pekka”'], 'Pekan ja Pekka ja Pekkaa.')).toEqual(['Pekka']);
+    expect(withTable(['”talo”', 'vene'], 'Talossa on talo ja veneellä vene.')).toEqual(['talo', 'veneellä', 'vene']);
+    // Marianne is, for Voikko, also a form of Mari: the exclusion is what takes it out
+    expect(withTable(['Mari'], 'Mari, Marin, Marille ja Marianne.')).toEqual(['Mari', 'Marin', 'Marille', 'Marianne']);
+    expect(withTable(['Mari'], 'Mari, Marin, Marille ja Marianne.', { exclude: compileTerms(['Marianne']) })).toEqual(['Mari', 'Marin', 'Marille']);
+    // An exclusion is read by the prefix rule: it also takes a base-form hit that begins with it
+    expect(withTable(['Pekka'], 'Pekan ja Pekalle.', { exclude: compileTerms(['”Pekan”']) })).toEqual(['Pekalle']);
+    const text = 'Pekan vene. [TODO: kysy Pekalta] Pekalle.';
+    expect(withTable(['Pekka'], text, { skip: todoRanges(text) })).toEqual(['Pekan', 'Pekalle']);
+  });
+
+  test('a term with a mark other than a letter in it is matched by the prefix rule alone', () => {
+    expect(withTable(['Marja-Liisa'], 'Marja-Liisan talo ja Marja-Liisa.')).toEqual(['Marja-Liisan', 'Marja-Liisa']);
+    expect(withTable(['C++'], 'C++ on kieli.')).toEqual(['C++']);
+    expect(withTable(['EU'], 'EU:n ja EU.')).toEqual(['EU:n', 'EU']);
+  });
+
+  test('an index of the text made beforehand gives the same hits as the table, and an empty table changes nothing', () => {
+    const text = 'Pekan talo ja Marketan vene. Pekkolan talouden kirjat.';
+    const terms = compileTerms(['Pekka', 'Marketta', 'talo']);
+    const index = lemmaIndex(text, TABLE);
+    expect(findTermMatches(text, terms, { lemmas: index })).toEqual(findTermMatches(text, terms, { lemmas: TABLE }));
+    expect(findTermMatches(text, terms, { lemmas: new Map() })).toEqual(findTermMatches(text, terms));
+    expect(findTermMatches(text, terms, { lemmas: null })).toEqual(findTermMatches(text, terms));
+    expect(findTermMatches('', terms, { lemmas: TABLE })).toEqual([]);
+  });
+
+  test('the avoid list is counted without a table: countTerms is as it was', () => {
+    expect(countTerms('Talouden talo ja talossa.', ['talo'])).toEqual([{ term: 'talo', count: 3 }]);
   });
 });

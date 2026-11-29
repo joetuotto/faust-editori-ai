@@ -129,8 +129,32 @@ describe('Tarkistus: what a Jatkuvuus run was compared with, what it left out, a
   test('a row that was taken back when the model was asked again is marked in the list', () => {
     expect(panel).toContain("deniedSecond: 'Malli perui tämän, kun siltä kysyttiin kohdasta uudelleen.',");
     expect(panel).toContain("row.second && e('div', null, TEXT.deniedSecond))))));");
+    // The mark travels with the row in the run's record (ruling K-3 of stage P5: the rows are stored, findings.js
+    // deniedRowsOf), and the controller reads the list from the record, not from the session
     const controller = read('src/services/review/reviewController.js');
-    expect(controller).toContain("...(row.second === true ? { second: true } : null)");
+    expect(controller).toContain('const denied = record ? deniedRowsOf(record.deniedRows) : [];');
+    expect(controller).not.toContain('const denials = new Map();');
+    const findings = read('src/services/review/findings.js');
+    expect(findings).toContain("rows.push(row.second === true ? { quote, note, second: true } : { quote, note });");
+    expect(findings).toContain('if (deniedRows.length > 0) more.deniedRows = deniedRows;');
+  });
+
+  // Ruling K-4 of stage P5: Näytä kehote shows the rules of the second request under the first
+  test('the prompt view of the Jatkuvuus check shows the second request\'s rules under the first', () => {
+    expect(panel).toContain("import { confirms, confirmTask, confirmRules } from '../services/ai/reviewPass.js';");
+    expect(panel).toContain('const asksTwice = !isLocal && confirms(check);');
+    expect(panel).toContain('followUp: secondRules ? { label: CONFIRM_TEXT.label, hint: CONFIRM_TEXT.hint, text: secondRules } : undefined,');
+    const row = read('src/components/ContextRow.js');
+    expect(row).toContain('export function PromptDialog({ open, built, promptText, systemAsUser, sent, followUp, onClose }) {');
+    expect(row).toContain("followUp && typeof followUp.text === 'string' && followUp.text !== '' && e(Field, { label: followUp.label, hint: followUp.hint },");
+    expect(row).toContain('const dialog = e(PromptDialog, { open: showPrompt, built, promptText, systemAsUser, sent, followUp, onClose: () => setShowPrompt(false) });');
+  });
+
+  // Ruling K-1 of stage P5: the row says how many confirmed entries were left out when the list did not fit
+  test('the row of Mitä malli näkee says how many entries of Jatkuvuuskirja did not fit', () => {
+    const row = read('src/components/ContextRow.js');
+    expect(row).toContain("part.id === 'ledger' && part.leftOut > 0 && !off &&");
+    expect(row).toContain("e('div', { className: 'faust-field__hint' }, MESSAGES.ledgerLeftOut(part.leftOut))");
   });
 
   test('the slow run\'s progress line counts its minutes, in the chapter it runs in and in the others', () => {

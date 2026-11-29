@@ -29,6 +29,11 @@
  * it came from is hidden. onToggleLedger() shows or closes Jatkuvuuskirja in the right column (the
  * button of the section's head, long-manuscript stage P4); ledgerOpen says whether it is shown.
  *
+ * Mentions are counted by Voikko's base forms when Voikko is installed (long-manuscript stage P6): Pekan and
+ * Pekalle count for the entry Pekka with no stem given as an alias. The switch `Tunnista taivutusmuodot
+ * Voikolla` stands at the foot of the section; without Voikko it is disabled and says `Vaatii Voikon.`
+ * The tables come from the app's lemma cache (useLemmas.js); nothing here asks Voikko anything.
+ *
  * Every rule (matching, selection, migration, the research copy) is in src/services/story/codex.js
  * and src/editor/termMatch.js, which Jest tests; this file only draws them. Composition of reconcile
  * R-44, R-84 and visual foundations entries VF-25 and VF-40: ui.js components and the classes of
@@ -46,6 +51,10 @@ import {
   pendingLegacy, migrateLegacy, entryFromResearchNote, findBySource
 } from '../services/story/codex.js';
 import { parseTermList, formatTermList } from '../editor/termMatch.js';
+import { flatChapters, findChapter } from '../services/project/chapterTimes.js';
+import { LEMMA_CACHE } from '../services/language/lemmaCache.js';
+import { useLemmas } from './useLemmas.js';
+import { useSetting } from './useSetting.js';
 
 const { createElement: e, Fragment, useState, useEffect, useLayoutEffect, useMemo, useRef } = React;
 
@@ -72,6 +81,17 @@ const STATE_HINTS = {
 // Slice A alone (mentionsEnabled false): "Kun mainitaan" cannot be told from "Vain käsin" yet
 const MENTIONED_SLICE_A = 'Mainintoja ei vielä tunnisteta. Toimii nyt kuten Vain käsin.';
 
+// How mentions are found, in the words of each way (stage P6): by the beginning of a word, or by Voikko's base forms
+const FORMS_TEXT = Object.freeze({
+  setting: 'Tunnista taivutusmuodot Voikolla',
+  settingHint: 'Pekka löytää myös muodot Pekan ja Pekalle. Sana, jota Voikko ei tunne, lasketaan sanan alusta.',
+  needsVoikko: 'Vaatii Voikon.',
+  aliasPrefix: 'Pilkulla erotettuna. Osuma lasketaan sanan alusta: Mari löytää myös muodot Maria ja Marin. Jos sanan alku muuttuu taivutettaessa, lisää vartalo: Pekka → Peka (Pekan, Pekalle).',
+  aliasVoikko: 'Pilkulla erotettuna. Voikko tunnistaa taivutusmuodot, joten vartaloa ei tarvitse lisätä: Pekka löytää myös muodot Pekan ja Pekalle. Keksitty nimi lasketaan sanan alusta: lisää sille vartalo, jos sanan alku muuttuu taivutettaessa.',
+  nonePrefix: 'Ei mainintoja. Jos nimen alku muuttuu taivutettaessa, lisää vartalo aliaksiin.',
+  noneVoikko: 'Ei mainintoja. Jos nimi on keksitty ja sen alku muuttuu taivutettaessa, lisää vartalo aliaksiin.'
+});
+
 // The sigils of menu spec A.2 for the three kinds that have one (sol, terra, lemniscate)
 const TYPE_SIGILS = { hahmo: 'sol', paikka: 'terra', juonilanka: 'lemniscate' };
 const EMPTY_DESCRIPTION = 'Kuvaus on tyhjä, joten kohteesta ei lähetetä mitään.';
@@ -91,22 +111,39 @@ const stateOf = (entry) => (STATES.includes(entry.state) ? entry.state : 'mentio
 // rescans the open chapter only
 // ---------------------------------------------------------------------------
 
-function useMentionCounts(chapters, entries, enabled) {
+// lemmas: the result of useLemmas. With a table the chapters are counted by Voikko's base forms; a chapter is
+// counted again only when its own analysis changed (the cache's stamp), so a table that grows for the chapter
+// being written does not rescan the book
+function useMentionCounts(structure, entries, enabled, lemmas) {
   const cacheRef = useRef(new Map());
   const firstRef = useRef(true);
   const [result, setResult] = useState(null);
+  const table = lemmas ? lemmas.table : null;
+  const stamp = lemmas ? lemmas.stamp : null;
+  const version = lemmas ? lemmas.version : 0;
 
   useEffect(() => {
     if (!enabled) {
       setResult(null);
       return undefined;
     }
-    const run = () => setResult(countMentions(chapters, entries, { cache: cacheRef.current }));
+    // Every chapter of the tree: a chapter under another chapter is counted too. The table is read when the
+    // count runs, with the stamps: the count waits for a pause, and a table that grew meanwhile (a chapter's
+    // batch landed between this render and the count) would otherwise be kept under the stamp of the newer
+    // one, and the chapter's count would stay at what the older table gave (fix round 1 of stage P6–P7: a
+    // book opened after another showed the prefix rule's count for its new chapter until the chapter was edited)
+    const run = () => {
+      const now = table && lemmas && typeof lemmas.tableNow === 'function' ? lemmas.tableNow() : table;
+      setResult(countMentions(flatChapters(structure), entries, {
+        cache: cacheRef.current,
+        ...(now ? { lemmas: now, lemmaStamp: stamp } : null)
+      }));
+    };
     // The first count comes at once; after it the counters wait for a pause in typing
     const timer = setTimeout(run, firstRef.current ? 0 : COUNT_DELAY);
     firstRef.current = false;
     return () => clearTimeout(timer);
-  }, [chapters, entries, enabled]);
+  }, [structure, entries, enabled, table, version]);
 
   return result;
 }
@@ -158,7 +195,7 @@ const isBlank = (draft) => !draft.name.trim() && !draft.aliases.trim() && !draft
   && !draft.description.trim() && !draft.notes.trim();
 
 function CodexSheet({
-  entry, isNew, project, folder, mentionsEnabled, mentions, activeChapterId, activeText, prepared,
+  entry, isNew, project, folder, mentionsEnabled, mentions, activeChapterId, activeText, prepared, lemmaTable,
   onPatch, onRemove, onClose, onShowMentions, askConfirm, onDirty, apiRef
 }) {
   const [draft, setDraft] = useState(() => draftOf(entry));
@@ -267,7 +304,8 @@ function CodexSheet({
   };
 
   const showHere = () => {
-    const ranges = matchPrepared(activeText, prepared).matches
+    // The same matching as the counts: with Voikko's base forms when the app has them
+    const ranges = matchPrepared(activeText, prepared, lemmaTable ? { lemmas: lemmaTable } : undefined).matches
       .filter(match => match.entryId === entry.id)
       .map(match => ({ start: match.start, end: match.end }));
     if (!ranges.length) return;
@@ -308,7 +346,7 @@ function CodexSheet({
     e('div', { className: 'faust-meta' },
       `Mainintoja: tässä luvussa ${formatCount(here)} · koko käsikirjoituksessa ${formatCount(total)}`),
     total === 0
-      ? e('div', { className: 'faust-field__hint' }, 'Ei mainintoja. Jos nimen alku muuttuu taivutettaessa, lisää vartalo aliaksiin.')
+      ? e('div', { className: 'faust-field__hint' }, lemmaTable ? FORMS_TEXT.noneVoikko : FORMS_TEXT.nonePrefix)
       : e(Fragment, null,
           e('div', { className: 'faust-label' }, 'Osuneet muodot'),
           forms.map(({ form, count: n }) => e('div', { key: form, className: 'faust-kv' },
@@ -351,8 +389,7 @@ function CodexSheet({
         onChange: (ev) => choose({ type: ev.target.value })
       }, typeChoices.map(type => e('option', { key: type, value: type }, TYPE_LABELS[type] || type)))),
       field('Nimi', input('name', nameRef)),
-      field('Aliakset ja sanavartalot', input('aliases'),
-        'Pilkulla erotettuna. Osuma lasketaan sanan alusta: Mari löytää myös muodot Maria ja Marin. Jos sanan alku muuttuu taivutettaessa, lisää vartalo: Pekka → Peka (Pekan, Pekalle).'),
+      field('Aliakset ja sanavartalot', input('aliases'), lemmaTable ? FORMS_TEXT.aliasVoikko : FORMS_TEXT.aliasPrefix),
       field('Älä laske näitä', input('exclude', excludeRef),
         'Sanat, jotka alkavat samoin mutta tarkoittavat muuta, esimerkiksi Marianne.'),
       // An entry that has no name yet has nothing wrong with it: the same sentence is the field's hint
@@ -400,9 +437,11 @@ export function CodexPanel({
   mentionsEnabled = true, isCurrent, onDirty, draftsRef, focusMode = false, focusEditor, ledgerOpen = false, onToggleLedger
 }) {
   const entries = listOf(project.codex);
-  const chapters = listOf(project.structure);
   const kind = projectKind(project);
   const folder = folderOf(project);
+  // Voikko's base forms (stage P6) and their switch: on unless the author switched it off; without Voikko off
+  const lemmas = useLemmas();
+  const [formsOn, setFormsOn] = useSetting(LEMMA_CACHE.SETTING_KEY, true);
 
   const [filter, setFilter] = useState('');
   const [open, setOpen] = useState(null);          // { id, isNew, entry (a new one), returnTo }
@@ -430,7 +469,7 @@ export function CodexPanel({
   };
 
   const prepared = useMemo(() => prepareEntries(entries), [entries]);
-  const mentions = useMentionCounts(chapters, entries, mentionsEnabled);
+  const mentions = useMentionCounts(project.structure, entries, mentionsEnabled, lemmas);
 
   const pending = useMemo(
     () => pendingLegacy(project),
@@ -603,7 +642,21 @@ export function CodexPanel({
     })
   )), [groups, openId, totals, mentionsEnabled]);
 
-  const activeChapter = chapters.find(chapter => isRecord(chapter) && chapter.id === activeChapterId) || null;
+  // By its id wherever it stands in the tree
+  const activeChapter = findChapter(project.structure, activeChapterId);
+  // The switch of base forms, with its reason while Voikko is missing (menu spec B.8). Not drawn before the
+  // question whether Voikko is there has been answered: a switch that flips by itself would be worse than none
+  const formsSwitch = mentionsEnabled && lemmas.known && e('div', { className: 'faust-codex__forms', style: { marginTop: 'var(--sp-2)' } },
+    e('label', { className: 'faust-check', title: lemmas.available ? undefined : FORMS_TEXT.needsVoikko },
+      e('input', {
+        type: 'checkbox',
+        checked: lemmas.available && formsOn !== false,
+        disabled: !lemmas.available,
+        onChange: (ev) => setFormsOn(ev.target.checked)
+      }),
+      FORMS_TEXT.setting),
+    // Under the switch, in the column's own width: what it does, or why it cannot be switched on
+    e('div', { className: 'faust-field__hint' }, lemmas.available ? FORMS_TEXT.settingHint : FORMS_TEXT.needsVoikko));
 
   return e(Section, {
     className: 'faust-codex',
@@ -640,6 +693,7 @@ export function CodexPanel({
       className: 'faust-btn faust-btn--block faust-btn--sm faust-codex__add',
       onClick: addEntry
     }, '+ Uusi kohde…'),
+    formsSwitch,
     openEntry && e(CodexSheet, {
       key: openEntry.id,
       entry: openEntry,
@@ -651,6 +705,7 @@ export function CodexPanel({
       activeChapterId,
       activeText: activeChapter && typeof activeChapter.content === 'string' ? activeChapter.content : '',
       prepared,
+      lemmaTable: lemmas.table,
       onPatch: patchOpen(openEntry.id, open.isNew ? open.entry : null),
       onRemove: removeOpen,
       onClose: closeSheet,

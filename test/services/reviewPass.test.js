@@ -9,7 +9,7 @@ const {
   REVIEW, LABELS, NONE_MARKERS, SEVERITY_WORDS,
   buildReviewTask, renderReviewRequest, selectReviewLines, planBatches, planReview,
   parseFindings, judgeBatch, anchorQuote, anchorFindings,
-  contextSources, ledgerSources, ledgerReference, hasBackground, deniesItself, confirmTask, parseVerdicts, nameEntries, resolveSource, anchorReference,
+  contextSources, ledgerSources, ledgerReference, hasBackground, deniesItself, confirmTask, confirmRules, confirms, parseVerdicts, nameEntries, resolveSource, anchorReference,
   fixChanges, runReview
 } = RP;
 
@@ -3441,6 +3441,30 @@ describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
     for (const note of ['Ikä on ristiriidassa K3:n kanssa. Muuta ristiriitaa ei ole.', 'Tässä ristiriitaa ei ole vähäisenä pidettävä.']) {
       expect(deniesItself({ note })).toBe(false);
     }
+    // Ruling K-5 at the close of stage P5: two forms the filter dropped although the note says what is wrong (the
+    // verifier's constructions). The Tarkennus goes on to another entry and holds it against the text; "vaan"
+    // names what the passage is in contradiction with instead. Both are findings.
+    for (const note of [
+      'Tämä ei ole ristiriita K3:n kanssa. Tarkennus: K5:n mukaan ranne oli vasen, tekstissä oikea.',
+      'Kohta ei ole ristiriidassa sen kanssa, että Pekka kertoi asiasta, vaan sen kanssa, milloin.',
+      // The same two shapes in other words: another entry named, an entry held against the text, "vaan" to another thing
+      'Kohta ei kuitenkaan ole ristiriita K11:n kanssa. Tarkennus: K4 sanoo, että avain on Annalla.',
+      'Tämä ei ole ristiriita kirjauksen K3 kanssa. Tarkennus: kirjauksen mukaan Marketta on 71-vuotias, mutta tekstissä hän on 68.',
+      'Päivä ei ole ristiriidassa K2:n kanssa, vaan K7:n kanssa.',
+      'Tämä ei ole ristiriita iän kanssa, vaan ristiriita silmien värin kanssa.'
+    ]) {
+      expect(deniesItself({ note })).toBe(false);
+    }
+    // What stays a denial: the Tarkennus is about the entry the verdict named, or is the verdict again with its
+    // reason; and "vaan" that names nothing the passage contradicts
+    for (const note of [
+      'Kohta ei kuitenkaan ole ristiriita K11:n kanssa. Tarkennus: K11 koskee aiempaa hetkeä, ei tätä kohtausta.',
+      'Tämä ei ole ristiriita K3:n kanssa. Tarkennus: ristiriitaa ei ole, koska kirjaus K1 kertoo tiistaista ja teksti torstaista.',
+      'Tämä ei ole ristiriita, vaan tarkennus.',
+      'Kohta ei ole ristiriidassa K2:n kanssa, vaan täydentää sitä.'
+    ]) {
+      expect(deniesItself({ note })).toBe(true);
+    }
     // Review of stage P5, C-02: the rule had a free word between "ole" and "ristiriita", read the last sentence
     // whatever stood before it, and took a condition for a conclusion. The first three are findings; the fourth
     // leaves the matter open, and the author decides
@@ -3858,7 +3882,9 @@ describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
       const [first, second] = request.mock.calls.map(call => call[0]);
       // The second request: without reasoning, short, under the run's id, and named in the usage log
       expect(second).toMatchObject({ thinking: 'off', temperature: 0, maxTokens: REVIEW.CONFIRM_ANSWER_TOKENS + REVIEW.QUIET_REASONING_TOKENS });
-      expect(second.meta).toEqual({ action: 'review', actionLabel: 'Tarkistus: Jatkuvuus (varmistus)', instruction: '', chapterId: 'c1', runId: first.meta.runId });
+      // aside: the run does not depend on this request (ruling K-2: its failure is not the run's outcome in the usage log)
+      expect(second.meta).toEqual({ action: 'review', actionLabel: 'Tarkistus: Jatkuvuus (varmistus)', instruction: '', chapterId: 'c1', runId: first.meta.runId, aside: true });
+      expect(first.meta.aside).toBeUndefined();
       // It carries the same text and the three rows, and none of the first request's rules or ids
       expect(payloadOf(second)).toBe(payloadOf(first));
       expect(second.system).toContain('Toinen lukija on merkinnyt');
@@ -3889,37 +3915,78 @@ describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
       expect(result.deniedRows.map(row => row.second === true)).toEqual([false, true, true, true]);
     });
 
-    test('only a plain EI RISTIRIITAA takes a row away: an answer that cannot be read, fails or is refused leaves the rows as they were', async () => {
-      const kept = async (second) => {
+    // Ruling K-2 at the close of stage P5: the run counts the rows that were to be asked again and could not be
+    // (`unasked`), so that the tab can say that they are shown as the model first listed them
+    test('only a plain EI RISTIRIITAA takes a row away: an answer that cannot be read, fails or is refused leaves the rows as they were, and the run says so', async () => {
+      const kept = async (second, unasked) => {
         const request = twice(second);
         const result = await run('', { request }).done;
         expect(request).toHaveBeenCalledTimes(2);
-        expect(result).toMatchObject({ outcome: 'ok', denied: 0, withdrawn: 0, deniedRows: [], failed: [] });
+        // The run is what its first answer made it: ok, with no failed part
+        expect(result).toMatchObject({ outcome: 'ok', denied: 0, withdrawn: 0, deniedRows: [], failed: [], unasked });
         expect(result.drafts).toHaveLength(3);
       };
-      await kept('En osaa sanoa.');
-      await kept('');
-      await kept('1: vaikea sanoa\n2: ehkä\n3: RISTIRIITA');
+      // No readable answer about any row: none of the three was asked again in effect
+      await kept('En osaa sanoa.', 3);
+      await kept('', 3);
       // A bare EI is not the verdict that was asked for
-      await kept('1: EI\n2: EI\n3: EI');
-      await kept(failure('http_502', 'Yhdyskäytävä ei vastannut (502).'));
-      await kept(answer('', { refused: true }));
-      await kept(undefined);
+      await kept('1: EI\n2: EI\n3: EI', 3);
+      await kept(failure('http_502', 'Yhdyskäytävä ei vastannut (502).'), 3);
+      await kept(answer('', { refused: true }), 3);
+      await kept(undefined, 3);
+      // One row answered: the question was answered, and the rows without a verdict stay as they are
+      await kept('1: vaikea sanoa\n2: ehkä\n3: RISTIRIITA', 0);
       // A row the answer leaves out stays; the others are decided
       const some = await run('', { request: twice('2: EI RISTIRIITAA') }).done;
       expect(some.drafts.map(draft => draft.ref.id)).toEqual(['e-wrist', 'e-letters']);
+      expect(some.unasked).toBe(0);
+      // An answer that was read: nothing is unasked
+      expect((await run('', { request: twice(SECOND) }).done).unasked).toBe(0);
     });
 
-    test('a second request that cannot be built is not sent, and the rows stay', async () => {
+    test('a second request that cannot be built is not sent, the rows stay, and the run says that they were not asked again', async () => {
       for (const state of [{ overBudget: true }, { blocked: 'noAI' }]) {
         const request = twice(SECOND);
         // The probe and the batch are built as before; the second look's own request is the one that does not fit
         const build = fakeBuild((task) => ({ parts: ledgerBuilt(), ...(task.role && task.role.includes('Toinen lukija') ? state : null) }));
         const result = await run('', { request, build }).done;
         expect(request).toHaveBeenCalledTimes(1);
-        expect(result).toMatchObject({ outcome: 'ok', denied: 0, withdrawn: 0 });
+        expect(result).toMatchObject({ outcome: 'ok', denied: 0, withdrawn: 0, unasked: 3 });
         expect(result.drafts).toHaveLength(3);
       }
+    });
+
+    // Ruling K-4: what Näytä kehote shows of the second request is what the request is sent with
+    test('confirmRules gives the second request\'s system text as it is sent, for Näytä kehote', async () => {
+      const shown = confirmRules('fi');
+      expect(shown.rules).toEqual(confirmTask([], []).rules);
+      expect(shown.role).toBe(confirmTask([], []).role);
+      expect(shown.system.split('\n')).toEqual([shown.role, 'Kirjoita ja vastaa suomeksi.', ...shown.rules]);
+      expect(confirmRules('en').system).toContain('Write and answer in English.');
+      expect(confirmRules().system).toBe(shown.system);
+      // The same text the run's own second request carries (the fake builder joins role, language rule and rules)
+      const request = twice(SECOND);
+      await run('', { request }).done;
+      expect(request.mock.calls[1][0].system).toBe(shown.system);
+      // Which checks ask twice: the quick continuity run only
+      expect(confirms(continuity)).toBe(true);
+      expect(confirms(thoroughCheck(continuity))).toBe(false);
+      expect(confirms({ ...continuity, confirm: false })).toBe(false);
+      expect(confirms({ id: 'filler', kind: 'model' })).toBe(false);
+    });
+
+    // Ruling K-5: the verdict a line ends with is read only when the line does not open with the other one
+    test('a line that opens with one verdict and ends by quoting the other is read by the one it opens with', () => {
+      expect(parseVerdicts('1: RISTIRIITA, vaikka väite sanoo EI RISTIRIITAA', 1)).toEqual(['yes']);
+      expect(parseVerdicts('1: EI RISTIRIITAA, vaikka väite sanoo: RISTIRIITA', 1)).toEqual(['no']);
+      expect(parseVerdicts('**1**: **RISTIRIITA** – toinen lukija kirjoitti EI RISTIRIITAA.', 1)).toEqual(['yes']);
+      // The same verdict at both ends, and the usual line that ends with its verdict, read as before
+      expect(parseVerdicts('1: RISTIRIITA: sama ranne, eri puoli RISTIRIITA\n2: eri päivät EI RISTIRIITAA', 2)).toEqual(['yes', 'no']);
+      // A reason that begins with the word in small letters is prose, not a verdict: the end decides
+      expect(parseVerdicts('1: Ristiriita näyttää ilmeiseltä, mutta päivät ovat eri EI RISTIRIITAA', 1)).toEqual(['no']);
+      expect(parseVerdicts('1: ei ristiriitaa väitteessä, mutta ranne on toinen RISTIRIITA', 1)).toEqual(['yes']);
+      // A bare EI at the start is still no verdict
+      expect(parseVerdicts('1: EI, nämä eivät voi molemmat olla totta RISTIRIITA', 1)).toEqual(['yes']);
     });
 
     test('nothing is asked when no row is left, when the model found nothing, in the slower run and in a check without the mark', async () => {
@@ -3989,5 +4056,50 @@ describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
       expect(result.drafts.map(draft => draft.quote)).toEqual([quotes[0], quotes[2]]);
       expect(result.covered).toHaveLength(3);
     });
+  });
+});
+
+// Long-manuscript stage P6: the app waits for Voikko's base forms before a run plans its requests (params.prepare)
+describe('prepare: awaited before the plan is made (stage P6)', () => {
+  test('nothing is built or sent before prepare has ended, and then the run is the run it always was', async () => {
+    let release;
+    const prepare = jest.fn(() => new Promise((resolve) => { release = resolve; }));
+    const build = fakeBuild();
+    const request = fakeRequest([answer('EI HAVAINTOJA')]);
+    const progress = jest.fn();
+    const handle = startRun({ text: 'Aamu oli jotenkin harmaa.', build, request, prepare, onProgress: progress });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(build).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+    release(true);
+    const result = await handle.done;
+    expect(result).toMatchObject({ outcome: 'ok', batches: 1, done: 1 });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(progress).toHaveBeenCalledWith({ batch: 0, batches: 1, found: 0 });
+  });
+
+  test('a prepare that ends with false, rejects or throws is not the run\'s failure; Pysäytä during it sends nothing', async () => {
+    for (const prepare of [() => false, () => Promise.resolve(false), () => Promise.reject(new Error('Voikko kaatui')), () => { throw new Error('rikki'); }, () => null]) {
+      const request = fakeRequest([answer('EI HAVAINTOJA')]);
+      const result = await startRun({ text: 'Aamu oli jotenkin harmaa.', build: fakeBuild(), request, prepare }).done;
+      expect(result.outcome).toBe('ok');
+      expect(request).toHaveBeenCalledTimes(1);
+    }
+    let release;
+    const request = fakeRequest([answer('EI HAVAINTOJA')]);
+    const handle = startRun({ text: 'Aamu oli jotenkin harmaa.', build: fakeBuild(), request, prepare: () => new Promise((resolve) => { release = resolve; }) });
+    handle.cancel();
+    release(true);
+    expect((await handle.done).outcome).toBe('stopped');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test('without prepare the plan is made in the call itself, as before', () => {
+    const progress = jest.fn();
+    startRun({ text: 'Aamu oli jotenkin harmaa.', build: fakeBuild(), request: fakeRequest([answer('EI HAVAINTOJA')]), onProgress: progress });
+    expect(progress).toHaveBeenCalledWith({ batch: 0, batches: 1, found: 0 });
   });
 });

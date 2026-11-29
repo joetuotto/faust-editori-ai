@@ -7,7 +7,8 @@ const {
   reanchorOne, reanchorAll,
   mergeRun, shiftRanges, applyStatus, removeByCheck, storable, capStored,
   filterForList, countByStatus, highlightItems, findingSeverity,
-  runRecord, normalizeRuns, READ_OUTCOMES, normalizeRead, markRead, describeRun, deniedLine, textFingerprint, modelStats, feedbackGroups
+  runRecord, normalizeRuns, READ_OUTCOMES, normalizeRead, markRead, describeRun, deniedLine, unaskedLine, deniedRowsOf, DENIED_ROWS,
+  textFingerprint, modelStats, feedbackGroups
 } = require('../../src/services/review/findings');
 
 // Stand-in for locateQuote of another task (src/editor/locateQuote.js): exact,
@@ -941,6 +942,64 @@ describe('run records', () => {
     expect(describe1({ outcome: 'stopped', denied: 1, basis: 'no-entries' }).lines).toHaveLength(1);
     // An old record, an odd value
     expect(describe1({ found: 0, basis: 'jotain', denied: -1 }).lines).toEqual(['Tarkistettu 16.11.2026 klo 19.02. Ei havaintoja.']);
+  });
+
+  // Ruling K-3 at the close of stage P5: the rows the model listed and took back are kept with the run's
+  // record (they were session memory, and a true contradiction can stand among them)
+  test('a continuity run keeps the rows the model listed and did not stand behind: quote and note, at most twenty', () => {
+    const base = { runId: 'r', checkId: 'continuity', outcome: 'ok', batches: 1, failed: [], drafts: [], unlocated: 0 };
+    const info = { at: T2, scope: 'chapter', fingerprint: 'f' };
+    const rows = [
+      { quote: 'Pekka nyökkäsi.', note: 'Nyökkäys ei liity kirjaukseen (Luku 1 · Tila · Pekka); ei ristiriitaa.' },
+      { quote: 'Torstai-iltana Risto työnsi pyörää Myllytiellä.', note: 'Risto lupasi palata perjantaina.', second: true }
+    ];
+    const kept = runRecord({ ...base, denied: 2, deniedRows: rows, withdrawn: 1 }, info);
+    expect(kept.deniedRows).toEqual(rows);
+    expect(kept.denied).toBe(2);
+    // The record survives the file: normalizeRuns hands it back as it is, and JSON keeps every field
+    expect(normalizeRuns(JSON.parse(JSON.stringify({ continuity: kept }))).continuity.deniedRows).toEqual(rows);
+    // Nothing is stored when there are none; a record of stage P5 has the count alone and reads as before
+    expect(runRecord({ ...base, denied: 0, deniedRows: [] }, info)).not.toHaveProperty('deniedRows');
+    expect(runRecord({ ...base, denied: 3 }, info)).not.toHaveProperty('deniedRows');
+    expect(deniedRowsOf(undefined)).toEqual([]);
+    expect(deniedRowsOf('x')).toEqual([]);
+
+    // As many rows as the count's own list (DENIED_SHOWN of the pass), each cut to what a record can carry
+    expect(DENIED_ROWS.MAX).toBe(20);
+    const many = Array.from({ length: 30 }, (_unused, i) => ({ quote: `Kohta ${i + 1}`, note: `Huomio ${i + 1}` }));
+    const capped = runRecord({ ...base, denied: 30, deniedRows: many }, info);
+    expect(capped.deniedRows).toHaveLength(20);
+    expect(capped.deniedRows[19]).toEqual({ quote: 'Kohta 20', note: 'Huomio 20' });
+    expect(capped.denied).toBe(30);
+    const long = deniedRowsOf([{ quote: 'ä'.repeat(900), note: 'ö'.repeat(1500), second: true, extra: 'x' }])[0];
+    expect(long).toEqual({ quote: 'ä'.repeat(DENIED_ROWS.QUOTE_CHARS), note: 'ö'.repeat(DENIED_ROWS.NOTE_CHARS), second: true });
+    // A row that is not one, and a row with neither text, are left out; `second` is kept only when true
+    expect(deniedRowsOf([null, 'rivi', { quote: '', note: '' }, { quote: 'a', note: 5, second: 'yes' }])).toEqual([{ quote: 'a', note: '' }]);
+  });
+
+  // Ruling K-2: a second question that failed was silent on the tab
+  test('a continuity run says how many rows could not be asked of the model again', () => {
+    const base = { runId: 'r', checkId: 'continuity', outcome: 'ok', batches: 1, failed: [], drafts: [{}, {}, {}], unlocated: 0 };
+    const info = { at: T2, scope: 'chapter', fingerprint: 'f', found: 3 };
+    expect(runRecord({ ...base, unasked: 3 }, info)).toMatchObject({ outcome: 'ok', found: 3, unasked: 3 });
+    expect(runRecord({ ...base, unasked: 0 }, info)).not.toHaveProperty('unasked');
+    expect(runRecord(base, info)).not.toHaveProperty('unasked');
+    expect(runRecord({ ...base, unasked: 'x' }, info)).not.toHaveProperty('unasked');
+
+    expect([unaskedLine(0), unaskedLine(undefined), unaskedLine(-2)]).toEqual(['', '', '']);
+    expect(unaskedLine(1)).toBe('Listattua kohtaa ei voitu kysyä mallilta uudelleen, joten se näytetään sellaisena kuin malli sen ensin listasi.');
+    expect(unaskedLine(5)).toBe('Listattuja kohtia (5) ei voitu kysyä mallilta uudelleen, joten ne näytetään sellaisina kuin malli ne ensin listasi.');
+    // One line under the run's own, after the rows the model denied; the run is still ok
+    expect(describe1({ found: 5, unasked: 5 })).toEqual({ kind: 'ok', lines: ['Tarkistettu 16.11.2026 klo 19.02. 5 havaintoa.', unaskedLine(5)] });
+    expect(describe1({ found: 2, denied: 1, unasked: 2, basis: 'no-lines' }).lines).toEqual([
+      'Tarkistettu 16.11.2026 klo 19.02. 2 havaintoa.',
+      deniedLine(1),
+      unaskedLine(2),
+      'Pyynnössä ei ollut Jatkuvuuskirjan kirjauksia, joten lukua verrattiin vain Tarinakansioon ja aiempien lukujen tiivistelmiin.'
+    ]);
+    // A run that read nothing says nothing of it; an old record has no such field
+    expect(describe1({ outcome: 'failed', unasked: 2, message: 'Virhe.' }).lines).toEqual(['Tarkistus epäonnistui 16.11.2026 klo 19.02.', 'Virhe.']);
+    expect(describe1({ found: 1 }).lines).toEqual(['Tarkistettu 16.11.2026 klo 19.02. 1 havainto.']);
   });
 
   test('describeRun: partial names failed batches and never says Ei havaintoja', () => {

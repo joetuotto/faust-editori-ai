@@ -8,6 +8,7 @@ const {
   parseSpellOutput,
   parseGrammarOutput,
   parseSuggestions,
+  baseFormsOf,
   codePointToUtf16,
   sanitizeLine,
   CANDIDATE_DIRS,
@@ -173,6 +174,27 @@ describe('parsers', () => {
     expect(parseGrammarOutput('')).toEqual([]);
   });
 
+  // Long-manuscript stage P6: what the lemma tables of the renderer are given
+  test('baseFormsOf picks the base form of each reading, each once, and keeps an unknown word with none', () => {
+    const results = [
+      { word: 'Annan', known: true, analyses: [{ BASEFORM: 'antaa', CLASS: 'teonsana' }, { BASEFORM: 'Anna', CLASS: 'etunimi' }], suggestions: [] },
+      { word: 'kuusi', known: true, analyses: [{ BASEFORM: 'kuusi', CLASS: 'nimisana' }, { BASEFORM: 'kuusi', CLASS: 'lukusana' }, { BASEFORM: 'kuu' }], suggestions: [] },
+      { word: 'Zorblaxin', known: false, analyses: [], suggestions: ['x'] },
+      { word: 'äidin', known: true, analyses: [{ CLASS: 'nimisana' }, null, { BASEFORM: '' }, { BASEFORM: 'äiti' }] }
+    ];
+    expect(baseFormsOf(results)).toEqual([
+      { word: 'Annan', known: true, baseForms: ['antaa', 'Anna'] },
+      { word: 'kuusi', known: true, baseForms: ['kuusi', 'kuu'] },
+      { word: 'Zorblaxin', known: false, baseForms: [] },
+      { word: 'äidin', known: true, baseForms: ['äiti'] }
+    ]);
+    expect(baseFormsOf(undefined)).toEqual([]);
+    expect(baseFormsOf([null, {}])).toEqual([{ word: '', known: false, baseForms: [] }, { word: '', known: false, baseForms: [] }]);
+    // The output of the real tool for one word, through the module's own parser
+    const parsed = parseSpellOutput('C: Pekan\nA(Pekan):1:BASEFORM=Pekka\nA(Pekan):1:CLASS=etunimi\nA(Pekan):1:WORDBASES=+Pekka(Pekka)\n');
+    expect(baseFormsOf([{ word: 'Pekan', ...parsed.get('Pekan') }])).toEqual([{ word: 'Pekan', known: true, baseForms: ['Pekka'] }]);
+  });
+
   test('parseSuggestions handles none, one and several', () => {
     expect(parseSuggestions('')).toEqual([]);
     expect(parseSuggestions('"kissa"')).toEqual(['kissa']);
@@ -235,6 +257,27 @@ describe('detect', () => {
     // The probe is the word "onkohan" through the morphology
     expect(calls[0]).toMatchObject({ file: '/oma/voikko/voikkospell', args: ['-m'], input: 'onkohan\n' });
     expect(calls[1]).toMatchObject({ file: '/oma/voikko/voikkospell', args: ['--version'], input: '' });
+  });
+
+  // Long-manuscript stage P6: the app as it is on a machine without Voikko, for a test run, with nothing on the
+  // machine changed
+  test('FAUST_VOIKKO=off answers not-found without looking or starting anything, and is read again at every detect', async () => {
+    const env = { FAUST_VOIKKO: 'off', PATH: '/usr/bin' };
+    const { voikko, calls, seen } = installed({}, { env });
+    expect(await voikko.detect()).toMatchObject({ available: false, reason: 'not-found', binDir: null, hasMorphology: false });
+    // No folder was looked into and no program started, although the tools are there
+    expect(seen).toEqual([]);
+    expect(calls).toHaveLength(0);
+    await expect(voikko.analyze(['kirja'])).rejects.toThrow('Voikko ei ole käytettävissä');
+    // The switch is turned back while the app runs: a detect that looks again finds the tools
+    delete env.FAUST_VOIKKO;
+    expect((await voikko.detect()).available).toBe(false);
+    expect((await voikko.detect({ force: true })).available).toBe(true);
+    // And off again; any other value is not the switch
+    env.FAUST_VOIKKO = ' OFF ';
+    expect(await voikko.detect({ force: true })).toMatchObject({ available: false, reason: 'not-found' });
+    env.FAUST_VOIKKO = '0';
+    expect((await voikko.detect({ force: true })).available).toBe(true);
   });
 
   test('detect reports no-dictionary on the initialisation error', async () => {

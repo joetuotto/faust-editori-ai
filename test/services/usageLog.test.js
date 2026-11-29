@@ -383,6 +383,44 @@ describe('appendRow', () => {
     expect(first.tokensIn).toBe(1000);
   });
 
+  // Ruling K-2 at the close of long-manuscript stage P5: the second question of the Jatkuvuus check is a request
+  // its run does not depend on. When it failed, the run's row read "virhe" although the run was ok
+  test('a failed request the run does not depend on is counted with the run, and the row keeps the run\'s outcome', () => {
+    const run = build([
+      request({ runId: 'run-k2', actionLabel: 'Tarkistus: Jatkuvuus', tokensIn: 4000, tokensOut: 300 }, at(19, 2)),
+      request({ runId: 'run-k2', actionLabel: 'Tarkistus: Jatkuvuus (varmistus)', aside: true, outcome: 'error', reason: 'http_502', stopReason: 'error', tokensIn: null, tokensOut: null }, at(19, 3))
+    ]);
+    expect(run.rows).toHaveLength(1);
+    expect(run.rows[0]).toMatchObject({
+      actionLabel: 'Tarkistus: Jatkuvuus', at: at(19, 2), outcome: 'ok', reason: null, requests: 2, tokensIn: 4000, tokensOut: 300
+    });
+    // The merged row is the run's own, not an aside
+    expect(run.rows[0]).not.toHaveProperty('aside');
+    expect(exportText(run, { now: new Date(2026, 10, 16, 20, 0) })).toContain('· Pyyntö · Tarkistus: Jatkuvuus · malli glm-5.3-flash · valmis');
+
+    // An aside that went through adds its tokens; one that was stopped stops the run's row too
+    const fine = build([request({ runId: 'r2', tokensIn: 100, tokensOut: 10 }, at(19, 2)), request({ runId: 'r2', aside: true, tokensIn: 50, tokensOut: 5 }, at(19, 3))]);
+    expect(fine.rows[0]).toMatchObject({ outcome: 'ok', requests: 2, tokensIn: 150, tokensOut: 15 });
+    const stopped = build([request({ runId: 'r3' }, at(19, 2)), request({ runId: 'r3', aside: true, outcome: 'cancelled' }, at(19, 3))]);
+    expect(stopped.rows[0]).toMatchObject({ outcome: 'cancelled', requests: 2 });
+    // The run's own failure before it stays: the worse outcome is kept as before
+    const failedFirst = build([
+      request({ runId: 'r4', outcome: 'error', reason: 'unparsed' }, at(19, 2)),
+      request({ runId: 'r4' }, at(19, 3)),
+      request({ runId: 'r4', aside: true, outcome: 'error', reason: 'http_502' }, at(19, 4))
+    ]);
+    expect(failedFirst.rows[0]).toMatchObject({ outcome: 'error', reason: 'unparsed', requests: 3 });
+    // A request that is no aside and fails is the run's failure, as before
+    const own = build([request({ runId: 'r5' }, at(19, 2)), request({ runId: 'r5', outcome: 'error', reason: 'http_502' }, at(19, 3))]);
+    expect(own.rows[0]).toMatchObject({ outcome: 'error', reason: 'http_502' });
+    // The field is written only when it is true: every other row is as it was
+    expect(request({ aside: true }).aside).toBe(true);
+    for (const value of [undefined, false, null, 'true', 1]) expect(request({ aside: value })).not.toHaveProperty('aside');
+    // Standing alone (its run's row is not the last one), a failed aside is its own row and says what it is
+    const alone = build([request({ runId: 'r6', aside: true, outcome: 'error', actionLabel: 'Tarkistus: Jatkuvuus (varmistus)' })]);
+    expect(alone.rows[0]).toMatchObject({ aside: true, outcome: 'error', actionLabel: 'Tarkistus: Jatkuvuus (varmistus)' });
+  });
+
   test('appendRow keeps rows without a runId, and rows of different runs, apart', () => {
     const log = build([request(), request(), request({ runId: 'a' }), request({ runId: 'b' }), request({ runId: 'b' })]);
     expect(log.rows.map(row => row.requests)).toEqual([1, 1, 1, 2]);

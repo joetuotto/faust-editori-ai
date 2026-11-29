@@ -29,6 +29,8 @@ const mockVoikko = {
 jest.mock('dotenv', () => ({ config: () => ({}) }));
 
 jest.mock('../../utils/voikko', () => ({
+  // The picker of base forms is the module's own (a pure function)
+  baseFormsOf: jest.requireActual('../../utils/voikko').baseFormsOf,
   createVoikko: () => ({
     detect: (options) => {
       mockVoikko.detectCalls.push(options || {});
@@ -217,6 +219,20 @@ describe('the Voikko channels (stage I-06)', () => {
 
     mockVoikko.analyze.mockRejectedValueOnce(new Error('Voikko ei ole käytettävissä'));
     expect(await mockState.handlers['voikko:analyze'](null, {})).toEqual({ success: false, error: 'Voikko ei ole käytettävissä' });
+
+    // Long-manuscript stage P6: with baseForms the answer carries only the base form of each reading
+    mockVoikko.analyze.mockResolvedValueOnce([
+      { word: 'Annan', known: true, analyses: [{ BASEFORM: 'antaa', CLASS: 'teonsana' }, { BASEFORM: 'Anna', CLASS: 'etunimi' }], suggestions: [] },
+      { word: 'Zorblaxin', known: false, analyses: [], suggestions: [] }
+    ]);
+    expect(await mockState.handlers['voikko:analyze'](null, { words: ['Annan', 'Zorblaxin'], baseForms: true })).toEqual({
+      success: true,
+      results: [{ word: 'Annan', known: true, baseForms: ['antaa', 'Anna'] }, { word: 'Zorblaxin', known: false, baseForms: [] }]
+    });
+    expect(mockVoikko.analyze).toHaveBeenLastCalledWith(['Annan', 'Zorblaxin'], { suggest: false });
+    // Anything but true leaves the answer whole
+    mockVoikko.analyze.mockResolvedValueOnce([{ word: 'kirja', known: true, analyses: [{ BASEFORM: 'kirja' }], suggestions: [] }]);
+    expect((await mockState.handlers['voikko:analyze'](null, { words: ['kirja'], baseForms: 1 })).results[0]).toHaveProperty('analyses');
 
     mockVoikko.grammar.mockResolvedValueOnce([[]]);
     expect(await mockState.handlers['voikko:grammar'](null, { paragraphs: ['Hän on on.'] })).toEqual({ success: true, results: [[]] });

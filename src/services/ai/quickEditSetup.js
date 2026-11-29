@@ -16,9 +16,9 @@
  * typography checker's job). getWordCheck gives the suspect-word guard its word list when the chip runs.
  *
  * What this file adds is the context row ("Mitä malli näkee") in the prompt: whenever there is a
- * built request for the open prompt (a dry build when the prompt opens, the real one before
- * sending), the row is mounted into the prompt's context slot. The parts the author switches off
- * or adds there go into the next build (and make the next "Tarkenna" a new request), a request
+ * built request for the open prompt (a dry build when the prompt opens and again when Voikko's base
+ * forms change under it, the real one before sending), the row is mounted into the prompt's context
+ * slot. The parts the author switches off or adds there go into the next build (and make the next "Tarkenna" a new request), a request
  * whose prompt the model did not see whole puts a notice in the row, a refinement shows its three
  * turns under "Näytä kehote", and a dry build that does not fit the model disables sending.
  *
@@ -40,6 +40,7 @@ import { splitBlocks, blockAt } from '../../editor/blocks.js';
 import { createProofreadSelection, proofBudget } from './proofreadPass.js';
 import { normaliseModelText, effectiveLineStartDash } from '../../editor/typography.fi.js';
 import { TEXT_DEPS } from '../language/languageTools.js';
+import { lemmasReady, followTable, getLemmaCache, LEMMA_CACHE } from '../language/lemmaCache.js';
 import { openPrompt, updatePrompt, closePrompt, getPrompt, focusPrompt } from '../../editor/inlinePrompt.js';
 import { mountContextRow, manualChoicesFor } from '../../components/ContextRow.js';
 import { notify } from '../../components/ui.js';
@@ -235,20 +236,43 @@ export function setupQuickEdit({ getEditor, getProject, getChapterId, getControl
     row.slot = slot;
     dryBuild(view);
     followDirection(view, slot);
+    // A reopened write prompt starts with the direction it kept
+    askDirection(view, slot);
+  }
+
+  // The words of a write prompt's direction are asked of Voikko, so that a name written there in an inflected
+  // form ("Kirjoita Pekan lähdöstä") chooses its entry for the row as it will for the request (review of stage
+  // P6, C-05 and A-01). Nothing is waited for here: when the answers arrive the table changes, and the row is
+  // built again (followTable below). Sending waits for the same words by itself.
+  function askDirection(view, slot) {
+    const open = getPrompt(view);
+    const field = fieldOf(slot);
+    if (row.slot !== slot || !slot.isConnected || !field || !open || !open.ui || open.ui.mode !== 'write') return;
+    if (!field.value.trim()) return;
+    try {
+      const waiting = lemmasReady({ words: [field.value] });
+      if (waiting && typeof waiting.catch === 'function') waiting.catch(() => {});
+    } catch (error) {
+      // The row is then built with what there is
+    }
   }
 
   // A write prompt's instruction is the direction being typed: the row follows it a moment after
-  // typing stops (the listener goes with the prompt's element)
+  // typing stops (the listener goes with the prompt's element). Its words are asked of Voikko after
+  // the longer pause the manuscript's own words wait for, never for a key press.
   function followDirection(view, slot) {
     const field = fieldOf(slot);
     if (!field) return;
     let timer = 0;
+    let asking = 0;
     field.addEventListener('input', () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         const open = getPrompt(view);
         if (row.slot === slot && slot.isConnected && open && open.ui && open.ui.mode === 'write') dryBuild(view);
       }, DIRECTION_SETTLE_MS);
+      clearTimeout(asking);
+      asking = setTimeout(() => askDirection(view, slot), LEMMA_CACHE.WARM_DELAY_MS);
     });
   }
 
@@ -342,6 +366,9 @@ export function setupQuickEdit({ getEditor, getProject, getChapterId, getControl
     modelLabel,
     text: { wordDiff, changeRatio, cleanModelOutput, maskSpans, unmaskSpans, placeholderInstruction, trimToSentence, splitBlocks, blockAt },
     context,
+    // A request waits a moment for Voikko's base forms of the chapter as it is now and of the words of its
+    // instruction or direction (stage P6; review C-05)
+    lemmasReady: (chapterId, text, words) => lemmasReady({ project: getProject(), chapterId, text, words }),
     projectKind,
     controller: getController(),
     ui,
@@ -359,6 +386,20 @@ export function setupQuickEdit({ getEditor, getProject, getChapterId, getControl
       : null,
     // An insert block's outcome that has no prompt to show it in (a retry dropped or refused, a second draft)
     notify
+  });
+
+  // The row of a prompt that waits for its instruction shows what Enter would send. Which Tarinakansio entries
+  // and ledger lines that is depends on Voikko's base forms, and they arrive a moment after the author stops
+  // typing: a prompt opened right after a sentence was built with the table as it was, while the request is
+  // built with the table as it is when it leaves (review of stage P6, A-01: the request carried entries the
+  // row did not show and the author could not switch off). So the row is built again when the table changes
+  // (new answers, Voikko found or lost, the setting switched), as the Tarkistus tab's row is. A prompt that
+  // shows a request already sent (a result, a failure, a run on its way) keeps the row of that request.
+  followTable(getLemmaCache(), () => {
+    if (!row.slot || !row.slot.isConnected || !row.args) return;
+    const view = getView();
+    const open = view ? getPrompt(view) : null;
+    if (open && open.ui && open.ui.phase === 'idle') dryBuild(view);
   });
 
   // The editor's intents go to the controller; a prompt that closed by itself takes its row along

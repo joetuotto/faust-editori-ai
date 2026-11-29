@@ -353,3 +353,41 @@ test('the core never loads CodeMirror itself', () => {
   expect(source).not.toMatch(/^\s*import\s/m);
   expect(source.match(/require\(([^)]*)\)/g)).toEqual(["require('./termMatch.js')", "require('../services/story/codex.js')"]);
 });
+
+// Long-manuscript stage P6: with Voikko's base forms in the config a mention is underlined in every inflected
+// form Tarinakansio counts it in. The table is what the build machine's voikkospell answered.
+test('with a lemma table in the config a name is underlined in the forms whose stem changes; the avoid list is matched as before', () => {
+  const { buildLemmaTable } = require('../../src/services/language/lemmas');
+  const table = buildLemmaTable(require('../fixtures/voikko-baseforms.json'));
+  const codex = [
+    { id: 'cx-pekka', type: 'hahmo', name: 'Pekka', aliases: [], exclude: [], description: 'Kirvesmies.', notes: '', state: 'mentioned' },
+    { id: 'cx-zorblax', type: 'hahmo', name: 'Zorblax', aliases: [], exclude: [], description: 'Vieras.', notes: '', state: 'mentioned' }
+  ];
+  const doc = 'Pekan vene oli laiturissa.\nAnna antoi avaimen Pekalle, ja Pekkasen talouden kirjat jäivät.\nZorblaxin laiva nousi, ja Pekka nauroi.';
+  const mountDoc = (config) => {
+    const editor = new view.EditorView({ doc, extensions: [kit.termHighlight(config)], parent: document.body });
+    views.push(editor);
+    return editor;
+  };
+
+  // The prefix rule alone: Pekkasen begins like the name, the forms whose stem changes do not
+  const plain = mountDoc({ avoid: ['talo'], codex });
+  expect(texts(plain, 'cm-faust-mention')).toEqual(['Pekkasen', 'Zorblaxin', 'Pekka']);
+  expect(texts(plain, 'cm-faust-avoid')).toEqual(['talouden']);
+
+  const withForms = mountDoc({ avoid: ['talo'], codex, lemmas: table });
+  const mentions = marked(withForms, 'cm-faust-mention');
+  expect(mentions.map(element => element.textContent)).toEqual(['Pekan', 'Pekalle', 'Zorblaxin', 'Pekka']);
+  expect(mentions.map(element => element.getAttribute('data-codex-id'))).toEqual(['cx-pekka', 'cx-pekka', 'cx-zorblax', 'cx-pekka']);
+  // The avoid list is not read through the table
+  expect(texts(withForms, 'cm-faust-avoid')).toEqual(['talouden']);
+  expect(withForms.state.doc.toString()).toBe(doc);
+
+  // The table arrives after the editor was made (Voikko answered): an effect replaces the config, the text stays
+  plain.dispatch({ effects: kit.setTermHighlightConfig.of({ avoid: ['talo'], codex, lemmas: table }) });
+  expect(texts(plain, 'cm-faust-mention')).toEqual(['Pekan', 'Pekalle', 'Zorblaxin', 'Pekka']);
+  // And goes again (the setting was switched off)
+  plain.dispatch({ effects: kit.setTermHighlightConfig.of({ avoid: ['talo'], codex, lemmas: null }) });
+  expect(texts(plain, 'cm-faust-mention')).toEqual(['Pekkasen', 'Zorblaxin', 'Pekka']);
+  expect(plain.state.doc.toString()).toBe(doc);
+});

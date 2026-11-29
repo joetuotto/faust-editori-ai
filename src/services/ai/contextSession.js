@@ -40,8 +40,12 @@ function withMeasure(budget, measure) {
  * @param {object} deps
  * @param {object} deps.aiClient needs modelFor(role) and budgetFor(model, answerTokens)
  * @param {object} deps.settings needs get(key, fallback) and set(key, value)
+ * @param {{table: () => (Map|null)}} [deps.lemmas] where Voikko's base forms are read from at each build (the
+ *   app's lemma cache, src/services/language/lemmaCache.js): every request then finds the mentions of
+ *   Tarinakansio entries and of Jatkuvuuskirja's subjects in their inflected forms. Without it, or while it
+ *   has no table (no Voikko, the setting off), the prefix rule alone decides
  */
-function createContextSession({ aiClient, settings }) {
+function createContextSession({ aiClient, settings, lemmas: lemmaSource }) {
   function stored() {
     const value = settings.get(EXCLUDE_KEY, {});
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -65,7 +69,8 @@ function createContextSession({ aiClient, settings }) {
    * the call, else from the task, else it is 1024 tokens. `measure`
    * ({ charsPerToken, calibrated }, from the `budget` of an earlier build of
    * the same run) counts the room by that measurement instead of the client's
-   * present one (withMeasure).
+   * present one (withMeasure). `lemmas` (a lemma table, or null for none)
+   * takes the place of the session's own source for this build.
    * @returns Built plus { model, role, budget }
    */
   function build(args = {}) {
@@ -73,6 +78,9 @@ function createContextSession({ aiClient, settings }) {
     const model = args.model || aiClient.modelFor(role);
     const answer = answerTokens || (task && task.answerTokens) || DEFAULT_ANSWER_TOKENS;
     const budget = withMeasure(aiClient.budgetFor(model, answer), measure);
+    let lemmas = null;
+    if (args.lemmas !== undefined) lemmas = args.lemmas;
+    else if (lemmaSource && typeof lemmaSource.table === 'function') lemmas = lemmaSource.table();
 
     const built = contextBuilder.buildContext({
       task,
@@ -83,7 +91,8 @@ function createContextSession({ aiClient, settings }) {
       selection,
       budget,
       exclude: exclude === undefined ? getExclude(taskIdOf(task)) : exclude,
-      include
+      include,
+      lemmas
     });
     return { ...built, model, role, budget };
   }
@@ -101,7 +110,8 @@ function getContextSession() {
   if (!sharedSession) {
     const { getAIClient } = require('./aiClient.js');
     const { getSettingsStore } = require('../settingsStore.js');
-    sharedSession = createContextSession({ aiClient: getAIClient(), settings: getSettingsStore() });
+    const { getLemmaCache } = require('../language/lemmaCache.js');
+    sharedSession = createContextSession({ aiClient: getAIClient(), settings: getSettingsStore(), lemmas: getLemmaCache() });
   }
   return sharedSession;
 }

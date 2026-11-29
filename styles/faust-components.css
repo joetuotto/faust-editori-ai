@@ -756,6 +756,16 @@ button.faust-chip:disabled[aria-pressed="true"] { background: var(--fill-subtle)
 /* Etsi ja korvaa holds two fields, the options, two disclosures and the hit in context: it takes up to
    560px of the room measured under its anchor, so only a long list of earlier searches scrolls */
 .faust-popover--find { max-height: min(560px, var(--popover-max-h, calc(100vh - var(--header-h) - var(--footer-h) - 2 * var(--sp-4)))); }
+/* Etsi ▸ Kaikki taivutusmuodot (long-manuscript stage P7; review of the stage, A-05 and A-06). The list of
+   hits can be many times the popover's height, and the body is its one scroller: the search field and the hit
+   line (Osuma n / m, Edellinen, Seuraava) stay at the body's top while the options and the list scroll under
+   them, and a hit brought into view stops below them (scroll-padding). The pins cover the 8px a row's fill
+   reaches outside the body's edge. A chapter's name in the list is a row the size of a meta line. */
+.faust-popover--forms .faust-popover__body { scroll-padding-top: calc(var(--h-lg) + var(--h-sm) + 2 * var(--sp-2)); }
+.faust-find__pin { position: sticky; top: calc(-1 * var(--sp-1)); z-index: 1; margin: calc(-1 * var(--sp-1)) calc(-1 * var(--sp-2)) 0; padding: var(--sp-1) var(--sp-2) 0; background: var(--surface-raised); }      /* the offset is counted from inside the body's 4px top padding: the pin fills it, so the field stands where it stands in the plain search and nothing shows above it */
+.faust-find__pin--nav { top: var(--h-lg); margin-top: calc(-1 * var(--sp-2)); padding-block: var(--sp-2) var(--sp-1); }      /* under the field: its 8px gap is the pin's own padding */
+.faust-row.faust-find__chapter { min-height: var(--h-sm); padding-block: 0; gap: var(--sp-1); font: var(--type-meta); color: var(--text-3); }
+.faust-row.faust-find__chapter:hover { color: var(--text); }
 /* The result of Pika-arvio (QuickCheckResult.js, long-manuscript stage P3): up to five findings, each a quote and
    a sentence about it, take the same room as Etsi, so that three of them are read without scrolling */
 .faust-popover--result { max-height: min(560px, var(--popover-max-h, calc(100vh - var(--header-h) - var(--footer-h) - 2 * var(--sp-4)))); }

@@ -744,3 +744,32 @@ describe('the wiring of app.js, ChapterSummaryField.js and ContextRow.js', () =>
     expect(row).toContain('part.staleChapters');
   });
 });
+
+// Long-manuscript stage P6: the app waits for Voikko's base forms before the run plans its request (params.prepare),
+// so the names the request spells out are the entries the chapter mentions in any inflected form
+describe('prepare: awaited before the plan is made (stage P6)', () => {
+  test('nothing is built or sent before prepare has ended; its ending badly is not the run\'s failure', async () => {
+    let release;
+    const prepare = jest.fn(() => new Promise((resolve) => { release = resolve; }));
+    const { request, sent } = fakeRequests([answerOf('Aino saapuu yöjunalla.')]);
+    const build = jest.fn(builderFor(project()));
+    const run = runSummary({ text: CHAPTER, build, request, prepare, meta: { chapterId: 'c1' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(build).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(0);
+    release(false);
+    const result = await run.done;
+    expect(result.outcome).toBe('ok');
+    expect(result.summary).toBe('Aino saapuu yöjunalla.');
+    expect(sent).toHaveLength(1);
+
+    for (const failing of [() => Promise.reject(new Error('Voikko kaatui')), () => { throw new Error('rikki'); }, () => null]) {
+      const again = fakeRequests([answerOf('Aino saapuu.')]);
+      const ended = await runSummary({ text: CHAPTER, build: builderFor(project()), request: again.request, prepare: failing }).done;
+      expect(ended.outcome).toBe('ok');
+      expect(again.sent).toHaveLength(1);
+    }
+  });
+});

@@ -60,8 +60,13 @@ describe('the panel in the right column', () => {
   });
 
   test('Muokkaa: a link the name gives by itself follows a corrected name; a link the author picked stays (review C-05)', () => {
-    expect(PANEL).toContain('linkTouched: linkPicked(entry.subject, entry.subjectId, codex),');
-    expect(PANEL).toContain("if (typeof patch.subject === 'string' && !next.linkTouched) next.subjectId = linkSubject(patch.subject, codex);");
+    // Since stage P6 the name is read with Voikko's base forms when the app has them (lemmaTable is null otherwise)
+    expect(PANEL).toContain('linkTouched: linkPicked(entry.subject, entry.subjectId, codex, lemmaTable),');
+    expect(PANEL).toContain("if (typeof patch.subject === 'string' && !next.linkTouched) next.subjectId = linkSubject(patch.subject, codex, lemmaTable);");
+    expect(PANEL).toContain('const { table: lemmaTable, active: lemmaActive } = useLemmas();');
+    // A link nobody picked follows the table when the typed name's words have been analysed
+    expect(PANEL).toContain('const id = linkSubject(current.subject, codex, lemmaTable);');
+    expect(PANEL).toContain('const meta = { codex, lemmas: lemmaTable, deps: DEPS };');
     expect(PANEL).toContain("onChange: (ev) => onChange({ subjectId: ev.target.value || null, linkTouched: true })");
   });
 

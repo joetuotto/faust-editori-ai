@@ -44,7 +44,8 @@ import { AiModelBadge } from './AiModelSettings.js';
 import { ContextRow, useContextPreview } from './ContextRow.js';
 import { useSetting } from './useSetting.js';
 import { saveCustomCheck, DELETE_QUESTION } from './ReviewCheckDialog.js';
-import { checksFor, findCheck, describeCheck, canAddCustomCheck, THOROUGH_TEXT, BOOK_TEXT, continuityBasisHint } from '../services/review/reviewChecks.js';
+import { checksFor, findCheck, describeCheck, canAddCustomCheck, THOROUGH_TEXT, BOOK_TEXT, CONFIRM_TEXT, continuityBasisHint } from '../services/review/reviewChecks.js';
+import { confirms, confirmTask, confirmRules } from '../services/ai/reviewPass.js';
 import { STATUS_LABELS, STATUS_HINTS, statusesFor, findingSeverity, ledgerRefs, onSummaryOnly, SUMMARY_ONLY } from '../services/review/findings.js';
 import { describeSet, describeBook, elapsedWords } from '../services/review/chapterReview.js';
 import { findEntry, sourceChanged, numberedChapters, KIND_LABELS, STATUS_LABELS as ENTRY_STATUS_LABELS, LEDGER_TEXT } from '../services/story/ledger.js';
@@ -55,7 +56,7 @@ import { MESSAGES } from '../services/ai/contextBuilder.js';
 import { getContextSession } from '../services/ai/contextSession.js';
 import { formatCount, AI_OFF_SENTENCE } from '../services/format.fi.js';
 
-const { createElement: e, useState, useEffect, useRef } = React;
+const { createElement: e, useState, useEffect, useMemo, useRef } = React;
 
 const NEW_CHECK = '__new';
 const TASK_ID = 'review';
@@ -226,8 +227,18 @@ export function ReviewPanel(props) {
     answerTokens: task ? task.answerTokens : undefined,
     disabled: !task || view.blocked
   });
+  // The quick Jatkuvuus run asks the model about its rows once more (reviewPass.js confirmTask). Näytä kehote
+  // shows the rules of that second request under the first (ruling K-4 of stage P5): its system text as the
+  // one assembler builds it for this project, which is what the run sends
+  const asksTwice = !isLocal && confirms(check);
+  const secondRules = useMemo(() => {
+    if (!asksTwice || !hasChapter) return null;
+    const built = getContextSession().build({ task: { ...confirmTask([], []), payload: '' }, project, chapterId: view.chapterId, text: '', role: 'analysis' });
+    return (built && !built.blocked && built.system) || confirmRules(project && project.language).system;
+  }, [asksTwice, hasChapter, view.chapterId, project && project.language]);
   const rowProps = preview.rowProps && {
     ...preview.rowProps,
+    followUp: secondRules ? { label: CONFIRM_TEXT.label, hint: CONFIRM_TEXT.hint, text: secondRules } : undefined,
     onExcludeChange: (ids) => { preview.rowProps.onExcludeChange(ids); setChoice(prev => ({ ...prev, exclude: ids })); },
     onIncludeChange: (ids) => { preview.rowProps.onIncludeChange(ids); setChoice(prev => ({ ...prev, include: ids })); }
   };

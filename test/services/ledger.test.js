@@ -1337,33 +1337,60 @@ describe('what a model is told (for stage P5)', () => {
     expect(formatEntryLine({ key: 'K3', number: 4, entry: bare })).toBe('K3 | Luku 4 | Fakta | Tiira | Tiira on puuvene. | –');
   });
 
-  test('selectForReview: the mentioned subjects\' entries and every Aika entry of earlier chapters, in reading order with short ids', () => {
-    const picked = selectForReview(book(), 'ch-4', ['cx-marketta']);
-    expect(picked.dropped).toBe(0);
-    expect(picked.items.map(item => [item.key, item.entry.id, item.number])).toEqual([
-      ['K1', 'a-time', 1], ['K2', 'a-age', 1], ['K3', 'a-eyes', 1], ['K4', 'b-time', 2]
-    ]);
-    expect(picked.items[1].line).toBe(`K2 | Luku 1 | Fakta | Marketta Lind | Marketta Lind: a-age. | ”${AGE}”`);
-    expect(picked.items[3]).toMatchObject({ chapterId: 'ch-2', title: 'Kirjasto' });
-    // Nothing of the protected chapter, of a proposal or of a later chapter
-    expect(picked.items.some(item => ['s-state', 'a-proposed', 'c-boat'].includes(item.entry.id))).toBe(false);
-  });
+  // Ruling K-1 at the close of stage P5: the choice by named subjects left out the source fact of a planted
+  // contradiction (the entry is about Varissaari, the chapter says "saaressa") and an entry without a link
+  describe('selectForReview: the whole confirmed ledger when it fits (K-1)', () => {
+    // What the lines of some entries take of the budget, as the selector counts them
+    const sizeOf = (ids) => selectForReview(book(), 'ch-4', [], { chars: Infinity }).items
+      .filter(item => ids.includes(item.entry.id))
+      .reduce((sum, item) => sum + formatEntryLine({ ...item, key: 'K0000' }).length + 1, 0);
+    const EVERY = ['a-time', 'a-age', 'a-eyes', 'a-promise', 'b-time', 'b-age', 'b-promise', 'c-boat'];
 
-  test('an entry whose subject has no Tarinakansio link is chosen when its name is in the text, in any inflection', () => {
-    const text = 'Torstai-iltana Marketta odotti. Tiiran moottori sammui.';
-    const picked = selectForReview(book(), 'ch-4', ['cx-marketta'], { text });
-    expect(picked.items.map(item => item.entry.id)).toEqual(['a-time', 'a-age', 'a-eyes', 'b-time', 'c-boat']);
-    expect(selectForReview(book(), 'ch-4', [], { text: 'Ei ketään.' }).items.map(item => item.entry.id)).toEqual(['a-time', 'b-time']);
-  });
+    test('every confirmed entry of the chapters before, in reading order with short ids, whatever the text names', () => {
+      // Nothing of the text names Anna, Pekka or the boat: they are given all the same
+      const picked = selectForReview(book(), 'ch-4', ['cx-marketta']);
+      expect(picked.items.map(item => [item.key, item.entry.id, item.number])).toEqual([
+        ['K1', 'a-time', 1], ['K2', 'a-age', 1], ['K3', 'a-eyes', 1], ['K4', 'a-promise', 1],
+        ['K5', 'b-time', 2], ['K6', 'b-age', 2], ['K7', 'b-promise', 2], ['K8', 'c-boat', 4]
+      ]);
+      expect(picked).toMatchObject({ dropped: 0, total: 8, leftOut: 0, whole: true });
+      expect(picked.items[1].line).toBe(`K2 | Luku 1 | Fakta | Marketta Lind | Marketta Lind: a-age. | ”${AGE}”`);
+      expect(picked.items[4]).toMatchObject({ chapterId: 'ch-2', title: 'Kirjasto' });
+      // Nothing of the protected chapter, of a proposal, of a rejected entry or of a later chapter
+      expect(picked.items.some(item => ['s-state', 's-promise', 'a-proposed', 'a-rejected', 'c-eyes'].includes(item.entry.id))).toBe(false);
+      // No subject named at all, and no text: still the whole list
+      expect(selectForReview(book(), 'ch-4', []).items.map(item => item.entry.id)).toEqual(EVERY);
+      // The budget is met exactly: still whole
+      expect(selectForReview(book(), 'ch-4', [], { chars: sizeOf(EVERY) })).toMatchObject({ whole: true, leftOut: 0 });
+      expect(selectForReview(book(), 'ch-1', ['cx-marketta'])).toEqual({ items: [], dropped: 0, total: 0, leftOut: 0, whole: true });
+    });
 
-  test('over the budget the oldest are left out first, and the ids are of what is sent', () => {
-    const all = selectForReview(book(), 'ch-4', ['cx-marketta', 'cx-anna', 'cx-pekka']);
-    expect(all.items.map(item => item.entry.id)).toEqual(['a-time', 'a-age', 'a-eyes', 'a-promise', 'b-time', 'b-age', 'b-promise']);
-    const tight = selectForReview(book(), 'ch-4', ['cx-marketta', 'cx-anna', 'cx-pekka'], { chars: 330 });
-    expect(tight.items.map(item => item.entry.id)).toEqual(['b-time', 'b-age', 'b-promise']);
-    expect(tight.items.map(item => item.key)).toEqual(['K1', 'K2', 'K3']);
-    expect(tight.dropped).toBe(4);
-    expect(selectForReview(book(), 'ch-1', ['cx-marketta'])).toEqual({ items: [], dropped: 0 });
+    test('one character short of the whole list, the choice is made by mentions as before, and the result says how many were left out', () => {
+      const chars = sizeOf(EVERY) - 1;
+      const picked = selectForReview(book(), 'ch-4', ['cx-marketta'], { chars });
+      // The entries of the named subject and every Aika entry
+      expect(picked.items.map(item => [item.key, item.entry.id])).toEqual([['K1', 'a-time'], ['K2', 'a-age'], ['K3', 'a-eyes'], ['K4', 'b-time']]);
+      expect(picked).toMatchObject({ dropped: 0, total: 8, leftOut: 4, whole: false });
+      // An entry whose subject has no Tarinakansio link is chosen when its name is in the text, in any inflection
+      const text = 'Torstai-iltana Marketta odotti. Tiiran moottori sammui.';
+      const named = selectForReview(book(), 'ch-4', ['cx-marketta'], { chars, text });
+      expect(named.items.map(item => item.entry.id)).toEqual(['a-time', 'a-age', 'a-eyes', 'b-time', 'c-boat']);
+      expect(named.leftOut).toBe(3);
+      expect(selectForReview(book(), 'ch-4', [], { chars, text: 'Ei ketään.' }).items.map(item => item.entry.id)).toEqual(['a-time', 'b-time']);
+    });
+
+    test('over the budget the oldest of the chosen are left out first, and the ids are of what is sent', () => {
+      const ids = ['cx-marketta', 'cx-anna', 'cx-pekka'];
+      const chosen = ['a-time', 'a-age', 'a-eyes', 'a-promise', 'b-time', 'b-age', 'b-promise'];
+      // Room for what the mentions choose, not for the boat too: nothing that was chosen is dropped
+      const roomy = selectForReview(book(), 'ch-4', ids, { chars: sizeOf(chosen) });
+      expect(roomy.items.map(item => item.entry.id)).toEqual(chosen);
+      expect(roomy).toMatchObject({ dropped: 0, leftOut: 1, whole: false });
+      const tight = selectForReview(book(), 'ch-4', ids, { chars: 330 });
+      expect(tight.items.map(item => item.entry.id)).toEqual(['b-time', 'b-age', 'b-promise']);
+      expect(tight.items.map(item => item.key)).toEqual(['K1', 'K2', 'K3']);
+      expect(tight).toMatchObject({ dropped: 4, total: 8, leftOut: 5, whole: false });
+    });
   });
 });
 
@@ -1512,3 +1539,111 @@ function confirmedOthers(project, chapterId) {
   const chosen = new Set(selectForReview(project, chapterId, ['cx-marketta', 'cx-anna', 'cx-pekka', 'cx-kuuranta', 'cx-varissaari', 'cx-avain'], { chars: Infinity, text: 'Tiira Tiiran' }).items.map(item => item.entry.id));
   return all.filter(item => !chosen.has(item.id)).length;
 }
+
+// Long-manuscript stage P6: the subjects of Jatkuvuuskirja by Voikko's base forms. The table is what the build
+// machine's voikkospell answered (test/fixtures/voikko-baseforms.json).
+describe('subjects and mentions with Voikko\'s base forms (stage P6)', () => {
+  const { buildLemmaTable } = require('../../src/services/language/lemmas');
+  const { nameMentioned } = require('../../src/services/story/ledger');
+  const TABLE = buildLemmaTable(require('../fixtures/voikko-baseforms.json'));
+  // Tarinakansio without a single stem given as an alias: what the author needs no more with Voikko
+  const BARE = CODEX.map(item => ({ ...item, aliases: item.aliases.filter(alias => !['Peka', 'Marketa', 'Kuuranna', 'Varissaar', 'avaime'].includes(alias)) }));
+
+  test('linkSubject: an inflected name whose stem changes means its entry with no stem given', () => {
+    // Without the table and without the stems the forms mean nothing
+    expect(linkSubject('Pekan', BARE)).toBeNull();
+    expect(linkSubject('Marketan', BARE)).toBeNull();
+    expect(linkSubject('Pekan', BARE, TABLE)).toBe('cx-pekka');
+    expect(linkSubject('Pekalle', BARE, TABLE)).toBe('cx-pekka');
+    expect(linkSubject('Marketan', BARE, TABLE)).toBe('cx-marketta');
+    expect(linkSubject('Pekka Aaltosen', BARE, TABLE)).toBe('cx-pekka');
+    expect(linkSubject('Anna Virran', BARE, TABLE)).toBe('cx-anna');
+    expect(linkSubject('Varissaaren', BARE, TABLE)).toBe('cx-varissaari');
+    expect(linkSubject('avaimen', BARE, TABLE)).toBe('cx-avain');
+    // The rules of the link are as they were: two entries in the name, or a word no entry covers, give none
+    expect(linkSubject('Pekan ja Annan', BARE, TABLE)).toBeNull();
+    expect(linkSubject('Pekan vene', BARE, TABLE)).toBeNull();
+    expect(linkSubject('Tiiran', BARE, TABLE)).toBeNull();
+    // The folder with its stems reads the same with the table
+    expect(linkSubject('Pekan', CODEX, TABLE)).toBe('cx-pekka');
+    expect(linkSubject('Marketan', CODEX, TABLE)).toBe('cx-marketta');
+    expect(linkSubject('Pekan', BARE, null)).toBeNull();
+  });
+
+  test('linkPicked reads the name with the same table: a link the name gives by its base form is not the author\'s pick', () => {
+    expect(linkPicked('Pekan', 'cx-pekka', BARE, TABLE)).toBe(false);
+    // Without the table the same link reads as one the author chose
+    expect(linkPicked('Pekan', 'cx-pekka', BARE)).toBe(true);
+    expect(linkPicked('Pekan', null, BARE, TABLE)).toBe(true);
+    expect(linkPicked('Pekan', 'cx-anna', BARE, TABLE)).toBe(true);
+  });
+
+  test('a model\'s proposal and a hand-made entry are linked by the base form of their subject', () => {
+    const chapter = { id: 'ch-1', content: AVAIN, ledger: [] };
+    const drafts = [draft('fact', 'Marketan', AGE, 'Marketta on 71-vuotias.'), draft('promise', 'Pekan', PROMISE, 'Pekka lupaa vaieta.')];
+    const plain = addProposals(chapter, drafts, { text: AVAIN, codex: BARE, now: NOW, deps: DEPS });
+    expect(plain.ledger.map(item => item.subjectId)).toEqual([null, null]);
+    const linked = addProposals(chapter, drafts, { text: AVAIN, codex: BARE, lemmas: TABLE, now: NOW, deps: DEPS });
+    expect(linked.ledger.map(item => [item.subject, item.subjectId])).toEqual([['Marketan', 'cx-marketta'], ['Pekan', 'cx-pekka']]);
+    const own = addEntry(chapter, { kind: 'fact', subject: 'Varissaareen', text: 'Saareen on neljä kilometriä.', quote: DISTANCE, ...at(AVAIN, DISTANCE) }, { codex: BARE, lemmas: TABLE, now: NOW, deps: DEPS });
+    expect(own.entry.subjectId).toBe('cx-varissaari');
+  });
+
+  test('nameMentioned: a plain name is found in a text by any of its forms', () => {
+    const text = 'Torstai-iltana Marketan keppi kolahti. Riston vene oli poissa.';
+    expect(nameMentioned(text, 'Marketta')).toBe(false);
+    expect(nameMentioned(text, 'Marketta', TABLE)).toBe(true);
+    expect(nameMentioned(text, 'Risto Harju', TABLE)).toBe(false);
+    expect(nameMentioned(text, 'Risto', TABLE)).toBe(true);
+    expect(nameMentioned(text, 'Pekka', TABLE)).toBe(false);
+    expect(nameMentioned('', 'Marketta', TABLE)).toBe(false);
+    expect(nameMentioned(text, '', TABLE)).toBe(false);
+  });
+
+  test('stateBefore: the state of a subject without a link is taken when the text names it in an inflected form', () => {
+    const project = {
+      codex: [],
+      structure: [
+        { id: 'c1', title: 'Tori', content: 'Ensimmäinen luku.', ledger: [
+          createEntry({ kind: 'state', subject: 'Marketta', text: 'Marketta on sairaana.', quote: 'x', from: 0, to: 1 }, { id: 'm-state', status: 'confirmed', now: NOW }),
+          createEntry({ kind: 'state', subject: 'Pekka', text: 'Pekka on matkoilla.', quote: 'y', from: 2, to: 3 }, { id: 'p-state', status: 'confirmed', now: NOW })
+        ] },
+        { id: 'c2', title: 'Satama', content: 'Marketan keppi kolahti.' }
+      ]
+    };
+    const text = project.structure[1].content;
+    expect(stateBefore(project, 'c2', [], { text }).map(row => row.entry.id)).toEqual([]);
+    expect(stateBefore(project, 'c2', [], { text, lemmas: TABLE }).map(row => row.entry.id)).toEqual(['m-state']);
+  });
+
+  // The interplay with ruling K-1: when the confirmed ledger does not fit the budget, the choice by mentions
+  // uses the base forms
+  test('selectForReview: when the list does not fit, an unlinked subject is chosen by an inflected form of its name', () => {
+    const entry = (id, kind, subject, text) => createEntry({ kind, subject, text, quote: id, from: 0, to: 1 }, { id, status: 'confirmed', now: NOW });
+    const project = {
+      codex: [],
+      structure: [
+        { id: 'c1', title: 'Tori', content: 'Ensimmäinen luku.', ledger: [
+          entry('m-fact', 'fact', 'Marketta', 'Marketalla on harmaat silmät.'),
+          entry('p-fact', 'fact', 'Pekka', 'Pekalla on punainen lava-auto.'),
+          entry('r-fact', 'fact', 'Risto', 'Ristolla on vene.'),
+          entry('t-time', 'time', 'Tori', 'Tori aukeaa kahdeksalta.')
+        ] },
+        { id: 'c2', title: 'Satama', content: 'Marketan keppi kolahti, ja Pekalle tuli kiire.' }
+      ]
+    };
+    const text = project.structure[1].content;
+    const whole = selectForReview(project, 'c2', [], { text });
+    expect(whole).toMatchObject({ whole: true, leftOut: 0 });
+    expect(whole.items.map(item => item.entry.id)).toEqual(['m-fact', 'p-fact', 'r-fact', 't-time']);
+    const chars = whole.items.reduce((sum, item) => sum + formatEntryLine({ ...item, key: 'K0000' }).length + 1, 0) - 1;
+    // The prefix rule finds neither Marketan nor Pekalle: only the Aika entry is chosen
+    expect(selectForReview(project, 'c2', [], { text, chars }).items.map(item => item.entry.id)).toEqual(['t-time']);
+    // With the base forms both are, and Risto, whom the text does not name, is left out
+    const chosen = selectForReview(project, 'c2', [], { text, chars, lemmas: TABLE });
+    expect(chosen.items.map(item => item.entry.id)).toEqual(['m-fact', 'p-fact', 't-time']);
+    expect(chosen).toMatchObject({ whole: false, leftOut: 1, dropped: 0, total: 4 });
+    // When the list fits, the table changes nothing: all of it goes
+    expect(selectForReview(project, 'c2', [], { text, lemmas: TABLE }).items.map(item => item.entry.id)).toEqual(['m-fact', 'p-fact', 'r-fact', 't-time']);
+  });
+});

@@ -9,6 +9,7 @@ const {
   ANALYSIS_LEFT_OUT,
   THOROUGH_TEXT,
   BOOK_TEXT,
+  CONFIRM_TEXT,
   continuityBasisHint,
   thoroughCheck,
   GROUP_LABELS,
@@ -376,9 +377,16 @@ describe('own checks', () => {
 describe('describeCheck', () => {
   test('describeCheck names Käsikirjoituksen kansio for a nonfiction folder name', () => {
     const continuity = byId('continuity');
-    expect(describeCheck(continuity)).toBe('Malli vertaa lukua Tarinakansioon, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.');
+    // Ruling K-4 at the close of stage P5: the description says that the quick run asks the model twice, in a
+    // sentence that is also true of Tarkista perusteellisesti, which asks once
+    const TWICE = ' Tarkista ja Tarkista koko kirja kysyvät mallilta sen listaamista kohdista vielä toisen kerran, ennen kuin kohdat näytetään; Tarkista perusteellisesti kysyy kerran.';
+    expect(describeCheck(continuity)).toBe('Malli vertaa lukua Tarinakansioon, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.' + TWICE);
     expect(describeCheck(continuity, 'Tarinakansio')).toBe(describeCheck(continuity));
-    expect(describeCheck(continuity, 'Käsikirjoituksen kansio')).toBe('Malli vertaa lukua Käsikirjoituksen kansioon, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.');
+    expect(describeCheck(continuity, 'Käsikirjoituksen kansio')).toBe('Malli vertaa lukua Käsikirjoituksen kansioon, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.' + TWICE);
+    // The stored description of the check is the same sentence, and the words of the second request's view
+    expect(continuity.description).toBe(describeCheck(continuity));
+    expect(CONFIRM_TEXT.label).toBe('Toinen pyyntö: järjestelmäviesti');
+    expect(CONFIRM_TEXT.hint).toContain('lähetetään sille vielä kerran näillä säännöillä');
     // The stored description is the fiction wording
     expect(continuity.description).toBe(describeCheck(continuity));
   });

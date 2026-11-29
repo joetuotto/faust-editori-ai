@@ -6,7 +6,9 @@
  *       builds the request with the one assembler (getContextSession().build) whenever an input
  *       changes, and keeps the parts the author switched off
  *   ContextRow(props)            the one line under an action: what is sent and how big it is
- *   PromptDialog(props)          Näytä kehote: the system and user text exactly as they are sent
+ *   PromptDialog(props)          Näytä kehote: the system and user text exactly as they are sent; followUp
+ *                                ({ label, hint, text }) shows under them the rules of a second request the
+ *                                task may send after the answer (the Jatkuvuus check asks about its rows again)
  *   manualChoicesFor(project, built, include)   the Tarinakansio entries "Lisää kohde…" offers
  *   mountContextRow(el, props)   the same row for a host that is not React; returns the unmount
  *
@@ -25,6 +27,7 @@ import { getAIClient } from '../services/ai/aiClient.js';
 import { describeParts, MESSAGES, DROP_ORDER } from '../services/ai/contextBuilder.js';
 import { folderName, STATE_LABELS, TYPE_LABELS } from '../services/story/codex.js';
 import { formatCount } from '../services/format.fi.js';
+import { useLemmas } from './useLemmas.js';
 
 const { createElement: e, useState, useMemo } = React;
 
@@ -97,7 +100,7 @@ function lineParts(line, tail) {
 }
 
 /** Kehote: what is sent, as it is sent. A view: a press on the scrim closes it. */
-export function PromptDialog({ open, built, promptText, systemAsUser, sent, onClose }) {
+export function PromptDialog({ open, built, promptText, systemAsUser, sent, followUp, onClose }) {
   const [copied, setCopied] = useState(false);
   if (!open) return null;
   const many = !!(sent && Array.isArray(sent.messages) && sent.messages.length > 0);
@@ -139,7 +142,11 @@ export function PromptDialog({ open, built, promptText, systemAsUser, sent, onCl
     system && e(Field, { label: 'Järjestelmäviesti' },
       e('textarea', { className: 'faust-textarea faust-textarea--fit', readOnly: true, rows: 2, value: system, spellCheck: false })),
     turns.map((turn, index) => e(Field, { key: index, label: TURN_LABELS[turn.role] },
-      e('textarea', { className: 'faust-textarea faust-textarea--fit', readOnly: true, rows: 2, value: turn.content, spellCheck: false })))
+      e('textarea', { className: 'faust-textarea faust-textarea--fit', readOnly: true, rows: 2, value: turn.content, spellCheck: false }))),
+    // A second request the task sends when the first answer asks for it: its rules, under the first request.
+    // The size in the foot and Kopioi kehote are the first request's, which is the one sent now.
+    followUp && typeof followUp.text === 'string' && followUp.text !== '' && e(Field, { label: followUp.label, hint: followUp.hint },
+      e('textarea', { className: 'faust-textarea faust-textarea--fit', readOnly: true, rows: 2, value: followUp.text, spellCheck: false }))
   );
 }
 
@@ -152,7 +159,7 @@ export function ContextRow(props) {
   const {
     built, parts, note, folder = 'Tarinakansio', taskId,
     exclude = [], include = [], onExcludeChange, onIncludeChange,
-    manualChoices = [], notice, promptText, systemAsUser, sent
+    manualChoices = [], notice, promptText, systemAsUser, sent, followUp
   } = props;
   const [expanded, setExpanded] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
@@ -174,7 +181,7 @@ export function ContextRow(props) {
     className: 'faust-link',
     onClick: () => setShowPrompt(true)
   }, 'Näytä kehote');
-  const dialog = e(PromptDialog, { open: showPrompt, built, promptText, systemAsUser, sent, onClose: () => setShowPrompt(false) });
+  const dialog = e(PromptDialog, { open: showPrompt, built, promptText, systemAsUser, sent, followUp, onClose: () => setShowPrompt(false) });
 
   // Plain mode: a description given by the caller (a batch of several requests)
   if (!built) {
@@ -249,7 +256,10 @@ export function ContextRow(props) {
       // A summary that is older than its chapter's text carries the word after its label (the builder writes it):
       // the line under the row says what the word means
       ((Array.isArray(part.staleChapters) && part.staleChapters.length > 0) || part.stale === true) && !off &&
-        e('div', { className: 'faust-field__hint' }, MESSAGES.staleSummary)
+        e('div', { className: 'faust-field__hint' }, MESSAGES.staleSummary),
+      // The confirmed entries of the earlier chapters did not all fit: how many were left out, and which are in
+      part.id === 'ledger' && part.leftOut > 0 && !off &&
+        e('div', { className: 'faust-field__hint' }, MESSAGES.ledgerLeftOut(part.leftOut))
     );
   };
 
@@ -337,6 +347,9 @@ export function useContextPreview(args = {}) {
   const spec = isRecord(task) ? task : null;
   const from = selection ? (selection.from ?? selection.start) : null;
   const to = selection ? (selection.to ?? selection.end) : null;
+  // The session reads Voikko's base forms at every build (stage P6): the row is built again when the table
+  // changes, so it shows the entries a request sent now would carry
+  const { table: lemmaTable } = useLemmas();
 
   const built = useMemo(() => {
     if (disabled || !project || !task) return null;
@@ -346,7 +359,7 @@ export function useContextPreview(args = {}) {
       exclude, include, role, answerTokens
     });
   }, [disabled, taskId, spec && spec.role, spec && spec.instruction, spec && spec.payload, spec && spec.rules && spec.rules.join('\n'),
-    project, chapterId, text, cursor, from, to, exclude, include, role, answerTokens]);
+    project, chapterId, text, cursor, from, to, exclude, include, role, answerTokens, lemmaTable]);
 
   const systemAsUser = built && built.model ? getAIClient().modelSettings(built.model).systemAsUser === true : false;
   const rowProps = built ? {

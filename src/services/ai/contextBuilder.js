@@ -57,10 +57,12 @@ const LANGUAGE_RULES = {
 // After the label of a summary whose chapter text has changed since (Mitä malli näkee)
 const STALE_WORD = 'vanhentunut';
 
-// The one wording for a blocked chapter, and what the word after a summary's label means
+// The one wording for a blocked chapter, what the word after a summary's label means, and what the row says
+// under the entries of Jatkuvuuskirja when not all of them fitted (ruling K-1 of stage P5)
 const MESSAGES = {
   noAI: 'Tämä luku on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.',
-  staleSummary: 'Vanhentunut: luvun teksti on muuttunut tiivistelmän tekemisen jälkeen.'
+  staleSummary: 'Vanhentunut: luvun teksti on muuttunut tiivistelmän tekemisen jälkeen.',
+  ledgerLeftOut: (n) => `Kaikki aiempien lukujen vahvistetut kirjaukset eivät mahtuneet: ${n === 1 ? '1 kirjaus' : `${formatCount(n)} kirjausta`} jäi pois. Mukana ovat tekstissä mainittujen kirjaukset ja aikakirjaukset, uusimmat ensin.`
 };
 
 const STANDARD_PARTS = ['style', 'brief', 'avoid', 'codexAlways', 'codexMentioned', 'summaries', 'before', 'after'];
@@ -464,12 +466,15 @@ function avoidItems(value) {
  * exclude: part ids and item keys ('codex:<id>', 'summary:<chapterId>'). The three ledger parts
  *   ('ledger', 'ledgerState', 'ledgerOpen') are switched off as wholes.
  * include: 'codex:<id>' keys the author added by hand.
+ * lemmas: Voikko's base forms (src/services/language/lemmas.js), when the app has them: mentions of
+ *   Tarinakansio entries and of the subjects of Jatkuvuuskirja are then found in every inflected form.
+ *   Without them the prefix rule alone decides, as before.
  *
  * @returns Built: { system, messages, parts, totalChars, totalTokens,
  *   budgetTokens, charsPerToken, overBudget, blocked, dropped, language }
  */
 function buildContext({
-  task, project, chapterId, text, cursor = null, selection = null, budget = {}, exclude = [], include = []
+  task, project, chapterId, text, cursor = null, selection = null, budget = {}, exclude = [], include = [], lemmas = null
 } = {}) {
   const spec = typeof task === 'string' ? { id: task } : (isRecord(task) ? task : {});
   const profile = has(TASK_PROFILES, spec.id) ? TASK_PROFILES[spec.id] : TASK_PROFILES.custom;
@@ -563,7 +568,8 @@ function buildContext({
     text: searched,
     include: Array.isArray(include) ? include : [],
     exclude: Array.from(excluded),
-    detectMentions: MENTION_DETECTION
+    detectMentions: MENTION_DETECTION,
+    lemmas
   });
   const entryItems = (entries) => entries.map(entry => ({
     key: `codex:${entry.id}`,
@@ -659,10 +665,19 @@ function buildContext({
         quote: asText(row.entry.quote), located: row.entry.located === true
       }
     });
-    // The rows as items within a character limit; `fromEnd` keeps the last rows when the limit is met
+    // The rows as items within a character limit; `fromEnd` keeps the last rows when the limit is met.
+    // missing: rows that were left out before this (the confirmed entries that did not fit the part's budget)
     const addLedgerPart = (id, label, rows, limit, { shrink, fromEnd, missing = 0 }) => {
       const fresh = rows.filter(row => !taken.has(row.entry.id));
-      if (fresh.length === 0) return;
+      if (fresh.length === 0) {
+        // Nothing was chosen although there are entries (they did not fit, and the text names none of their
+        // subjects): the part is listed as one that did not fit, so that the row can say how many were left out
+        if (missing > 0 && !excluded.has(id)) {
+          addPart(id, 'user', label, [], 0, shrink, { leftOut: missing });
+          parts[id].state = 'dropped';
+        }
+        return;
+      }
       if (excluded.has(id)) {
         const all = fresh.map(row => lineItem(row, null));
         addPart(id, 'user', label, all, itemsText(all).length, shrink);
@@ -675,19 +690,21 @@ function buildContext({
       }
       const items = kept.map(row => lineItem(row, keyed ? `K${nextKey++}` : null));
       kept.forEach(row => taken.add(row.entry.id));
-      addPart(id, 'user', label, items, size(fresh), shrink);
+      addPart(id, 'user', label, items, size(fresh), shrink, missing > 0 ? { leftOut: missing } : {});
       if (kept.length < fresh.length || missing > 0) parts[id].state = kept.length > 0 ? 'cut' : 'dropped';
     };
 
     if (wanted.has('ledger') && limits.ledger > 0) {
-      // The entries of the subjects the text names and every Aika entry, the newest within the limit, in reading order
-      const picked = selectForReview(project, chapterId, mentionedIds, { chars: excluded.has('ledger') ? Infinity : limits.ledger, text: searched });
-      addLedgerPart('ledger', 'Jatkuvuuskirja: aiemmat kirjaukset', picked.items, Infinity, { shrink: 'first', fromEnd: true, missing: picked.dropped });
+      // Every confirmed entry of the chapters before when they fit the limit (ruling K-1 of stage P5). When they
+      // do not: the entries of the subjects the text names and every Aika entry, the newest within the limit.
+      // In reading order either way; what was left out is counted, and the part then reads as cut
+      const picked = selectForReview(project, chapterId, mentionedIds, { chars: excluded.has('ledger') ? Infinity : limits.ledger, text: searched, lemmas });
+      addLedgerPart('ledger', 'Jatkuvuuskirja: aiemmat kirjaukset', picked.items, Infinity, { shrink: 'first', fromEnd: true, missing: picked.leftOut });
     }
     if (wanted.has('ledgerState') && limits.ledgerState > 0) {
       // The latest Tila and Fakta entries of the named subjects, at most three each; in reading order, so the
       // oldest give way first. A subject without a Tarinakansio link is named by its name in the working text
-      const rows = stateBefore(project, chapterId, mentionedIds, { text: searched }).slice().reverse();
+      const rows = stateBefore(project, chapterId, mentionedIds, { text: searched, lemmas }).slice().reverse();
       addLedgerPart('ledgerState', 'Jatkuvuuskirja: mainittujen tila', rows, limits.ledgerState, { shrink: 'first', fromEnd: true });
     }
     if (wanted.has('ledgerOpen') && limits.ledgerOpen > 0) {
@@ -802,6 +819,8 @@ function buildContext({
       extra.stale = true;
       label = `${label} (${STALE_WORD})`;
     }
+    // The confirmed entries of the earlier chapters that did not fit the part's own budget (selectForReview)
+    if (id === 'ledger' && part.leftOut > 0) extra.leftOut = part.leftOut;
     push(id, label, part.where, itemsText(part.items), part.full, part.state, false, extra);
   };
 

@@ -104,6 +104,10 @@ function createQuickEdit(deps) {
   const writeAtCursor = deps.writeAtCursor === true;
   const confirmDelete = typeof deps.confirmDelete === 'function' ? deps.confirmDelete : null;
   const notify = typeof deps.notify === 'function' ? deps.notify : () => {};
+  // Voikko's base forms of the chapter as it is now and of the words of the instruction (long-manuscript stage
+  // P6): lemmasReady(chapterId, text, [instruction]) gives null when there is nothing to wait for, else a
+  // promise that ends when they are there or a moment has passed (lemmaCache.js ready)
+  const lemmasReady = typeof deps.lemmasReady === 'function' ? deps.lemmasReady : null;
 
   let sessions = [];        // edit sessions of this project, oldest first (memory only)
   let writes = [];          // one record per insert block, for "Uusi yritys"
@@ -448,11 +452,53 @@ function createQuickEdit(deps) {
     });
   }
 
+  // A request is built only when the base forms of the chapter's text and of the instruction's words are in
+  // (or a moment has passed): the entries its context mentions are then found in their inflected forms, also
+  // a name the author wrote only in the instruction ("Kirjoita Pekan lähdöstä"; review of the stage, C-05).
+  // With nothing to wait for the run starts in the same call, as it always did; during the wait a second
+  // press starts nothing. `holder` is what the wait belongs to: the prompt, or the record of a draft.
+  function whenLemmas(holder, chapterId, instruction, go) {
+    if (holder.awaitingLemmas) return;
+    const editor = getEditor();
+    let waiting = null;
+    if (lemmasReady && editor) {
+      try {
+        const words = typeof instruction === 'string' && instruction.trim() !== '' ? [instruction] : [];
+        waiting = lemmasReady(chapterId, editor.value, words);
+      } catch (error) {
+        waiting = null;
+      }
+    }
+    if (!waiting || typeof waiting.then !== 'function') {
+      go();
+      return;
+    }
+    holder.awaitingLemmas = true;
+    const start = () => {
+      holder.awaitingLemmas = false;
+      go();
+    };
+    waiting.then(start, start);
+  }
+
+  // The wait of the open prompt; a prompt that was closed meanwhile is stopped by the run's own first check
+  function afterLemmas(p, instruction, go) {
+    if (prompt !== p) {
+      go();
+      return;
+    }
+    whenLemmas(p, p.chapterId, instruction, go);
+  }
+
+  function runEdit(p, run) {
+    afterLemmas(p, run.instruction, () => runEditNow(p, run));
+  }
+
   /**
    * Steps 1–8 of the edit flow.
    * run = { kind: 'edit', instruction, typed, log, title, actionId?, overrideModel?, attemptTitle?, instructionLabel? }
    */
-  function runEdit(p, run) {
+  function runEditNow(p, run) {
     const editor = getEditor();
     if (prompt !== p || !editor || active || !aiOn()) return;
 
@@ -1136,6 +1182,10 @@ function createQuickEdit(deps) {
   }
 
   function runWrite(p, directionText) {
+    afterLemmas(p, directionText, () => runWriteNow(p, directionText));
+  }
+
+  function runWriteNow(p, directionText) {
     const editor = getEditor();
     if (prompt !== p || !editor || active || !aiOn()) return;
 
@@ -1331,12 +1381,29 @@ function createQuickEdit(deps) {
       notify('warning', context.noAIMessage);
       return;
     }
+    // Built like the first attempt: after the base forms of the text as it is now and of the direction are
+    // in (review of the stage, C-05: the retry used to build its context without the wait)
+    whenLemmas(record, chapterId, record.direction, () => retryWrite(record, block.id, chapterId));
+  }
+
+  // The retry itself. It may start a moment after the press (whenLemmas), so everything is read again: the
+  // editor, the chapter on screen, the switch, the block.
+  function retryWrite(record, blockId, chapterId) {
+    const view = getView();
+    const editor = getEditor();
+    if (active || !aiOn() || !view || !editor || chapterId !== getChapterId()) return;
+    const block = typeof editor.getInsertBlock === 'function' ? editor.getInsertBlock() : null;
+    if (!block || block.id !== blockId) return;
+    if (context.isBlocked(project(), chapterId)) {
+      notify('warning', context.noAIMessage);
+      return;
+    }
     record.pos = Number.isFinite(block.pos) ? block.pos : record.pos;
     const refused = (reason) => notify('warning', (reason && (reason.blocked || reason.note)) || promptMessage('no-paragraph'));
     if (!prepareWrite(record, editor, record.pos, refused)) return;
 
     // Earlier attempts stay; -1 means one is still streaming
-    if (editor.retryInsertBlock(block.id) < 0) return;
+    if (editor.retryInsertBlock(blockId) < 0) return;
     record.view = view;
     sendWrite(record);
   }

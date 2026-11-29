@@ -1950,3 +1950,30 @@ describe('createProofreadSelection', () => {
     expect(failed).toMatchObject({ ok: false, changes: [], reasonText: 'Ei ehdotusta: yhteys katkesi', note: 'Keskeytyi virheeseen: Ei korjattavaa' });
   });
 });
+
+// Long-manuscript stage P6: the app waits for Voikko's base forms before a run builds its first batch
+// (params.prepare), so the names a batch is told to leave alone are the entries the text mentions in any form
+describe('prepare: awaited before anything is built (stage P6)', () => {
+  const TEXT = 'Hän sanoi että tulee.';
+
+  test('nothing is sent before prepare has ended; its ending badly is not the run\'s failure', async () => {
+    let release;
+    const prepare = jest.fn(() => new Promise((resolve) => { release = resolve; }));
+    const model = fakeModel(fixing(addComma));
+    const running = runProofread({ text: TEXT, deps, meta: { chapterId: 'c1' }, runId: 'ajo-p6', request: model.request, prepare, onBatch: () => {} });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(model.calls).toHaveLength(0);
+    release(false);
+    const result = await running;
+    expect(model.calls).toHaveLength(1);
+    expect(result.corrections).toBe(1);
+
+    for (const failing of [() => Promise.reject(new Error('Voikko kaatui')), () => { throw new Error('rikki'); }, () => null]) {
+      const { result: ended, calls } = await run(TEXT, fixing(addComma), { prepare: failing });
+      expect(calls).toHaveLength(1);
+      expect(ended.corrections).toBe(1);
+    }
+  });
+});

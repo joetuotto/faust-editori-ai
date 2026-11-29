@@ -649,6 +649,8 @@ function createAIClient(deps = {}) {
         stopReason: result.stopReason,
         requests: sendResults.length,
         runId: meta.runId,
+        // A request its run does not depend on: its failure is not the run's outcome in the log (usageLog.js)
+        aside: meta.aside === true,
         chapterId: meta.chapterId,
         tokensIn: tokens('inputTokens'),
         tokensOut: tokens('outputTokens'),

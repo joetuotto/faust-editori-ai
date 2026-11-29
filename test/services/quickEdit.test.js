@@ -3026,3 +3026,160 @@ describe('review fixes (I-05)', () => {
     expect(short.prompt.title).toBe('b'.repeat(40));
   });
 });
+
+// Long-manuscript stage P6: a request waits a moment for Voikko's base forms of the chapter as it is now
+// (deps.lemmasReady, the app's lemma cache), so the entries its context mentions are found in every form
+describe('the wait for the base forms before a request is built (stage P6)', () => {
+  const waiter = () => {
+    const state = { release: null, calls: [] };
+    state.lemmasReady = jest.fn((chapterId, text, words) => {
+      state.calls.push([chapterId, text, words]);
+      return new Promise((resolve) => { state.release = resolve; });
+    });
+    return state;
+  };
+
+  test('with nothing to wait for the run starts in the same call, as it always did', () => {
+    const lemmasReady = jest.fn(() => null);
+    const h = harness({ deps: { lemmasReady } });
+    h.quick.open();
+    h.send({ type: 'submit', instruction: 'Tiivistä' });
+    expect(lemmasReady).toHaveBeenCalledWith('chapter-1', h.editor.value, ['Tiivistä']);
+    expect(h.context.build).toHaveBeenCalledTimes(1);
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+  });
+
+  test('an edit is built and sent only when the base forms are in; a second Enter during the wait starts nothing', async () => {
+    const wait = waiter();
+    const h = harness({ deps: { lemmasReady: wait.lemmasReady } });
+    h.quick.open();
+    h.send({ type: 'submit', instruction: 'Tiivistä' });
+    h.send({ type: 'submit', instruction: 'Tiivistä' });
+    await flush();
+    expect(wait.lemmasReady).toHaveBeenCalledTimes(1);
+    // The instruction's own words are asked with the chapter's (C-05)
+    expect(wait.calls[0]).toEqual(['chapter-1', h.editor.value, ['Tiivistä']]);
+    expect(h.context.build).not.toHaveBeenCalled();
+    expect(h.ai.requestEdit).not.toHaveBeenCalled();
+
+    wait.release(true);
+    await flush();
+    expect(h.context.build).toHaveBeenCalledTimes(1);
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+    // The request is the one the instruction asked for
+    expect(h.context.build.mock.calls[0][0].task.instruction).toContain('Tiivistä');
+  });
+
+  test('a wait that ran out or failed lets the request go: it is built with what there is', async () => {
+    for (const ending of [(wait) => wait.release(false), null]) {
+      const wait = waiter();
+      const lemmasReady = ending ? wait.lemmasReady : jest.fn(() => Promise.reject(new Error('Voikko kaatui')));
+      const h = harness({ deps: { lemmasReady } });
+      h.quick.open();
+      h.send({ type: 'submit', instruction: 'Tiivistä' });
+      await flush();
+      if (ending) ending(wait);
+      await flush();
+      expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+    }
+    // A source that throws is no source
+    const h = harness({ deps: { lemmasReady: () => { throw new Error('rikki'); } } });
+    h.quick.open();
+    h.send({ type: 'submit', instruction: 'Tiivistä' });
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+  });
+
+  test('a prompt that was closed during the wait sends nothing', async () => {
+    const wait = waiter();
+    const h = harness({ deps: { lemmasReady: wait.lemmasReady } });
+    h.quick.open();
+    h.send({ type: 'submit', instruction: 'Tiivistä' });
+    await flush();
+    h.send({ type: 'close', reason: 'escape' });
+    expect(h.ui.current).toBeNull();
+    wait.release(true);
+    await flush();
+    expect(h.context.build).not.toHaveBeenCalled();
+    expect(h.ai.requestEdit).not.toHaveBeenCalled();
+  });
+
+  test('writing at the cursor waits the same way: no block is opened before the base forms are in', async () => {
+    const wait = waiter();
+    const MARKED = 'Ilta pimeni.\nÅke seisoi rannalla.|\nKolmas kappale.';
+    const h = harness({ marked: MARKED, deps: { writeAtCursor: true, lemmasReady: wait.lemmasReady } });
+    h.quick.open();
+    expect(h.prompt.mode).toBe('write');
+    h.send({ type: 'submit', instruction: 'Sumu nousee' });
+    await flush();
+    expect(wait.calls[0]).toEqual(['chapter-1', h.editor.value, ['Sumu nousee']]);
+    expect(h.editor.startInsertBlock).not.toHaveBeenCalled();
+    expect(h.ai.requestEdit).not.toHaveBeenCalled();
+    wait.release(true);
+    await flush();
+    expect(h.editor.startInsertBlock).toHaveBeenCalledTimes(1);
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+    expect(h.context.build.mock.calls[0][0]).toMatchObject({ role: 'prose', chapterId: 'chapter-1' });
+  });
+
+  test('a write with no direction asks for the words of the text alone', async () => {
+    const wait = waiter();
+    const h = harness({ marked: 'Ilta pimeni.\nÅke seisoi rannalla.|\nKolmas kappale.', deps: { writeAtCursor: true, lemmasReady: wait.lemmasReady } });
+    h.quick.open();
+    h.send({ type: 'submit', instruction: '   ' });
+    await flush();
+    expect(wait.calls[0]).toEqual(['chapter-1', h.editor.value, []]);
+  });
+
+  // Review of the stage, C-05: Uusi yritys built its context without the wait
+  test('Uusi yritys of a draft waits the same way, with the direction of the draft, and builds only then', async () => {
+    const wait = waiter();
+    const MARKED = 'Ilta pimeni.\nÅke seisoi rannalla.|\nKolmas kappale.';
+    const h = harness({ marked: MARKED, deps: { writeAtCursor: true, lemmasReady: wait.lemmasReady } });
+    h.quick.open();
+    h.send({ type: 'submit', instruction: 'Kirjoita Pekan lähdöstä' });
+    await flush();
+    wait.release(true);
+    await flush();
+    h.lastCall.accept('Pekka lähti aamulla.');
+    await flush();
+    expect(h.context.build).toHaveBeenCalledTimes(1);
+
+    h.blockAction('retry');
+    h.blockAction('retry');   // a second press during the wait starts nothing
+    await flush();
+    expect(wait.lemmasReady).toHaveBeenCalledTimes(2);
+    expect(wait.calls[1]).toEqual(['chapter-1', h.editor.value, ['Kirjoita Pekan lähdöstä']]);
+    expect(h.context.build).toHaveBeenCalledTimes(1);
+    expect(h.editor.retryInsertBlock).not.toHaveBeenCalled();
+
+    wait.release(true);
+    await flush();
+    expect(h.context.build).toHaveBeenCalledTimes(2);
+    expect(h.editor.retryInsertBlock).toHaveBeenCalledTimes(1);
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(2);
+    expect(h.context.build.mock.calls[1][0].task).toEqual(h.context.build.mock.calls[0][0].task);
+  });
+
+  test('a retry whose draft went away during the wait, or whose chapter was left, sends nothing', async () => {
+    for (const leave of ['block', 'chapter']) {
+      const wait = waiter();
+      const h = harness({ marked: 'Ilta pimeni.\nÅke seisoi rannalla.|\nKolmas kappale.', deps: { writeAtCursor: true, lemmasReady: wait.lemmasReady } });
+      h.quick.open();
+      h.send({ type: 'submit', instruction: 'Sumu nousee' });
+      await flush();
+      wait.release(true);
+      await flush();
+      h.lastCall.accept('Sumu nousi järveltä.');
+      await flush();
+
+      h.blockAction('retry');
+      await flush();
+      if (leave === 'block') h.editor.block = null;
+      else h.state.chapterId = 'chapter-2';
+      wait.release(true);
+      await flush();
+      expect(h.editor.retryInsertBlock).not.toHaveBeenCalled();
+      expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+    }
+  });
+});

@@ -109,7 +109,9 @@ test('build passes the budget object to buildContext unchanged and returns model
     selection: { from: 14, to: 28 },
     budget,
     exclude: [],
-    include: ['codex:d']
+    include: ['codex:d'],
+    // No source of Voikko's base forms was given: mentions are found by the prefix rule (stage P6)
+    lemmas: null
   });
   expect(passed.task).toBe(args.task);
   expect(passed.project).toBe(project);
@@ -235,25 +237,65 @@ test('getExclude returns [] when nothing is stored', () => {
   expect(store.values['context.exclude'].edit).toEqual(['style']);
 });
 
-test('getContextSession builds one session over the app\'s client and settings store, on first use', () => {
+// Long-manuscript stage P6: every build reads Voikko's base forms from the session's source, so every request
+// finds mentions in their inflected forms without its caller knowing of the table
+test('build hands the lemma table of its source to buildContext at every build; the call\'s own table wins', () => {
+  const TABLE = new Map([['pekan', ['pekka']], ['pekka', ['pekka']]]);
+  let current = null;
+  const lemmas = { table: jest.fn(() => current) };
+  const session = createContextSession({ aiClient: fakeClient(), settings: fakeSettings(), lemmas });
+  const spy = jest.spyOn(contextBuilder, 'buildContext');
+
+  // No table yet (Voikko is not installed, or the setting is off)
+  session.build(call());
+  expect(spy.mock.calls[0][0].lemmas).toBeNull();
+  // The table as it is at the moment of the build
+  current = TABLE;
+  session.build(call());
+  expect(spy.mock.calls[1][0].lemmas).toBe(TABLE);
+  expect(lemmas.table).toHaveBeenCalledTimes(2);
+  // A caller's own choice, also the choice of none
+  const other = new Map();
+  session.build(call({ lemmas: other }));
+  expect(spy.mock.calls[2][0].lemmas).toBe(other);
+  session.build(call({ lemmas: null }));
+  expect(spy.mock.calls[3][0].lemmas).toBeNull();
+  expect(lemmas.table).toHaveBeenCalledTimes(2);
+  // A source that is not one is no source
+  const plain = createContextSession({ aiClient: fakeClient(), settings: fakeSettings(), lemmas: {} });
+  plain.build(call());
+  expect(spy.mock.calls[4][0].lemmas).toBeNull();
+});
+
+test('getContextSession builds one session over the app\'s client, settings store and lemma cache, on first use', () => {
   const getAIClient = jest.fn(() => fakeClient());
   const getSettingsStore = jest.fn(() => fakeSettings({ 'context.exclude': { edit: ['brief'] } }));
+  const TABLE = new Map([['hän', ['hän']]]);
+  const getLemmaCache = jest.fn(() => ({ table: () => TABLE }));
 
-  // The two modules belong to the request layer; here they are stand-ins at the same paths
+  // The three modules belong to other layers; here they are stand-ins at the same paths
   jest.doMock('../../src/services/ai/aiClient.js', () => ({ getAIClient }), { virtual: true });
   jest.doMock('../../src/services/settingsStore.js', () => ({ getSettingsStore }), { virtual: true });
+  jest.doMock('../../src/services/language/lemmaCache.js', () => ({ getLemmaCache }), { virtual: true });
   try {
     jest.isolateModules(() => {
       const isolated = require('../../src/services/ai/contextSession');
       // Nothing is asked for when the module loads
       expect(getAIClient).not.toHaveBeenCalled();
       expect(getSettingsStore).not.toHaveBeenCalled();
+      expect(getLemmaCache).not.toHaveBeenCalled();
 
       const first = isolated.getContextSession();
       const second = isolated.getContextSession();
       expect(second).toBe(first);
       expect(getAIClient).toHaveBeenCalledTimes(1);
       expect(getSettingsStore).toHaveBeenCalledTimes(1);
+      expect(getLemmaCache).toHaveBeenCalledTimes(1);
+      // The app's builds read the cache's table
+      const spy = jest.spyOn(require('../../src/services/ai/contextBuilder'), 'buildContext');
+      first.build(call({ answerTokens: 300 }));
+      expect(spy.mock.calls[0][0].lemmas).toBe(TABLE);
+      spy.mockRestore();
 
       expect(Object.keys(first).sort()).toEqual(['build', 'getExclude', 'setExclude']);
       expect(first.getExclude('edit')).toEqual(['brief']);
@@ -264,5 +306,6 @@ test('getContextSession builds one session over the app\'s client and settings s
   } finally {
     jest.dontMock('../../src/services/ai/aiClient.js');
     jest.dontMock('../../src/services/settingsStore.js');
+    jest.dontMock('../../src/services/language/lemmaCache.js');
   }
 });

@@ -8,6 +8,11 @@
  *
  * Arguments are constants. Manuscript text only ever travels through stdin.
  * The parsers are pure functions (test/utils/voikko.test.js).
+ *
+ * FAUST_VOIKKO=off in the app's environment makes detect() answer "not found"
+ * without looking: the way to see the app as it is on a machine without Voikko
+ * (a test run), with nothing on the machine changed. It is read at every
+ * detect, so a status asked again with `recheck` follows it.
  */
 const childProcess = require('child_process');
 const fs = require('fs');
@@ -92,6 +97,24 @@ function parseSpellOutput(stdout) {
 }
 
 const GC_ERROR = /^\[code=(\d+), level=\d+, descr="[^"]*", stpos=(\d+), len=(\d+), suggs=\{(.*)\}\](?: \((.*)\))?$/;
+
+/**
+ * The base forms of analysed words, for a caller that needs nothing else of the analysis (the lemma tables of
+ * the renderer, src/services/language/lemmaCache.js): a chapter's words with every field of every reading are
+ * some hundreds of kilobytes over IPC, their base forms a tenth of that.
+ * @param {Array<{word: string, known: boolean, analyses: Array<Record<string, string>>}>} results from analyze()
+ * @returns {Array<{word: string, known: boolean, baseForms: string[]}>} the BASEFORM of each reading, each once
+ */
+function baseFormsOf(results) {
+  return (Array.isArray(results) ? results : []).map((result) => {
+    const forms = [];
+    for (const analysis of Array.isArray(result && result.analyses) ? result.analyses : []) {
+      const form = analysis && typeof analysis.BASEFORM === 'string' ? analysis.BASEFORM : '';
+      if (form && !forms.includes(form)) forms.push(form);
+    }
+    return { word: String(result && result.word != null ? result.word : ''), known: !!(result && result.known === true), baseForms: forms };
+  });
+}
 
 /**
  * Output of voikkogc: error lines, and a line "-" after every paragraph.
@@ -240,7 +263,11 @@ function createVoikko(overrides = {}) {
     return [...new Set(dirs.filter(dir => typeof dir === 'string' && dir.trim() !== ''))];
   }
 
+  // The switch of a test run: the app behaves as on a machine without Voikko
+  const switchedOff = () => String(env.FAUST_VOIKKO || '').trim().toLowerCase() === 'off';
+
   async function probe() {
+    if (switchedOff()) return makeStatus({ reason: 'not-found' });
     let binDir = null;
     for (const dir of searchDirs()) {
       if (await isExecutable(path.join(dir, 'voikkospell'))) {
@@ -403,6 +430,7 @@ module.exports = {
   parseSpellOutput,
   parseGrammarOutput,
   parseSuggestions,
+  baseFormsOf,
   codePointToUtf16,
   sanitizeLine,
   CANDIDATE_DIRS,

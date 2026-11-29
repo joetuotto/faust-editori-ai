@@ -83,6 +83,12 @@ import { ThreadProposals } from './src/components/ThreadProposals.js';
 import { LedgerPanel } from './src/components/LedgerPanel.js';
 import { runChapterLedger, extractionReport, LEDGER_PASS_TEXT } from './src/services/ai/ledgerPass.js';
 import { addProposals } from './src/services/story/ledger.js';
+// Voikko's base forms (long-manuscript stages P6 and P7): the lemma cache is kept warm for the open book, a
+// subject a model names is linked by its base form, and Etsi can search every inflected form of a word
+import { useLemmas, useLemmaWarmup } from './src/components/useLemmas.js';
+import { getLemmaCache, lemmasReady } from './src/services/language/lemmaCache.js';
+import { searchAllForms, LEMMA_SEARCH_TEXT } from './src/services/language/lemmaSearch.js';
+import { SearchFormsOption, SearchFormsProgress, SearchFormsNote, SearchFormsList, useFormSearch } from './src/components/SearchFormsList.js';
 import { locateQuote } from './src/editor/locateQuote.js';
 import { projectKind } from './src/services/story/codex.js';
 import { QuickCheckResult } from './src/components/QuickCheckResult.js';
@@ -891,6 +897,9 @@ function FAUSTApp() {
   const [useRegex, setUseRegex] = useState(false);
   const [searchInAllChapters, setSearchInAllChapters] = useState(false);
   const [searchGlobally, setSearchGlobally] = useState(false); // Search in chapters, characters, locations, threads
+  // Kaikki taivutusmuodot (stage P7): every inflected form of the word in every chapter, by Voikko's base forms.
+  // The run of such a search (which one is current, its progress line, its note) is formSearch, further down.
+  const [searchForms, setSearchForms] = useState(false);
   const [searchResults, setSearchResults] = useState([]); // Array of {type, start, end, text, chapterId, chapterTitle, itemId, itemName}
   const [currentSearchIndex, setCurrentSearchIndex] = useState(-1);
   // The regular expression in the find field does not compile (shown under the field)
@@ -1027,6 +1036,13 @@ function FAUSTApp() {
     avoid: highlightAvoid ? project.avoidWords : [],
     codex: underlineMentions ? project.codex : []
   }), [project.avoidWords, project.codex, highlightAvoid, underlineMentions]);
+
+  // Voikko's base forms (stage P6): the cache is warmed for the open chapter at once, for an edited chapter
+  // after a pause in typing and for the rest of the book in the background; `lemmas` says whether Voikko is there
+  const lemmas = useLemmas();
+  useLemmaWarmup({ project, activeChapterId: activeChapter ? activeChapter.id : null, activeText: activeChapter ? activeChapter.content : '', projectKey: projectEpoch });
+  // The search by base form is on only while Voikko is there (the option is disabled without it)
+  const formsSearch = searchForms && lemmas.available;
 
   // A selection belongs to the chapter it was made in: another chapter or project starts without one,
   // so the selected text of a chapter marked "Ei tekoälylle" cannot follow the author elsewhere
@@ -1877,8 +1893,17 @@ function FAUSTApp() {
 
   const snippet = (text, start, end, radius) => excerptOf(text, start, end, radius);
 
+  // Every chapter of the book as the search by base form reads them, the open one as the editor has it now.
+  // Read through the ref: the search waits for Voikko, and the author may type meanwhile
+  const formSearchChapters = () => flatChapters(projectRef.current.structure)
+    .map(chapter => ({ id: chapter.id, title: chapter.title, content: chapterText(chapter) }));
+
   // All matches for a term with the current options and scope
   const collectSearchResults = (term) => {
+    // Kaikki taivutusmuodot: every chapter, by the lemma tables as they are now (a word typed a moment ago,
+    // not analysed yet, is matched by its beginning)
+    if (formsSearch) return searchAllForms(formSearchChapters(), term, getLemmaCache().table({ any: true }), { snippet });
+
     const options = searchOptions();
     const results = [];
 
@@ -1939,6 +1964,19 @@ function FAUSTApp() {
       return;
     }
 
+    // Kaikki taivutusmuodot: the chapters that are not analysed yet are read into words first (formSearch), and
+    // the hits come to showSearchResults when that is done. Nothing but spaces is nothing to search for.
+    if (formsSearch) {
+      setFindPatternError(false);
+      setSearchResults([]);
+      setCurrentSearchIndex(-1);
+      if (!formSearch.start(term)) return;
+      // The word being searched, from now on: typing another one gives this search up (the effect on searchTerm)
+      lastSearchRef.current = term;
+      addToSearchHistory(term);
+      return;
+    }
+
     // An invalid regular expression is the field's error state, not a notification
     if (!buildSearchPattern(term, searchOptions())) {
       setSearchResults([]);
@@ -1950,7 +1988,11 @@ function FAUSTApp() {
 
     addToSearchHistory(term);
 
-    const results = collectSearchResults(term);
+    showSearchResults(term, collectSearchResults(term));
+  };
+
+  // The hits of a search on screen: the first one at or after the cursor in the open chapter is the current one
+  const showSearchResults = (term, results) => {
     lastSearchRef.current = term;
 
     // Start from the first match at or after the cursor in the open chapter
@@ -1966,8 +2008,15 @@ function FAUSTApp() {
     if (results.length > 0) showResult(results[first]);
 
     console.log('[Find] Found', results.length, 'matches for:', term,
-      searchGlobally ? '(global)' : searchInAllChapters ? '(all chapters)' : '(current chapter)');
+      formsSearch ? '(all forms)' : searchGlobally ? '(global)' : searchInAllChapters ? '(all chapters)' : '(current chapter)');
   };
+
+  // Etsi with Kaikki taivutusmuodot (stage P7). Voikko is asked for the chapters it has not read yet, one batch
+  // a chapter, while the app stays usable; the line under the options says how far it is, when it takes a while.
+  // A newer search, another option or closing Etsi ends a waiting one (formSearch.cancel). The run itself is
+  // createFormSearch of lemmaSearch.js. The chapters are read and the hits shown through the render that is
+  // the latest when the search needs them: the author may have opened another chapter while Voikko worked.
+  const formSearch = useFormSearch({ getChapters: formSearchChapters, snippet, onResults: showSearchResults });
 
   // Add to search history
   const addToSearchHistory = (term) => {
@@ -2289,6 +2338,8 @@ function FAUSTApp() {
   };
 
   const replaceCurrent = () => {
+    // The forms found differ from each other: one replacement cannot be right for all of them
+    if (formsSearch) return;
     const result = searchResults[currentSearchIndex];
     if (!result || !result.chapterId || !activeChapter) return;
 
@@ -2322,7 +2373,7 @@ function FAUSTApp() {
   // Always the term now in the field (old hits are cleared when it changes).
   const replaceAll = async () => {
     const term = searchTerm;
-    if (!term) return;
+    if (!term || formsSearch) return;
 
     const options = searchOptions();
     const chapters = (searchInAllChapters ? flatChapters(project.structure) : [activeChapter]).filter(Boolean);
@@ -2377,6 +2428,8 @@ function FAUSTApp() {
     setSearchResults(prev => (prev.length ? [] : prev));
     setCurrentSearchIndex(-1);
     lastSearchRef.current = '';   // the panel reopens without a stale "Ei osumia"
+    // A search by base form that was still waiting for Voikko ends with the panel
+    formSearch.cancel();
   }, [showFindDialog]);
 
   // Hits belong to the term and the options they were found with. A new term clears them
@@ -2387,6 +2440,8 @@ function FAUSTApp() {
     if (searchTerm !== lastSearchRef.current) {
       setSearchResults([]);
       setCurrentSearchIndex(-1);
+      // A search by base form for the earlier word is no longer wanted
+      formSearch.cancel();
     }
   }, [searchTerm]);
 
@@ -2395,7 +2450,8 @@ function FAUSTApp() {
     lastSearchRef.current = '';
     setSearchResults([]);
     setCurrentSearchIndex(-1);
-  }, [caseSensitive, matchWholeWord, useRegex, searchInAllChapters, searchGlobally]);
+    formSearch.cancel();
+  }, [caseSensitive, matchWholeWord, useRegex, searchInAllChapters, searchGlobally, formsSearch]);
 
   // Save project
   // Update recent files list
@@ -3268,6 +3324,11 @@ ${answerLanguageRule(project.language, [])}`;
       });
       ledgerRunRef.current = run;
       const result = await run.done;
+      // Who or what a proposal is about is linked to Tarinakansio by the name's base form when Voikko is there
+      // (stage P6): the words of the names the model wrote are asked first, for a moment at most
+      if (result.drafts.length > 0) {
+        await lemmasReady({ project: projectRef.current, terms: result.drafts.map(draft => draft && draft.subject) });
+      }
       // Another project was opened meanwhile: the answer belongs to the one that asked
       if (projectEpochRef.current !== epoch) return;
 
@@ -3277,7 +3338,7 @@ ${answerLanguageRule(project.language, [])}`;
       const chapter = findChapter(projectRef.current.structure, chapterId);
       if (chapter && result.drafts.length > 0) {
         const meta = {
-          text: runText, codex: projectRef.current.codex, model: modelLabel(result.model), logId: result.logId,
+          text: runText, codex: projectRef.current.codex, lemmas: getLemmaCache().table(), model: modelLabel(result.model), logId: result.logId,
           now: new Date().toISOString(), deps: { locateQuote }
         };
         merged = addProposals(chapter, result.drafts, meta);
@@ -6561,7 +6622,8 @@ ${contextPrompt}`;
               };
             },
             placeKey: `${currentSearchIndex}:${searchResults.length}:${activeChapterId}`,
-            className: 'faust-popover--find',
+            // Kaikki taivutusmuodot: the field and the hit line stay in view over the list of hits (faust-find__pin)
+            className: formsSearch ? 'faust-popover--find faust-popover--forms' : 'faust-popover--find',
             // 460 px: the option Myös hahmot, paikat ja juonilangat stays on one line in its column
             width: 460,
             title: showReplaceDialog ? 'Etsi ja korvaa' : 'Etsi',
@@ -6578,13 +6640,14 @@ ${contextPrompt}`;
                     className: 'faust-btn faust-btn--sm',
                     onClick: () => performSearch()
                   }, 'Etsi'),
+                  // With Kaikki taivutusmuodot nothing is replaced: the forms found differ from each other (stage P7)
                   e('button', {
                     key: 'replace-all',
                     type: 'button',
                     className: 'faust-btn faust-btn--sm',
                     onClick: replaceAll,
-                    disabled: searchResults.length === 0,
-                    title: searchResults.length === 0 ? 'Etsi ensin osumat' : undefined
+                    disabled: formsSearch || searchResults.length === 0,
+                    title: formsSearch ? LEMMA_SEARCH_TEXT.noReplace : (searchResults.length === 0 ? 'Etsi ensin osumat' : undefined)
                   }, 'Korvaa kaikki…'),
                   (() => {
                     // A hit in a character, place or thread has no text in the manuscript to replace
@@ -6595,8 +6658,9 @@ ${contextPrompt}`;
                       type: 'button',
                       className: 'faust-btn faust-btn--sm faust-btn--primary',
                       onClick: replaceCurrent,
-                      disabled: !current || outsideChapters,
-                      title: outsideChapters ? 'Korvaus koskee vain lukujen tekstiä' : (!current ? 'Etsi ensin osumat' : undefined)
+                      disabled: formsSearch || !current || outsideChapters,
+                      title: formsSearch ? LEMMA_SEARCH_TEXT.noReplace
+                        : outsideChapters ? 'Korvaus koskee vain lukujen tekstiä' : (!current ? 'Etsi ensin osumat' : undefined)
                     }, 'Korvaa');
                   })()
                 ]
@@ -6607,7 +6671,7 @@ ${contextPrompt}`;
                 }, 'Etsi')
           },
             e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
-              e('div', { className: 'faust-field' },
+              e('div', { className: formsSearch ? 'faust-field faust-find__pin' : 'faust-field' },
                 e('input', {
                   id: 'search-term',
                   name: 'searchTerm',
@@ -6638,8 +6702,14 @@ ${contextPrompt}`;
                 value: replaceTerm,
                 onChange: (ev) => setReplaceTerm(ev.target.value),
                 placeholder: 'Korvaava teksti',
-                'aria-label': 'Korvaava teksti'
+                'aria-label': 'Korvaava teksti',
+                // Nothing is replaced while every inflected form is searched: the reason stands under the field
+                disabled: formsSearch,
+                'aria-describedby': formsSearch ? 'replace-term-reason' : undefined
               }) : null,
+              showReplaceDialog && formsSearch
+                ? e('div', { id: 'replace-term-reason', className: 'faust-field__hint' }, LEMMA_SEARCH_TEXT.noReplace)
+                : null,
               // Switch between the two modes inside the panel (W14): a text link under the fields (M C.5 row 27)
               e('div', null,
                 e('button', {
@@ -6650,23 +6720,27 @@ ${contextPrompt}`;
                 }, showReplaceDialog ? 'Vain etsi' : 'Etsi ja korvaa')
               ),
               // Where to search (row 1) and how to match (row 2), in two shared columns
+              // With Kaikki taivutusmuodot (the third row) the search is always over every chapter and by the
+              // word's base form: the four other options then do not apply, and each says so (menu spec B.8)
               e('div', { className: 'faust-check-grid' },
-                e('label', { className: 'faust-check' },
+                e('label', { className: 'faust-check', title: formsSearch ? LEMMA_SEARCH_TEXT.otherOption : undefined },
                   e('input', {
                     id: 'search-all-chapters',
                     name: 'searchInAllChapters',
                     type: 'checkbox',
-                    checked: searchInAllChapters,
+                    checked: formsSearch || searchInAllChapters,
+                    disabled: formsSearch,
                     onChange: (ev) => setSearchInAllChapters(ev.target.checked)
                   }),
                   'Kaikki luvut'
                 ),
-                e('label', { className: 'faust-check' },
+                e('label', { className: 'faust-check', title: formsSearch ? LEMMA_SEARCH_TEXT.otherOption : undefined },
                   e('input', {
                     id: 'search-globally',
                     name: 'searchGlobally',
                     type: 'checkbox',
-                    checked: searchGlobally,
+                    checked: !formsSearch && searchGlobally,
+                    disabled: formsSearch,
                     onChange: (ev) => {
                       setSearchGlobally(ev.target.checked);
                       if (ev.target.checked) {
@@ -6676,39 +6750,44 @@ ${contextPrompt}`;
                   }),
                   'Myös hahmot, paikat ja juonilangat'
                 ),
-                e('label', { className: 'faust-check', title: 'Isot ja pienet kirjaimet erotetaan toisistaan' },
+                e('label', { className: 'faust-check', title: formsSearch ? LEMMA_SEARCH_TEXT.otherOption : 'Isot ja pienet kirjaimet erotetaan toisistaan' },
                   e('input', {
                     id: 'search-case-sensitive',
                     name: 'caseSensitive',
                     type: 'checkbox',
-                    checked: caseSensitive,
+                    checked: !formsSearch && caseSensitive,
+                    disabled: formsSearch,
                     onChange: (ev) => setCaseSensitive(ev.target.checked)
                   }),
                   'Sama kirjainkoko'
                 ),
-                e('label', { className: 'faust-check' },
+                e('label', { className: 'faust-check', title: formsSearch ? LEMMA_SEARCH_TEXT.otherOption : undefined },
                   e('input', {
                     id: 'search-whole-word',
                     name: 'matchWholeWord',
                     type: 'checkbox',
-                    checked: matchWholeWord,
+                    checked: !formsSearch && matchWholeWord,
+                    disabled: formsSearch,
                     onChange: (ev) => setMatchWholeWord(ev.target.checked)
                   }),
                   'Koko sana'
-                )
+                ),
+                // Kaikki taivutusmuodot (stage P7): needs Voikko; without it the option says so
+                e(SearchFormsOption, { checked: searchForms, available: lemmas.available, known: lemmas.known, onChange: setSearchForms })
               ),
               // The panel remounts each time it opens while useRegex persists: open while the option is ticked
               e('details', { className: 'faust-disclosure', open: useRegex || undefined },
                 e('summary', null, icons.chevronRight({ size: 14 }), 'Lisäasetukset'),
                 e('label', {
                   className: 'faust-check',
-                  title: 'Etsittävä teksti tulkitaan säännöllisenä lausekkeena. Edistyneille käyttäjille.'
+                  title: formsSearch ? LEMMA_SEARCH_TEXT.otherOption : 'Etsittävä teksti tulkitaan säännöllisenä lausekkeena. Edistyneille käyttäjille.'
                 },
                   e('input', {
                     id: 'search-regex',
                     name: 'useRegex',
                     type: 'checkbox',
-                    checked: useRegex,
+                    checked: !formsSearch && useRegex,
+                    disabled: formsSearch,
                     onChange: (ev) => setUseRegex(ev.target.checked)
                   }),
                   'Säännöllinen lauseke'
@@ -6733,11 +6812,15 @@ ${contextPrompt}`;
               // Where the search stands: the current hit and its place, or no hits
               (() => {
                 if (findPatternError) return null;
+                // A search by base form that waits for Voikko: how far the chapters have been read, once it takes a while
+                if (formSearch.busy) return e(SearchFormsProgress, { progress: formSearch.progress });
                 if (searchResults.length === 0) {
                   // Only after a search with the term in the field
                   if (!searchTerm || lastSearchRef.current !== searchTerm) return null;
-                  return e('div', { className: 'faust-meta', role: 'status' },
-                    searchInAllChapters ? 'Ei osumia' : 'Ei osumia tässä luvussa');
+                  return e(React.Fragment, null,
+                    e('div', { className: 'faust-meta', role: 'status' },
+                      formsSearch || searchInAllChapters ? 'Ei osumia' : 'Ei osumia tässä luvussa'),
+                    formsSearch ? e(SearchFormsNote, { note: formSearch.note }) : null);
                 }
                 const result = searchResults[currentSearchIndex];
                 const excerpt = result && result.context;
@@ -6747,8 +6830,9 @@ ${contextPrompt}`;
                   : result.type === 'thread' ? [icons.lemniscate({ size: 12 }), 'Juonilanka: ' + (result.itemName || 'Nimetön juonilanka')]
                   : [icons.hexagon({ size: 12 }), 'Luku: ' + (result.chapterTitle || 'Nimetön luku')];
                 return e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-1)' } },
-                  // The hit line: where the search stands, and the steps through the hits
-                  e('div', { style: { display: 'flex', alignItems: 'center', gap: 'var(--sp-1)' } },
+                  // The hit line: where the search stands, and the steps through the hits. Over the list of
+                  // Kaikki taivutusmuodot it stays in view under the search field.
+                  e('div', { className: formsSearch ? 'faust-find__pin faust-find__pin--nav' : undefined, style: { display: 'flex', alignItems: 'center', gap: 'var(--sp-1)' } },
                     e('span', { className: 'faust-meta', role: 'status', style: { marginRight: 'auto' } },
                       `Osuma ${(currentSearchIndex + 1).toLocaleString('fi-FI')} / ${searchResults.length.toLocaleString('fi-FI')}`),
                     e('button', {
@@ -6764,16 +6848,24 @@ ${contextPrompt}`;
                       title: 'Etsi seuraava (' + shortcut('CmdOrCtrl+G') + ')'
                     }, 'Seuraava')
                   ),
-                  place ? e('div', {
+                  // Kaikki taivutusmuodot lists every hit by chapter, the current one among them; the plain
+                  // search shows the current hit's place and words
+                  formsSearch ? null : place ? e('div', {
                     className: 'faust-meta',
                     style: { display: 'flex', alignItems: 'center', gap: 'var(--sp-1)' }
                   }, ...place) : null,
-                  excerpt
+                  formsSearch ? null : excerpt
                     ? e('div', { className: 'faust-quote faust-clamp-2' },
                         '”…' + excerpt.before,
                         e('mark', { className: 'faust-mark--search-current' }, excerpt.hit),
                         excerpt.after + '…”')
-                    : null
+                    : null,
+                  formsSearch ? e(SearchFormsNote, { note: formSearch.note }) : null,
+                  formsSearch ? e(SearchFormsList, {
+                    results: searchResults,
+                    currentIndex: currentSearchIndex,
+                    onOpen: (index) => { setCurrentSearchIndex(index); showResult(searchResults[index]); }
+                  }) : null
                 );
               })()
             )

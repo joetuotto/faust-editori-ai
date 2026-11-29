@@ -16,6 +16,16 @@
  * ending is allowed; a stem that changes when the word is inflected is an
  * alias the author gives (Pekka → Peka). Nothing here inflects a word.
  *
+ * With Voikko's base forms (long-manuscript stage P6; `lemmas` in the options
+ * of nameVariationHits) a word that Voikko reads as a form of a known name is
+ * a form of it too: Pekan and Marketan are forms of Pekka and Marketta with
+ * no stem given. The table only adds: everything the prefix rule knows as a
+ * form stays one (lemmaVeto false), so no correct name the check passes today
+ * becomes a hit. What the table adds are correctly spelled inflected forms,
+ * so no misspelling the check lists today is hidden by it; what it does take
+ * out is a correct form that was listed as an occurrence of a misspelling
+ * (the stem-less book that writes Peka once had every Pekan listed).
+ *
  * [TODO: …] notes are not manuscript text: every rule searches the text as
  * stripTodos leaves it, and every reported place is an offset in the real
  * text of the chapter.
@@ -247,17 +257,21 @@ function nameTargets(project) {
   return targets;
 }
 
+// How the known names are read: by the prefix rule alone, or, with a lemma table, also by Voikko's base forms.
+// The table never takes a form away here (lemmaVeto false): a form the rule knows today stays known.
+const knownOptions = (lemmas) => (lemmas ? { lemmas, lemmaVeto: false } : {});
+
 // The variations one chapter writes: [{ word (the name word), variant, start, end }] in the read text, the
-// first place of each spelling. A chapter is read once per text and per set of names.
+// first place of each spelling. A chapter is read once per text, per set of names and per lemma table.
 const variantCache = new WeakMap();
 
-function chapterVariants(project, chapter, targets, known) {
+function chapterVariants(project, chapter, targets, known, lemmas = null) {
   const content = asText(chapter.content);
   const cached = variantCache.get(chapter);
-  if (cached && cached.content === content && cached.known === known) return cached.found;
+  if (cached && cached.content === content && cached.known === known && cached.lemmas === lemmas) return cached.found;
 
   const read = readChapter(chapter);
-  const mentions = matchPrepared(read.text, known).matches;
+  const mentions = matchPrepared(read.text, known, knownOptions(lemmas)).matches;
   const found = [];
   const seen = new Set();
   let next = 0;
@@ -276,7 +290,7 @@ function chapterVariants(project, chapter, targets, known) {
       found.push({ word: target.word, variant: match[0], start, end });
     }
   }
-  variantCache.set(chapter, { content, known, found });
+  variantCache.set(chapter, { content, known, lemmas, found });
   return found;
 }
 
@@ -343,19 +357,23 @@ function nameFindings(project) {
  * @param {object} project
  * @param {string} content the text to list the places of (the open chapter's live text)
  * @param {*} [chapterId] the chapter the text is of: its stored text is not read for variations, the live one is
+ * @param {{lemmas?: Map|null}} [options] lemmas: Voikko's base forms (src/services/language/lemmas.js). With them
+ *   a word Voikko reads as a form of a known name is one (Pekan of Pekka with no stem given as an alias): it is
+ *   neither a variation nor a place of one. The prefix rule is not narrowed by them. Without them, as before.
  * @returns {Array<{from: number, to: number, text: string, name: string, variant: string}>} places in `content`,
  *   in reading order; name: the spelling of the character list or the folder; variant: the base spelling found
  */
-function nameVariationHits(project, content, chapterId) {
+function nameVariationHits(project, content, chapterId, options) {
   const { prepared: known, targets: names } = knownNames(project);
   const value = asText(content);
   if (names.length === 0 || !value) return [];
+  const lemmas = options && options.lemmas instanceof Map ? options.lemmas : null;
 
   // The spellings the book uses: of the other chapters as stored, of this one as it is being written
   const live = { id: chapterId, content: value };
   const variants = new Map();
   const collect = (chapter) => {
-    for (const hit of chapterVariants(project, chapter, names, known)) {
+    for (const hit of chapterVariants(project, chapter, names, known, lemmas)) {
       if (!variants.has(hit.variant)) variants.set(hit.variant, hit.word);
     }
   };
@@ -368,10 +386,15 @@ function nameVariationHits(project, content, chapterId) {
 
   const knownTerms = compileTerms(knownEntries(project).flatMap(entry => [entry.name, ...entry.aliases]));
   const skip = todoRanges(value);
+  // With base forms: the words of this text that are forms of a known name. A place of a variation that is
+  // one of them is a correct name (Pekan, when the book also writes Peka), not the variation with an ending.
+  const forms = lemmas ? matchPrepared(value, known, knownOptions(lemmas)).matches : [];
+  const isKnownForm = (hit) => forms.some(form => form.start < hit.end && hit.start < form.end);
   const hits = [];
   for (const [variant, name] of variants) {
     for (const hit of findTermMatches(value, compileTerms([variant]), { exclude: knownTerms, skip })) {
       if (!standsMidSentence(value, hit.start)) continue;
+      if (forms.length > 0 && isKnownForm(hit)) continue;
       hits.push({ from: hit.start, to: hit.end, text: hit.text, name, variant });
     }
   }

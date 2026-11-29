@@ -34,6 +34,7 @@
 const { flatChapters } = require('../project/chapterTimes.js');
 const { matchEntries } = require('./codex.js');
 const { compileTerms, findTermMatches } = require('../../editor/termMatch.js');
+const { lemmaIndex } = require('../language/lemmas.js');
 const { plainView } = require('../../editor/plainView.js');
 const { formatCount } = require('../format.fi.js');
 
@@ -560,14 +561,17 @@ const WORD = /[\p{L}\p{N}]/u;
  * The Tarinakansio entry a name means: the one entry whose name or alias, by the rule of mentions
  * (any ending is allowed), covers every word of the name. Two entries in the name ("Pekka ja Anna"),
  * a word no entry covers ("Pekan vene") or no entry at all give null: the name stays a plain name.
+ * With Voikko's base forms (stage P6) a name in an inflected form whose stem changes is covered too: "Pekan"
+ * means the entry Pekka without a stem given as an alias.
  * @param {string} subject the name as written
  * @param {Array<object>} codex project.codex
+ * @param {Map|null} [lemmas] Voikko's base forms (lemmas.js); without them the prefix rule alone
  * @returns {string|null} an entry id
  */
-function linkSubject(subject, codex) {
+function linkSubject(subject, codex, lemmas) {
   const name = asText(subject).trim();
   if (!name || !Array.isArray(codex) || codex.length === 0) return null;
-  const { matches } = matchEntries(name, codex, { skipTodo: false });
+  const { matches } = matchEntries(name, codex, { skipTodo: false, lemmas: lemmas || null });
   if (matches.length === 0) return null;
   const id = matches[0].entryId;
   if (matches.some(match => match.entryId !== id)) return null;
@@ -584,11 +588,12 @@ function linkSubject(subject, codex) {
  * @param {string} subject the name as written
  * @param {string|null} subjectId the link the entry has
  * @param {Array<object>} codex project.codex
+ * @param {Map|null} [lemmas] Voikko's base forms, as linkSubject takes them
  */
-function linkPicked(subject, subjectId, codex) {
+function linkPicked(subject, subjectId, codex, lemmas) {
   const id = textOrNull(subjectId);
   if (id !== null && !(Array.isArray(codex) && codex.some(item => isRecord(item) && item.id === id))) return false;
-  return id !== linkSubject(subject, codex);
+  return id !== linkSubject(subject, codex, lemmas);
 }
 
 // ---------------------------------------------------------------------------
@@ -711,8 +716,9 @@ function holdsOneOf(text, entry, others) {
  * @param {object} chapter
  * @param {Array<{kind: string, subject: string, text: string, quote: string, from: number|null, to: number|null,
  *   located: boolean}>} drafts the run's result (ledgerPass.js)
- * @param {{text?: string, codex?: Array, model?: string, logId?: string, now?: string, deps?: object}} [meta]
- *   text: the chapter text the drafts' offsets belong to
+ * @param {{text?: string, codex?: Array, lemmas?: Map, model?: string, logId?: string, now?: string, deps?: object}} [meta]
+ *   text: the chapter text the drafts' offsets belong to; lemmas: Voikko's base forms (lemmas.js), by which a
+ *   subject is linked to its Tarinakansio entry
  * @returns {{ledger: Array<object>, added: number, skipped: number, unlocated: number}}
  */
 function addProposals(chapter, drafts, meta) {
@@ -748,7 +754,7 @@ function addProposals(chapter, drafts, meta) {
       continue;
     }
 
-    let entry = createEntry({ ...draft, subjectId: linkSubject(draft.subject, info.codex) }, {
+    let entry = createEntry({ ...draft, subjectId: linkSubject(draft.subject, info.codex, info.lemmas) }, {
       source: 'model', status: 'proposed', model: info.model, logId: info.logId, now: info.now
     });
     if (change && entry.located) entry = reanchorEntry(content, entry, { ...info.deps, ...change });
@@ -771,7 +777,7 @@ function addProposals(chapter, drafts, meta) {
  * for in the chapter's text. `subjectId` undefined links the name by itself; null leaves it unlinked.
  * @param {object} chapter
  * @param {object} fields kind, subject, subjectId, text, quote, from, to, note
- * @param {{codex?: Array, now?: string, deps?: object}} [meta]
+ * @param {{codex?: Array, lemmas?: Map, now?: string, deps?: object}} [meta]
  * @returns {{ledger: Array<object>, entry: object|null, reason: string|null}} entry null with a reason when
  *   the entry cannot be made: 'text' (no sentence), 'quote' (the quote is not in the text), 'long'
  */
@@ -794,7 +800,7 @@ function addEntry(chapter, fields, meta) {
     if (!place.located) return refuse('quote');
   }
 
-  const subjectId = given.subjectId === undefined ? linkSubject(given.subject, info.codex) : given.subjectId;
+  const subjectId = given.subjectId === undefined ? linkSubject(given.subject, info.codex, info.lemmas) : given.subjectId;
   const entry = createEntry({ ...given, ...place, subjectId }, { source: 'author', status: 'confirmed', now: info.now });
   return { ledger: capLedger(existing.concat([entry])), entry, reason: null };
 }
@@ -1016,18 +1022,20 @@ function confirmedBefore(project, chapterId) {
  * @param {object} project
  * @param {string} chapterId the chapter being worked on
  * @param {Array<string>|Set<string>} subjectIds Tarinakansio entry ids (the subjects mentioned in the working text)
- * @param {{perSubject?: number, text?: string}} [options] text: the working text, by which an entry whose
- *   subject has no Tarinakansio link is chosen by its name; without it only linked subjects are taken
+ * @param {{perSubject?: number, text?: string, lemmas?: Map}} [options] text: the working text, by which an entry
+ *   whose subject has no Tarinakansio link is chosen by its name; without it only linked subjects are taken;
+ *   lemmas: Voikko's base forms (lemmas.js), by which the name is found in its inflected forms
  * @returns {Array<{entry: object, chapterId: string, number: number, title: string}>}
  */
 function stateBefore(project, chapterId, subjectIds, options) {
   const wanted = new Set(subjectIds || []);
   const perSubject = options && options.perSubject > 0 ? options.perSubject : LEDGER.STATE_PER_SUBJECT;
   const text = options && typeof options.text === 'string' ? options.text : '';
-  // An unlinked name is looked for in the text once
+  // The text is read into words once, and an unlinked name is looked for in it once
+  const index = options && options.lemmas && text ? lemmaIndex(text, options.lemmas) : null;
   const named = new Map();
   const mentions = (key, name) => {
-    if (!named.has(key)) named.set(key, nameMentioned(text, name));
+    if (!named.has(key)) named.set(key, nameMentioned(text, name, index));
     return named.get(key);
   };
   const taken = new Map();
@@ -1150,8 +1158,9 @@ function entryName(row) {
 }
 
 const termCache = new Map();
-// Is a name mentioned in a text, by the rule of mentions (any ending is allowed)?
-function nameMentioned(text, name) {
+// Is a name mentioned in a text, by the rule of mentions: any ending is allowed, and with Voikko's base forms
+// (lemmas: a table or an index of the text, lemmas.js) also a form whose stem changes?
+function nameMentioned(text, name, lemmas) {
   const key = asText(name).trim();
   if (!key || !text) return false;
   let compiled = termCache.get(key);
@@ -1160,47 +1169,62 @@ function nameMentioned(text, name) {
     compiled = compileTerms([key]);
     termCache.set(key, compiled);
   }
-  return findTermMatches(text, compiled).length > 0;
+  return findTermMatches(text, compiled, lemmas ? { lemmas } : undefined).length > 0;
 }
 
 /**
- * The confirmed entries of earlier chapters a continuity check is given: those whose subject is
- * mentioned in the text being checked and every Aika entry, the newest first until the character
- * budget is spent. They come back in reading order, each with a short id (K1, K2 …) and its line.
+ * The confirmed entries of earlier chapters a continuity check is given. When every one of them fits the
+ * character budget, all of them are given (ruling K-1 at the close of stage P5: the choice by named subjects
+ * left out the source fact of a planted contradiction, an entry about Varissaari where the chapter says
+ * "saaressa", and the model trial had been given the whole list). Only when they do not fit is a choice made:
+ * the entries whose subject is mentioned in the text being checked and every Aika entry, the newest first
+ * until the budget is spent. They come back in reading order, each with a short id (K1, K2 …) and its line.
  * @param {object} project
  * @param {string} chapterId the chapter being checked
  * @param {Array<string>|Set<string>} mentionedIds Tarinakansio entry ids mentioned in the text being checked
- * @param {{chars?: number, text?: string}} [limits] chars: the budget of the lines; text: the text being
- *   checked, by which an entry whose subject has no Tarinakansio link is chosen by its name
+ * @param {{chars?: number, text?: string, lemmas?: Map}} [limits] chars: the budget of the lines; text: the text
+ *   being checked, by which an entry whose subject has no Tarinakansio link is chosen by its name; lemmas: Voikko's
+ *   base forms (lemmas.js), by which a name is found in its inflected forms when the choice is made
  * @returns {{items: Array<{key: string, entry: object, chapterId: string, number: number, title: string, line: string}>,
- *   dropped: number}} dropped: entries that qualified and did not fit
+ *   dropped: number, total: number, leftOut: number, whole: boolean}} total: the confirmed entries of the chapters
+ *   before; whole: all of them are in `items`; leftOut: how many are not; dropped: of those, the entries that were
+ *   chosen and did not fit
  */
 function selectForReview(project, chapterId, mentionedIds, limits) {
-  const { chars = LEDGER.REVIEW_CHARS, text = '' } = limits || {};
-  const wanted = new Set(mentionedIds || []);
-  const qualifies = (entry) => entry.kind === 'time'
-    || (entry.subjectId ? wanted.has(entry.subjectId) : nameMentioned(text, entry.subject));
+  const { chars = LEDGER.REVIEW_CHARS, text = '', lemmas = null } = limits || {};
+  // The key takes at most this much: counted before the keys are known
+  const cost = (item) => formatEntryLine({ ...item, key: 'K0000' }).length + 1;
+  const all = confirmedBefore(project, chapterId);
 
-  const candidates = confirmedBefore(project, chapterId).filter(item => qualifies(item.entry));
-  const kept = [];
-  let used = 0;
+  let kept = [];
   let dropped = 0;
-  for (const item of candidates) {
-    // The key takes at most this much: counted before the keys are known
-    const cost = formatEntryLine({ ...item, key: 'K0000' }).length + 1;
-    if (dropped > 0 || used + cost > chars) {
-      dropped += 1;
-      continue;
+  const whole = all.reduce((sum, item) => sum + cost(item), 0) <= chars;
+  if (whole) {
+    kept = all.slice();
+  } else {
+    const wanted = new Set(mentionedIds || []);
+    // The text is read into words once, whatever the number of names looked for in it
+    const index = lemmas && text ? lemmaIndex(text, lemmas) : null;
+    const qualifies = (entry) => entry.kind === 'time'
+      || (entry.subjectId ? wanted.has(entry.subjectId) : nameMentioned(text, entry.subject, index));
+    let used = 0;
+    for (const item of all) {
+      if (!qualifies(item.entry)) continue;
+      const size = cost(item);
+      if (dropped > 0 || used + size > chars) {
+        dropped += 1;
+        continue;
+      }
+      used += size;
+      kept.push(item);
     }
-    used += cost;
-    kept.push(item);
   }
 
   const items = kept.reverse().map((item, index) => {
     const key = `K${index + 1}`;
     return { key, ...item, line: formatEntryLine({ ...item, key }) };
   });
-  return { items, dropped };
+  return { items, dropped, total: all.length, leftOut: all.length - items.length, whole };
 }
 
 module.exports = {
@@ -1239,6 +1263,7 @@ module.exports = {
   openPromises,
   stateBefore,
   selectForReview,
+  nameMentioned,
   formatEntryLine,
   entryName,
   confirmedBeforeCount,
