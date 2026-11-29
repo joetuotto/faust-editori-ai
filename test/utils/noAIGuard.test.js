@@ -517,3 +517,32 @@ describe('collectStrings', () => {
     expect(findProtected(collectStrings({ messages: [{ role: 'user', content: 'Jatka tarinaa.' }] }), list)).toBeNull();
   });
 });
+
+// Long-manuscript stage P10: Liminal Engine's tools send text in blocks too
+describe('collectStrings with tool blocks (stage P10)', () => {
+  test('reads text blocks, tool results (a string or text blocks), every string of a tool input and the definitions', () => {
+    const payload = {
+      system: 'Ohje.',
+      messages: [
+        { role: 'user', content: 'Mitä Pekka hukkasi?' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Luen luvun.' }, { type: 'tool_use', id: 't1', name: 'lue_kohde', input: { luku: 2, lainaus: 'kahdet työhanskat', lisä: { syvä: ['yhden vatupassin'] } } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Hän oli hukannut kesän aikana kahdet työhanskat.' }, { type: 'tool_result', tool_use_id: 't2', content: [{ type: 'text', text: 'Annan sateenvarjon.' }] }] }
+      ],
+      tools: [{ name: 'lue_kohde', description: 'Lukee kohdan.', input_schema: { type: 'object', properties: { lainaus: { type: 'string', description: 'Tarkka ote.' } } } }]
+    };
+    const text = collectStrings(payload);
+    for (const piece of ['Luen luvun.', 'kahdet työhanskat', 'yhden vatupassin', 'Hän oli hukannut kesän aikana kahdet työhanskat.', 'Annan sateenvarjon.', 'Lukee kohdan.', 'Tarkka ote.']) {
+      expect(text).toContain(piece);
+    }
+  });
+
+  test('a protected sentence in a tool result or in a tool input is found', () => {
+    const secret = 'Mökki oli punainen, ja sen nurkkalaudat olivat haalistuneet harmaiksi vuosien saatossa.';
+    const index = buildGuardIndex([{ title: 'Varissaari', text: `Pekka ja Anna soutivat saareen. ${secret} Ovi oli lukossa.` }]);
+    const asResult = { messages: [{ role: 'user', content: 'K?' }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: `Luku 3: ${secret}` }] }] };
+    const asInput = { messages: [{ role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'ehdota_muutos', input: { lainaus: secret } }] }] };
+    expect(findProtected(collectStrings(asResult), index)).toEqual({ title: 'Varissaari', snippet: expect.any(String) });
+    expect(findProtected(collectStrings(asInput), index)).toEqual({ title: 'Varissaari', snippet: expect.any(String) });
+    expect(findProtected(collectStrings({ messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'Luku 3 on merkitty ”Ei tekoälylle”.' }] }] }), index)).toBe(null);
+  });
+});

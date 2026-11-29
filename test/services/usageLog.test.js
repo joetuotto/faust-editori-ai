@@ -6,6 +6,7 @@ const usageLog = require('../../src/services/ai/usageLog');
 const {
   MAX_ROWS,
   MAX_TEXT,
+  MAX_READS,
   SOURCES,
   SOURCE_LABELS,
   createLog,
@@ -13,6 +14,7 @@ const {
   appendRow,
   requestRow,
   decisionRow,
+  runEndRow,
   summarize,
   exportText
 } = usageLog;
@@ -809,5 +811,65 @@ describe('exportText', () => {
     }
     // Options may be left out altogether
     expect(exportText(createLog(START)).endsWith('tapahtumia.\n')).toBe(true);
+  });
+});
+
+
+// Long-manuscript stage P10: what Liminal Engine read with its tools is a line of the request row
+describe('reads of Liminal Engine (stage P10)', () => {
+  const assistant = (fields, when) => request({ action: 'assistant', actionLabel: 'Liminal Engine', instruction: 'Mitä Pekka hukkasi kesällä?', runId: 'assistant-t4-1', ...fields }, when);
+
+  test('a row without reads has no field; reads are kept as strings, cut to 200 characters and at most MAX_READS', () => {
+    expect('reads' in request()).toBe(false);
+    expect('reads' in request({ reads: [] })).toBe(false);
+    expect(assistant({ reads: ['luku 2', '', 7, null, 'haku ”työhanskat”'] }).reads).toEqual(['luku 2', 'haku ”työhanskat”']);
+    expect(assistant({ reads: ['ä'.repeat(250)] }).reads[0]).toBe('ä'.repeat(200) + '…');
+    expect(assistant({ reads: Array.from({ length: MAX_READS + 5 }, (_, i) => `luku ${i + 1}`) }).reads).toHaveLength(MAX_READS);
+  });
+
+  test('the rounds of one question are one row: their reads stay together in the order they were sent', () => {
+    const log = build([
+      assistant({ reads: undefined }, at(19, 2)),
+      assistant({ reads: ['haku ”työhanskat”'] }, at(19, 3)),
+      assistant({ reads: ['luku 2, kohta ”Hän oli hukannut kesän aikana”', 'luku 3 (Ei tekoälylle, ei luettu)'] }, at(19, 4))
+    ]);
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0].requests).toBe(3);
+    expect(log.rows[0].reads).toEqual(['haku ”työhanskat”', 'luku 2, kohta ”Hän oli hukannut kesän aikana”', 'luku 3 (Ei tekoälylle, ei luettu)']);
+  });
+
+  test('the exported text has one line `Liminal Engine luki: …` for each read, under the question', () => {
+    const log = build([assistant({ reads: ['luku 7'] }, at(19, 2)), assistant({ reads: ['kirjaukset: ”Pekka”'] }, at(19, 3))]);
+    const text = exportText(log, { projectTitle: 'Testikirja', now: new Date(2026, 10, 16, 20, 0) });
+    expect(text).toContain('    ohje: ”Mitä Pekka hukkasi kesällä?”\n    Liminal Engine luki: luku 7\n    Liminal Engine luki: kirjaukset: ”Pekka”\n');
+  });
+
+  // Fix round 1 of P10, A-03: the row tells how the question ended, not how its last request did
+  test('a run\'s end writes its outcome into the run\'s row: Tekoäly pois between rounds, the cap, a stop between rounds', () => {
+    const rounds = [assistant({ reads: undefined }, at(19, 2)), assistant({ reads: ['luku 1'] }, at(19, 3))];
+    const off = appendRow(build(rounds), runEndRow({ runId: 'assistant-t4-1', outcome: 'error', reason: 'ai_off' }, at(19, 4)), at(19, 4));
+    expect(off.rows).toHaveLength(1);
+    expect(off.rows[0]).toMatchObject({ requests: 2, reads: ['luku 1'], outcome: 'error', reason: 'ai_off' });
+    const offText = exportText(off, { projectTitle: 'Testikirja', now: new Date(2026, 10, 16, 20, 0) });
+    expect(offText).toContain('· virhe (ai_off) · ');
+    expect(offText).not.toContain('· valmis · ');
+
+    const capped = appendRow(build(rounds), runEndRow({ runId: 'assistant-t4-1', outcome: 'error', reason: 'round_cap' }), at(19, 4));
+    expect(exportText(capped, { projectTitle: 'Testikirja', now: new Date(2026, 10, 16, 20, 0) })).toMatch(/· virhe \(round_cap\) · .* · 2 pyyntöä\n/);
+    const stopped = appendRow(build(rounds), runEndRow({ runId: 'assistant-t4-1', outcome: 'cancelled' }), at(19, 4));
+    expect(stopped.rows[0]).toMatchObject({ outcome: 'cancelled', reason: null });
+
+    // A decision logged after the run (a suggestion accepted) does not keep the end from its row
+    const withDecision = appendRow(build([...rounds, decisionRow({ decision: 'accepted', count: 1, chars: 5, chapterId: 'c1', requestLogId: rounds[0].id })]), runEndRow({ runId: 'assistant-t4-1', outcome: 'cancelled' }), at(19, 5));
+    expect(withDecision.rows[0].outcome).toBe('cancelled');
+    expect(withDecision.rows[1].kind).toBe('decision');
+  });
+
+  test('a run\'s end is never a row of its own: without the run\'s row, or without a runId, nothing changes', () => {
+    const log = build([request()]);
+    expect(appendRow(log, runEndRow({ runId: 'muu', outcome: 'cancelled' }), at(19, 5)).rows).toEqual(log.rows);
+    expect(appendRow(log, runEndRow({ outcome: 'cancelled' }), at(19, 5)).rows).toEqual(log.rows);
+    expect(runEndRow({ runId: 'r', outcome: 'outo' }, at(19, 5))).toEqual({ kind: 'run_end', at: at(19, 5), runId: 'r', outcome: 'ok', reason: null });
+    expect(summarize(appendRow(log, runEndRow({ runId: 'muu', outcome: 'error' }), at(19, 5))).requests).toBe(summarize(log).requests);
   });
 });

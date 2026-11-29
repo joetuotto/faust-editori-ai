@@ -88,6 +88,11 @@ function patchModelEntry(current, patch) {
     if (patch.systemAsUser === null) delete entry.systemAsUser;
     else if (typeof patch.systemAsUser === 'boolean') entry.systemAsUser = patch.systemAsUser;
   }
+  // Saa lukea käsikirjoitusta työkaluilla (long-manuscript stage P10): off unless stored as true
+  if (own(patch, 'tools')) {
+    if (patch.tools === null || patch.tools === false) delete entry.tools;
+    else if (patch.tools === true) entry.tools = true;
+  }
   return entry;
 }
 

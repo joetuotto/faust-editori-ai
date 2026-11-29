@@ -150,18 +150,38 @@ function findProtected(text, chaptersOrIndex) {
   return null;
 }
 
-// Text of a message's content: a string, or blocks that carry text
+// Every string inside a JSON value (a tool call's input), in order
+function valueStrings(value, out, depth = 0) {
+  if (depth > 20) return out;
+  if (typeof value === 'string') {
+    if (value) out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) valueStrings(item, out, depth + 1);
+  } else if (value && typeof value === 'object') {
+    for (const item of Object.values(value)) valueStrings(item, out, depth + 1);
+  }
+  return out;
+}
+
+// Text of a message's content: a string, or blocks that carry text. A tool result's content (a string or text
+// blocks) and a tool call's input are text that is sent too (stage P10: Liminal Engine's tools)
 function contentText(content) {
   if (typeof content === 'string') return [content];
   if (!Array.isArray(content)) return [];
-  return content
-    .map(part => (typeof part === 'string' ? part : part && typeof part.text === 'string' ? part.text : ''))
-    .filter(Boolean);
+  const parts = [];
+  for (const part of content) {
+    if (typeof part === 'string') parts.push(part);
+    else if (!part || typeof part !== 'object') continue;
+    else if (typeof part.text === 'string') parts.push(part.text);
+    else if (part.type === 'tool_result') parts.push(...contentText(part.content));
+    else if (part.type === 'tool_use') valueStrings(part.input, parts);
+  }
+  return parts.filter(Boolean);
 }
 
 /**
  * Every string a request payload would send, joined with line breaks: a bare
- * prompt string, or the prompt, system text and messages of an options object.
+ * prompt string, or the prompt, system text, messages and tool definitions of an options object.
  */
 function collectStrings(payload) {
   if (typeof payload === 'string') return payload;
@@ -172,6 +192,9 @@ function collectStrings(payload) {
   parts.push(...contentText(payload.system));
   for (const message of Array.isArray(payload.messages) ? payload.messages : []) {
     if (message && typeof message === 'object') parts.push(...contentText(message.content));
+  }
+  for (const tool of Array.isArray(payload.tools) ? payload.tools : []) {
+    if (tool && typeof tool === 'object') valueStrings([tool.description, tool.input_schema], parts);
   }
   return parts.join('\n');
 }

@@ -94,7 +94,8 @@ describe('the request: aiClient, the assistant profile, the waiting rule', () =>
     expect(panel).toContain('leaveOut: leaveOutFor(projectRef.current)');
     expect(panel).toMatch(/historyForRequest\(turns, [^\n]+, \{\n\s*leaveOut: leaveOutFor\(project\),/);
     expect(panel).toContain('useContextPreview({');
-    expect(panel).toContain("e(ContextRow, { ...preview.rowProps, sent: sent || undefined })");
+    // Stage P10: the row also says whether Liminal Engine's tools go (null with the setting off)
+    expect(panel).toContain("e(ContextRow, { ...preview.rowProps, sent: sent || undefined, tools: toolsView })");
     expect(panel).not.toMatch(/callAIWithMode|claudeAPI|claudeAPIStream|electronAPI/);
     // The base forms of the chapter and of the question are awaited a moment before the build (stage P6); a stop ends
     // the wait at once (the P9 follow-up, C-07)

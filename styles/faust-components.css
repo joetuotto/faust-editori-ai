@@ -243,6 +243,9 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px 
 .faust-check--serif { font: var(--type-serif); color: var(--text); align-items: baseline; padding-block: 0; }      /* a choice inside a dialog body: a sentence the application addresses to the author */
 .faust-check--serif > :is(input, .faust-radio) { margin-top: calc((22px - 14px) / 2); }
 .faust-check__hint { font: var(--type-meta); color: var(--text-3); margin-left: var(--sp-1); }
+/* P10: a check's label with its hint on a line of its own under it (Mallin asetukset: Saa lukea käsikirjoitusta työkaluilla) */
+.faust-check__stack { display: flex; flex-direction: column; min-width: 0; }
+.faust-check__stack > .faust-check__hint { margin-left: 0; }
 /* A row of the same list that is not a choice (a part that is always sent): a check mark in the box's
    place, the name in the reading colour */
 .faust-check--fixed, .faust-check--fixed:hover { color: var(--text-2); cursor: default; }
@@ -1756,6 +1759,8 @@ button.faust-ledger__quote:hover { color: var(--text); }
 .faust-assistant__actions { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); margin-top: var(--sp-2); }
 .faust-assistant__folded { padding-bottom: var(--sp-2); border-bottom: var(--bw) dashed var(--rule); }
 .faust-assistant__left-out { margin-top: var(--sp-2); }      /* a pair that no longer goes to the model (fix round 1, A-01) */
+/* P10: under an answer, what Liminal Engine read with its tools and whether it proposed a change (muted, one or two lines) */
+.faust-assistant__reads { margin-top: var(--sp-1); overflow-wrap: anywhere; }
 .faust-assistant__foot { display: flex; flex-direction: column; gap: var(--sp-2); max-height: 60%; overflow-y: auto; overscroll-behavior: contain; }
 /* How the typed question is read (ruling D-1): the segmented choice and, always under it, whether it was inferred. Under
    it at every width: beside it the shorter note fitted in a 420px panel and the longer one did not, so a press moved the
@@ -1768,6 +1773,9 @@ button.faust-ledger__quote:hover { color: var(--text); }
   .faust-assistant__foot .faust-textarea { min-height: 56px; }
   .faust-assistant__askhint, .faust-assistant__keys { display: none; }
   .faust-assistant__foot .faust-excerpt__text { -webkit-line-clamp: 1; }
+  /* P10 fix round 1, A-04: the tools line under Mitä malli näkee keeps one line (its title holds it whole), so that the
+     choice under the field stays in view */
+  .faust-assistant__foot .faust-context-row__tools { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
   .faust-assistant__body .faust-empty { padding: var(--sp-3) var(--sp-2); }
   .faust-assistant__body .faust-empty__icon { display: none; }
 }

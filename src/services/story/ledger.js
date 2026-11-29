@@ -981,6 +981,30 @@ function openPromises(project, options) {
   return Number.isFinite(limit) && limit >= 0 ? rows.slice(0, limit) : rows;
 }
 
+/**
+ * The confirmed entries of the book, or of one chapter, in reading order, for a tool that reads the ledger itself
+ * (stage P10: Liminal Engine's lue_kirjaukset). forModel leaves out the chapters marked "Ei tekoälylle": nothing of them
+ * goes into a request (amendment A4: P10 reads the ledger for a request only through the selectors of this module).
+ * chapterId: that chapter only. upTo: a chapter id; that chapter and the ones before it (a request for text is written
+ * knowing only those); a chapter that is not in the project gives nothing.
+ * @param {object} project
+ * @param {{chapterId?: string, upTo?: string, forModel?: boolean}} [options]
+ * @returns {Array<{entry: object, chapterId: string, number: number, title: string}>}
+ */
+function confirmedEntries(project, options) {
+  const { chapterId = null, upTo = null, forModel = false } = options || {};
+  const chapters = numberedChapters(project);
+  const until = upTo === null || upTo === undefined ? chapters.length : chapters.findIndex(row => row.id === upTo) + 1;
+  const found = [];
+  for (const row of chapters.slice(0, Math.max(0, until))) {
+    if (chapterId !== null && chapterId !== undefined && row.id !== chapterId) continue;
+    if (forModel && row.chapter.noAI === true) continue;
+    const confirmed = inOrder(normalizeLedger(row.chapter.ledger).filter(entry => entry.status === 'confirmed'));
+    for (const entry of confirmed) found.push({ entry, chapterId: row.id, number: row.number, title: row.title });
+  }
+  return found;
+}
+
 // ---------------------------------------------------------------------------
 // What a model is told (stage P5 builds its requests from these)
 // ---------------------------------------------------------------------------
@@ -1261,6 +1285,7 @@ module.exports = {
   chapterLabel,
   bookLedger,
   openPromises,
+  confirmedEntries,
   stateBefore,
   selectForReview,
   nameMentioned,

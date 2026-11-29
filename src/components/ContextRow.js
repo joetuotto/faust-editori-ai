@@ -102,18 +102,23 @@ function lineParts(line, tail) {
     tail || null);
 }
 
-/** Kehote: what is sent, as it is sent. A view: a press on the scrim closes it. */
-export function PromptDialog({ open, built, promptText, systemAsUser, sent, followUp, onClose }) {
+/**
+ * Kehote: what is sent, as it is sent. A view: a press on the scrim closes it. `tools` (Liminal Engine, stage P10):
+ * { label, hint, text, rounds?: { label, hint, text } } — the tool definitions as they go in the request's tools field,
+ * and what each round of the previous question read.
+ */
+export function PromptDialog({ open, built, promptText, systemAsUser, sent, followUp, tools, onClose }) {
   const [copied, setCopied] = useState(false);
   if (!open) return null;
   const many = !!(sent && Array.isArray(sent.messages) && sent.messages.length > 0);
   const { system, turns } = promptOf(built, promptText, systemAsUser, sent);
-  // The size of what is shown, which is what is sent (a folded system text adds its blank line)
-  const chars = system.length + turns.reduce((sum, turn) => sum + turn.content.length, 0);
+  const toolText = tools && typeof tools.text === 'string' ? tools.text : '';
+  // The size of what is shown, which is what is sent (a folded system text adds its blank line; the tools go too)
+  const chars = system.length + turns.reduce((sum, turn) => sum + turn.content.length, 0) + toolText.length;
   const tokens = built && typeof promptText !== 'string' && !many
     ? built.totalTokens
     : Math.ceil(chars / ((built && built.charsPerToken) || 2.7));
-  const all = [system, ...turns.map(turn => turn.content)].filter(Boolean).join('\n\n');
+  const all = [system, ...turns.map(turn => turn.content), toolText].filter(Boolean).join('\n\n');
   const close = () => { setCopied(false); if (onClose) onClose(); };
   const copy = async () => {
     try {
@@ -146,6 +151,11 @@ export function PromptDialog({ open, built, promptText, systemAsUser, sent, foll
       e('textarea', { className: 'faust-textarea faust-textarea--fit', readOnly: true, rows: 2, value: system, spellCheck: false })),
     turns.map((turn, index) => e(Field, { key: index, label: TURN_LABELS[turn.role] },
       e('textarea', { className: 'faust-textarea faust-textarea--fit', readOnly: true, rows: 2, value: turn.content, spellCheck: false }))),
+    // Liminal Engine's tools (stage P10): the definitions as they are sent, then what the previous question read
+    toolText !== '' && e(Field, { label: tools.label, hint: tools.hint },
+      e('textarea', { className: 'faust-textarea faust-textarea--fit', readOnly: true, rows: 2, value: toolText, spellCheck: false })),
+    toolText !== '' && tools.rounds && typeof tools.rounds.text === 'string' && tools.rounds.text !== '' && e(Field, { label: tools.rounds.label, hint: tools.rounds.hint },
+      e('textarea', { className: 'faust-textarea faust-textarea--fit', readOnly: true, rows: 2, value: tools.rounds.text, spellCheck: false })),
     // A second request the task sends when the first answer asks for it: its rules, under the first request.
     // The size in the foot and Kopioi kehote are the first request's, which is the one sent now.
     followUp && typeof followUp.text === 'string' && followUp.text !== '' && e(Field, { label: followUp.label, hint: followUp.hint },
@@ -162,7 +172,7 @@ export function ContextRow(props) {
   const {
     built, parts, note, folder = 'Tarinakansio', taskId,
     exclude = [], include = [], onExcludeChange, onIncludeChange,
-    manualChoices = [], notice, promptText, systemAsUser, sent, followUp
+    manualChoices = [], notice, promptText, systemAsUser, sent, followUp, tools
   } = props;
   const [expanded, setExpanded] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
@@ -184,7 +194,12 @@ export function ContextRow(props) {
     className: 'faust-link',
     onClick: () => setShowPrompt(true)
   }, 'Näytä kehote');
-  const dialog = e(PromptDialog, { open: showPrompt, built, promptText, systemAsUser, sent, followUp, onClose: () => setShowPrompt(false) });
+  const dialog = e(PromptDialog, { open: showPrompt, built, promptText, systemAsUser, sent, followUp, tools, onClose: () => setShowPrompt(false) });
+  // Liminal Engine's tools (stage P10): whether they go with the question, in one short muted line under the row; the
+  // rest in its title (in a low window the line is one line at most: fix round 1, A-04)
+  const toolsNote = tools && typeof tools.note === 'string' && tools.note !== ''
+    ? e('div', { className: 'faust-field__hint faust-context-row__tools', title: typeof tools.tip === 'string' && tools.tip !== '' ? `${tools.note} ${tools.tip}` : tools.note }, tools.note)
+    : null;
 
   // Plain mode: a description given by the caller (a batch of several requests)
   if (!built) {
@@ -286,6 +301,7 @@ export function ContextRow(props) {
           }, expanded ? 'Valmis' : 'Muuta'),
           promptButton))),
     !replaced && described.dropped && e('div', { className: 'faust-meta' }, described.dropped),
+    !replaced && toolsNote,
     // Its own class: inside the Pikamuokkaus prompt the list is the one part that scrolls when the
     // window is low (I-05 block of the stylesheet); in a panel it is a plain column
     expanded && !replaced && e('div', { className: 'faust-context-row__list' },

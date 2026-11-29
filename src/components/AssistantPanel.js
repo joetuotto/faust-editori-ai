@@ -31,6 +31,13 @@
  * selection the question was about, Kopioi copies. The conversation lives for the session only; Tyhjennä clears it,
  * and another project starts a new one (app.js remounts the panel with the project epoch).
  *
+ * Long-manuscript stage P10: when the setting `Saa lukea käsikirjoitusta työkaluilla` of the model is on, a question
+ * goes with Liminal Engine's tools and is answered in rounds (askWithTools, over src/services/ai/assistantTools.js
+ * runToolLoop and runTool); a request for text reads only its chapter and the ones before it, and one that quotes a
+ * passage of the open chapter to change it asks for ehdota_muutos in its first round (fix round 2, A-05). The answer
+ * shows what it read, the row says the tools are on, and Näytä kehote shows their definitions and what each round of
+ * the last question read. Off, nothing changes.
+ *
  * The rules are in src/services/ai/assistantSession.js, which Jest tests; this file draws them and does the asking
  * (startQuestion, chapterTextNow, prepareRequest decide what is sent: fix round 1 of the stage, C-06). Classes of
  * styles/faust-components.css; style objects hold layout only.
@@ -44,9 +51,9 @@ import { AiModelBadge } from './AiModelSettings.js';
 import { ContextRow, useContextPreview } from './ContextRow.js';
 import { getAIClient } from '../services/ai/aiClient.js';
 import { getContextSession } from '../services/ai/contextSession.js';
-import { chaptersInOrder } from '../services/ai/contextBuilder.js';
+import { chaptersInOrder, isChapterBlocked } from '../services/ai/contextBuilder.js';
 import { failureReason } from '../services/ai/oldPaths.js';
-import { lemmasReady } from '../services/language/lemmaCache.js';
+import { lemmasReady, getLemmaCache } from '../services/language/lemmaCache.js';
 import { relocateTarget } from '../editor/suggestionModel.js';
 import { modelLabel } from '../services/format.fi.js';
 import {
@@ -54,6 +61,10 @@ import {
   questionNames, openChapterLabel, assistantTask, assistantRequest, answerFromResult, answerActions, plainAnswer, draftOf,
   createPairGuard, startQuestion, chapterTextNow, prepareRequest
 } from '../services/ai/assistantSession.js';
+import {
+  TOOLS_TEXT, toolDefinitions, definitionsText, toolsSettingOn, toolsFor, loopRoom, toolReserve, toolRules, toolTextRule,
+  guardFor, quotedChange, runTool, runToolLoop, roundsText, answerFromLoop, loopOutcome
+} from '../services/ai/assistantTools.js';
 
 const { createElement: e, useState, useEffect, useMemo, useRef } = React;
 
@@ -66,6 +77,31 @@ const CHOICES = [
 ];
 // A press on the choice keeps the focus in the question field, so Enter still sends
 const keepFocus = (ev) => ev.preventDefault();
+
+/**
+ * The tools of a question (long-manuscript stage P10): off unless the setting `Saa lukea käsikirjoitusta työkaluilla` of
+ * the role's model is on (assistantTools.js toolsFor). A request for text reads only the chapter it is asked in and the
+ * ones before it (upTo), and proposes a change only when it is not about a selection (fix round 1, C-01 and A-05);
+ * one that quotes a passage of the open chapter to change it asks for ehdota_muutos in its first round (`choice`; fix
+ * round 2, A-05). `ask`: the question, the open chapter's text, the book's names and whether the chapter is marked Ei
+ * tekoälylle (quotedChange; read only while the setting is on). With them on: the definitions, the room their results
+ * may take, what the context leaves for them, and the rule lines of the system text (in the place of the material
+ * rule, and of the text rule of a request for text that may propose).
+ */
+function toolPlan(client, config, role, asking, answerTokens, project, chapterId, hasSelection, ask = null) {
+  const model = client.modelFor(role);
+  const allowed = toolsSettingOn(config || client.configSnapshot(), model);
+  const change = allowed && role === 'prose' && !asking && !hasSelection && ask ? !!quotedChange(ask) : false;
+  const mode = toolsFor({ allowed, role, asking, hasSelection, change });
+  if (!mode.on) return { ...mode, definitions: null, room: 0, reserve: 0, rules: NONE, textRule: null, upTo: null };
+  const definitions = toolDefinitions({ write: mode.write });
+  const room = loopRoom(client.budgetFor(model, answerTokens));
+  const upTo = mode.text ? chapterId : null;
+  return {
+    ...mode, definitions, room, reserve: toolReserve(room, definitions), upTo,
+    rules: toolRules(project, { write: mode.write, upTo }), textRule: toolTextRule(mode)
+  };
+}
 
 // A disabled button shows no tooltip of its own: the span around it carries the reason (menu spec B.8)
 function ActionButton({ label, title, reason, onClick }) {
@@ -88,6 +124,8 @@ export function AssistantPanel(props) {
   const [turns, setTurns] = useState(NONE);
   const [busy, setBusy] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  // The rounds of the last question that went with the tools (stage P10): Näytä kehote shows what each one read
+  const [lastRounds, setLastRounds] = useState(null);
   // The author's reading of the question being typed (null: the inference); it goes when the field is empty again
   const [choice, setChoice] = useState(null);
   const turnsRef = useRef(turns);
@@ -130,9 +168,13 @@ export function AssistantPanel(props) {
     question: input,
     selection: hasSelection
   });
+  // Liminal Engine's tools (stage P10): only when the model's own setting is on. Off, the question is built and sent as
+  // before
+  const tooling = toolPlan(client, aiConfig, role, asking, answerTokens, project, chapterId, hasSelection, { question: input, text, names, blocked });
   const task = assistantTask({
     question: input, asking, role, hasSelection, blocked,
-    chapterLabel: openChapterLabel(chapters, chapterId), recap: history.recap, overheadChars: history.chars
+    chapterLabel: openChapterLabel(chapters, chapterId), recap: history.recap, overheadChars: history.chars + tooling.reserve,
+    toolRules: tooling.rules, toolTextRule: tooling.textRule
   });
   const editor = editorRef ? editorRef.current : null;
   const preview = useContextPreview({
@@ -147,6 +189,18 @@ export function AssistantPanel(props) {
     disabled: !open || !chapter
   });
   const sent = preview.built ? assistantRequest(preview.built, history) : null;
+  // Mitä malli näkee and Näytä kehote say whether the tools go, show their definitions as they are sent, and after a
+  // question with them what each round read (stage P10). Null with the setting off: the row is as it was
+  const toolsView = tooling.note === null ? null : {
+    note: tooling.note,
+    tip: tooling.tip,
+    label: TOOLS_TEXT.promptToolsLabel,
+    hint: tooling.choice ? `${TOOLS_TEXT.promptToolsHint} ${TOOLS_TEXT.promptChoiceHint}` : TOOLS_TEXT.promptToolsHint,
+    text: tooling.on ? definitionsText(tooling.definitions) : '',
+    rounds: lastRounds && lastRounds.length > 0
+      ? { label: TOOLS_TEXT.promptRoundsLabel, hint: TOOLS_TEXT.promptRoundsHint, text: roundsText(lastRounds) }
+      : null
+  };
 
   useEffect(() => {
     aliveRef.current = true;
@@ -162,6 +216,7 @@ export function AssistantPanel(props) {
       if (running) {
         running.cancelled = true;
         if (running.wake) running.wake();
+        if (running.halt) running.halt();
         if (running.handle) running.handle.cancel();
         if (onBusy) onBusy(false);
       }
@@ -198,14 +253,17 @@ export function AssistantPanel(props) {
     if (!start) return;
     const { question, questionTurn, answerTurn } = start;
     const past = turnsRef.current;
-    // wake: a stop while the base forms are awaited ends the wait at once
-    const holder = { handle: null, cancelled: false, streamed: '', wake: null };
+    // wake: a stop while the base forms are awaited ends the wait at once; halt: the same for a tool of the question
+    // (stage P10)
+    const holder = { handle: null, cancelled: false, streamed: '', wake: null, halt: null };
     stickRef.current = true;
     busyRef.current = holder;
     setBusy(holder);
     setTurns(appendTurn(appendTurn(past, questionTurn), answerTurn));
     // The next question starts from the inference again (D-1)
     setChoice(null);
+    // Näytä kehote's rounds are those of the question asked last: a new question clears them (P10 fix round 1, C-05)
+    setLastRounds(null);
     if (onInput) onInput('');
     if (onBusy) onBusy(true);
 
@@ -232,6 +290,10 @@ export function AssistantPanel(props) {
       const ai = getAIClient();
       const facade = chapterRef.current && chapterRef.current.id === chapterId && editorRef ? editorRef.current : null;
       const rowProps = preview.rowProps;
+      // The tools as they are when the question goes (the setting may have changed while it was typed, the text too)
+      const plan = toolPlan(ai, aiConfig, start.role, asking, start.tokens, projectRef.current, chapterId, !!start.target, {
+        question, text: textNow(), names, blocked: isChapterBlocked(projectRef.current, chapterId)
+      });
       const prepared = prepareRequest({
         start,
         asking,
@@ -244,12 +306,17 @@ export function AssistantPanel(props) {
         build: (args) => getContextSession().build(args),
         exclude: rowProps ? rowProps.exclude : undefined,
         include: rowProps ? rowProps.include : [],
-        leaveOut: leaveOutFor(projectRef.current)
+        leaveOut: leaveOutFor(projectRef.current),
+        tools: plan.on ? { rules: plan.rules, textRule: plan.textRule, reserve: plan.reserve } : null
       });
       // A question asked while its chapter is marked "Ei tekoälylle" carried nothing of it: it may go on later
       if (prepared.bookOnly && aliveRef.current) setTurns(list => updateTurn(list, questionTurn.id, { bookOnly: true }));
       if (!prepared.ok) {
         finish({ status: 'error', error: prepared.error });
+        return;
+      }
+      if (plan.on) {
+        await askWithTools({ ai, start, question, prepared, plan, holder, answerTurn, finish });
         return;
       }
       const handle = ai.request({
@@ -280,11 +347,98 @@ export function AssistantPanel(props) {
     }
   }
 
+  // A question with the tools (stage P10): the rounds of assistantTools.js runToolLoop, each one request through aiClient
+  // with the same role, budget and thinking as a question without them. The rounds share a runId, so the usage log has
+  // one row for the question, and each request carries the labels of what the round before read (`Liminal Engine luki:
+  // luku 7`); the row ends with the question's own outcome (fix round 1, A-03). The answer streams in round by round (a
+  // request for text shows only the round being written: its answer is the round that answered, fix round 1, C-01); a
+  // stop ends the loop at once, also between rounds and while a tool waits. A tool reads the project, the open chapter
+  // and the editor as they are when it runs, never as the question found them.
+  async function askWithTools({ ai, start, question, prepared, plan, holder, answerTurn, finish }) {
+    const runId = `assistant-${answerTurn.id}-${Date.now().toString(36)}`;
+    const lastOnly = plan.text === true;
+    let before = '';
+    const show = (fields) => { if (aliveRef.current) setTurns(list => updateTurn(list, answerTurn.id, fields)); };
+    // A stop settles this at once: the loop does not wait for a tool that is still running (fix round 1, C-02)
+    const halted = new Promise((resolve) => { holder.halt = resolve; });
+    if (holder.cancelled) holder.halt();
+    // The open chapter's text is the editor's; any other chapter's is the stored one (runTool falls back to it)
+    const liveText = (item) => {
+      const open = chapterRef.current;
+      const editor = editorRef ? editorRef.current : null;
+      return open && item && item.id === open.id && editor && typeof editor.value === 'string' ? editor.value : undefined;
+    };
+    const loop = await runToolLoop({
+      system: prepared.request.system,
+      messages: prepared.request.messages,
+      tools: plan.definitions,
+      room: plan.room,
+      // A request for text that changes a quoted passage of the open chapter asks for ehdota_muutos first (A-05)
+      firstChoice: plan.choice,
+      isCancelled: () => holder.cancelled || !aliveRef.current,
+      stopped: halted,
+      send: (request, info) => {
+        if (lastOnly) {
+          holder.streamed = '';
+          show({ text: '' });
+        }
+        const handle = ai.request({
+          role: start.role,
+          system: request.system,
+          messages: request.messages,
+          tools: request.tools,
+          ...(request.toolChoice ? { toolChoice: request.toolChoice } : null),
+          maxTokens: start.tokens,
+          thinking: ASSISTANT.THINKING,
+          onText: (_delta, full) => {
+            holder.streamed = before && !lastOnly ? `${before}\n\n${full}` : full;
+            show({ text: holder.streamed });
+          },
+          meta: { action: ASSISTANT.ACTION, actionLabel: ASSISTANT.ACTION_LABEL, instruction: question, chapterId, runId, reads: info.reads }
+        });
+        holder.handle = handle;
+        if (holder.cancelled) handle.cancel();
+        return handle.result;
+      },
+      run: (use, info) => runTool(use.name, use.input, {
+        project: projectRef.current,
+        openChapterId: chapterRef.current ? chapterRef.current.id : null,
+        textOf: liveText,
+        // The search by base form has its own switch, as in Etsi; a name in the ledger is matched as mentions are
+        lemmaTable: () => getLemmaCache().table({ any: true }),
+        mentionTable: () => getLemmaCache().table(),
+        warmTerms: (terms) => getLemmaCache().warmTerms(terms),
+        stopped: halted,
+        guard: guardFor(projectRef.current),
+        room: info.room,
+        write: plan.write,
+        upTo: plan.upTo,
+        // ehdota_muutos goes the way of Ehdota valintaan: suggestions, logged against the request that asked for them
+        suggest: (options) => (onSuggest ? onSuggest({ ...options, meta: info.result && info.result.logMeta ? info.result.logMeta : null }) : null)
+      }),
+      onRound: (state) => {
+        before = state.text;
+        holder.streamed = lastOnly ? state.last : state.text;
+        show({ text: holder.streamed, reads: state.reads, suggested: state.suggested });
+      }
+    });
+    holder.halt = null;
+    if (aliveRef.current) {
+      setLastRounds(loop.rounds);
+      // The usage row tells how the question ended when its last request does not (a stop between rounds, Tekoäly pois
+      // before the next request, the cap); a question of another project writes nothing (the panel was remounted)
+      const end = loopOutcome(loop);
+      if (end.outcome !== 'ok') ai.endRun({ runId, ...end });
+    }
+    finish(answerFromLoop(loop, (result) => answerFromResult(result, holder.streamed), { lastOnly }));
+  }
+
   function stop() {
     const running = busyRef.current;
     if (!running) return;
     running.cancelled = true;
     if (running.wake) running.wake();
+    if (running.halt) running.halt();
     if (running.handle) running.handle.cancel();
   }
 
@@ -292,6 +446,7 @@ export function AssistantPanel(props) {
     if (busyRef.current) return;
     setTurns(NONE);
     setCopiedId(null);
+    setLastRounds(null);
   }
 
   // The answer into the text: never directly, always through the suggestion layer, and back to the manuscript
@@ -341,14 +496,25 @@ export function AssistantPanel(props) {
     return turn.status !== 'streaming' && Number.isFinite(turn.ms) ? `${name} · ${ASSISTANT_TEXT.seconds(turn.ms)}` : name;
   };
 
+  // What the answer read with the tools and whether it proposed a change (stage P10): one muted line each
+  const readLines = (turn) => {
+    const reads = Array.isArray(turn.reads) ? turn.reads : NONE;
+    const suggested = Number(turn.suggested) || 0;
+    if (reads.length === 0 && suggested === 0) return null;
+    return e('div', { className: 'faust-field__hint faust-assistant__reads' },
+      reads.length > 0 && e('div', null, TOOLS_TEXT.readLine(reads)),
+      suggested > 0 && e('div', null, TOOLS_TEXT.suggestedLine(suggested)));
+  };
+
   const answerRow = (turn, question) => {
     if (turn.status === 'error') {
       return e('div', { key: turn.id, className: 'chat-message error' },
         e('div', { className: 'message-role' }, ASSISTANT_TEXT.error),
-        e('div', { className: 'message-content' }, turn.error));
+        e('div', { className: 'message-content' }, turn.error),
+        readLines(turn));
     }
     if (turn.status === 'stopped' && !turn.text.trim()) {
-      return e('div', { key: turn.id, className: 'faust-meta' }, turn.error || ASSISTANT_TEXT.stoppedEmpty);
+      return e('div', { key: turn.id, className: 'faust-meta' }, turn.error || ASSISTANT_TEXT.stoppedEmpty, readLines(turn));
     }
     const actions = answerActions(turn, question, here);
     const row = (actions.draft || actions.suggest || actions.copy) && e('div', { className: 'faust-assistant__actions' },
@@ -364,6 +530,7 @@ export function AssistantPanel(props) {
         : e('div', { className: 'streaming-indicator', 'aria-label': 'Odotetaan vastausta' },
           e('span', { className: 'dot' }), e('span', { className: 'dot' }), e('span', { className: 'dot' })),
       turn.note && e('div', { className: 'message-note' }, '— ' + turn.note),
+      readLines(turn),
       row,
       outTitle && e('div', { className: 'faust-field__hint faust-assistant__left-out' }, ASSISTANT_TEXT.leftOut(outTitle)));
   };
@@ -420,7 +587,7 @@ export function AssistantPanel(props) {
       hasSelection && e('div', { className: 'faust-excerpt' },
         e('span', { className: 'faust-excerpt__caption' }, ASSISTANT_TEXT.selection),
         e('span', { className: 'faust-excerpt__text' }, selection.text.slice(0, 400))),
-      preview.rowProps && e(ContextRow, { ...preview.rowProps, sent: sent || undefined }),
+      preview.rowProps && e(ContextRow, { ...preview.rowProps, sent: sent || undefined, tools: toolsView }),
       e('div', { className: 'faust-composer' },
         e('textarea', {
           ref: fieldRef,

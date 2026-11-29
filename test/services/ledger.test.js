@@ -7,7 +7,7 @@ const {
   KINDS, KIND_LABELS, KIND_PLURALS, STATUSES, STATUS_LABELS, PROMISE_LABELS, LEDGER, LEDGER_TEXT, entryCount,
   createEntry, normalizeLedger, sourceChanged, canConfirm, confirm, reject, confirmAll, editEntry, resolvePromise,
   anchorQuoteIn, reanchorLedger, rememberedPlace, linkSubject, linkPicked, capLedger, addProposals, addEntry, groupByKind, countLedger,
-  needsReminder, numberedChapters, chapterLabel, bookLedger, openPromises, stateBefore, selectForReview, formatEntryLine, entryName,
+  needsReminder, numberedChapters, chapterLabel, bookLedger, openPromises, confirmedEntries, stateBefore, selectForReview, formatEntryLine, entryName,
   confirmedBeforeCount, findEntry, resolveChoices
 } = require('../../src/services/story/ledger');
 const { locateQuote } = require('../../src/editor/locateQuote');
@@ -1259,6 +1259,30 @@ describe('the lists of the panel', () => {
     expect(openPromises(book(), { newestFirst: true, limit: 1 }).map(row => row.entry.id)).toEqual(['s-promise']);
     // What goes into a request never comes from a chapter marked Ei tekoälylle
     expect(openPromises(book(), { forModel: true }).map(row => row.entry.id)).toEqual(['a-promise']);
+  });
+
+  // Stage P10 fix round 1, C-09: Liminal Engine's lue_kirjaukset reads the ledger through this module (amendment A4)
+  test('confirmedEntries: the confirmed entries in reading order; forModel leaves out Ei tekoälylle, chapterId and upTo narrow it', () => {
+    const ids = (rows) => rows.map(row => `${row.chapterId}:${row.entry.id}`);
+    // Each chapter's entries in the order of their places (inOrder), the chapters in reading order
+    expect(ids(confirmedEntries(book()))).toEqual([
+      'ch-1:a-time', 'ch-1:a-age', 'ch-1:a-eyes', 'ch-1:a-promise', 'ch-2:b-time', 'ch-2:b-age', 'ch-2:b-promise',
+      'ch-salainen:s-promise', 'ch-salainen:s-state', 'ch-3:c-boat'
+    ]);
+    const all = ids(confirmedEntries(book()));
+    expect(all).toHaveLength(10);
+    expect(all).not.toContain('ch-1:a-proposed');
+    expect(all).not.toContain('ch-1:a-rejected');
+    expect(all).not.toContain('ch-3:c-eyes');
+    const forModel = ids(confirmedEntries(book(), { forModel: true }));
+    expect(forModel.some(id => id.startsWith('ch-salainen'))).toBe(false);
+    expect(forModel).toHaveLength(8);
+    expect(ids(confirmedEntries(book(), { chapterId: 'ch-2', forModel: true }))).toEqual(['ch-2:b-time', 'ch-2:b-age', 'ch-2:b-promise']);
+    expect(confirmedEntries(book(), { chapterId: 'ch-salainen', forModel: true })).toEqual([]);
+    expect(ids(confirmedEntries(book(), { upTo: 'ch-2', forModel: true })).every(id => /^ch-[12]:/.test(id))).toBe(true);
+    expect(confirmedEntries(book(), { upTo: 'ch-puuttuu' })).toEqual([]);
+    expect(confirmedEntries(book(), { chapterId: 'ch-3' })[0]).toMatchObject({ chapterId: 'ch-3', number: 4, title: 'Varissaari' });
+    expect(confirmedEntries({})).toEqual([]);
   });
 
   test('the reminder: a chapter marked Valmis that has no confirmed entry', () => {

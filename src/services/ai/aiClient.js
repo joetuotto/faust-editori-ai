@@ -53,6 +53,12 @@ const FALLBACK_DEFAULTS = {
 const NO_BRIDGE_MESSAGE = 'Tekoälypyynnöt toimivat vain FAUST-sovelluksessa.';
 const FAILED_PREFIX = 'Tekoälypyyntö epäonnistui: ';
 
+// The codes of a request that never left the machine: main refused it before sending (utils/aiRequest.js prepare: the
+// check of the request, Tekoäly pois, the wire guard, the table) or found no key or model, or there was no bridge. Such
+// a result says `sent: false`, and its row carries no reads of Liminal Engine (stage P10 fix round 1, A-02)
+const UNSENT_CODES = Object.freeze(['invalid_request', 'ai_off', 'protected', 'duplicate_id', 'busy', 'no_key', 'no_model', 'no_bridge']);
+const leftMachine = (main) => !(isPlainObject(main) && main.ok !== true && isPlainObject(main.error) && UNSENT_CODES.includes(main.error.code));
+
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const textOf = (value) => (typeof value === 'string' ? value : '');
@@ -60,6 +66,19 @@ const isPositive = (value) => typeof value === 'number' && Number.isFinite(value
 const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
 const addNullable = (a, b) => (isFiniteNumber(a) || isFiniteNumber(b) ? (isFiniteNumber(a) ? a : 0) + (isFiniteNumber(b) ? b : 0) : null);
 const noop = () => {};
+
+// The characters a message's content sends: a string, or blocks (stage P10: a tool call's input, a tool's result)
+function contentChars(content) {
+  if (typeof content === 'string') return content.length;
+  if (!Array.isArray(content)) return 0;
+  return content.reduce((sum, block) => {
+    if (!isPlainObject(block)) return sum;
+    if (block.type === 'text') return sum + textOf(block.text).length;
+    if (block.type === 'tool_result') return sum + textOf(block.content).length;
+    if (block.type === 'tool_use') return sum + textOf(block.name).length + (isPlainObject(block.input) ? JSON.stringify(block.input).length : 0);
+    return sum;
+  }, 0);
+}
 
 // ---------------------------------------------------------------------------
 // How an answer ended
@@ -304,6 +323,16 @@ function createAIClient(deps = {}) {
     };
   }
 
+  /**
+   * May Liminal Engine read the manuscript with its tools when it asks this model? The model's own setting
+   * `Saa lukea käsikirjoitusta työkaluilla` (long-manuscript stage P10), off unless stored as true.
+   */
+  function toolsAllowed(model, cfg = config) {
+    const all = cfg && isPlainObject(cfg.modelSettings) ? cfg.modelSettings : {};
+    const id = textOf(model);
+    return id !== '' && own(all, id) && isPlainObject(all[id]) && all[id].tools === true;
+  }
+
   function storedCalibration(model) {
     const all = settings ? settings.get('aiCalibration', {}) : memoryCalibration;
     const entry = isPlainObject(all) && own(all, model) ? all[model] : null;
@@ -419,6 +448,24 @@ function createAIClient(deps = {}) {
     usageSink = typeof fn === 'function' ? fn : null;
   }
 
+  /**
+   * How a run of requests ended, when that is not how its last request ended (stage P10 fix round 1, A-03: a question of
+   * Liminal Engine with its tools stopped between rounds, cut by Tekoäly pois before its next request, or out of
+   * rounds). usageLog.appendRow writes it into the run's row; nothing is written when no request of the run was logged.
+   * @param {{ runId: string, outcome: 'ok'|'cancelled'|'error', reason?: string|null }} fields
+   * @returns {boolean} whether it was handed to the log
+   */
+  function endRun(fields) {
+    const given = isPlainObject(fields) ? fields : {};
+    if (!usageSink || typeof given.runId !== 'string' || given.runId === '') return false;
+    try {
+      usageSink(log.runEndRow({ runId: given.runId, outcome: given.outcome, reason: given.reason }, new Date(now()).toISOString()));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function setScopeSource(fn) {
     scopeSource = typeof fn === 'function' ? fn : null;
   }
@@ -484,9 +531,11 @@ function createAIClient(deps = {}) {
     const messages = Array.isArray(opts.messages)
       ? opts.messages.map(message => (isPlainObject(message) ? { role: message.role, content: message.content } : message))
       : opts.messages;
+    // Liminal Engine's tools (long-manuscript stage P10): sent only when the caller gives them
+    const tools = Array.isArray(opts.tools) && opts.tools.length > 0 ? opts.tools : null;
     const promptChars = system.length + (Array.isArray(messages)
-      ? messages.reduce((sum, message) => sum + (isPlainObject(message) ? textOf(message.content).length : 0), 0)
-      : 0);
+      ? messages.reduce((sum, message) => sum + (isPlainObject(message) ? contentChars(message.content) : 0), 0)
+      : 0) + (tools ? JSON.stringify(tools).length : 0);
     const instruction = cutInstruction(meta.instruction, constants.LOG_INSTRUCTION_MAX);
 
     const state = { cancelled: false, finished: false, sendId: null, cancelSent: false, sends: 0 };
@@ -541,8 +590,18 @@ function createAIClient(deps = {}) {
         message: textOf(answer.error && answer.error.message) || `${FAILED_PREFIX}sovellus ei palauttanut vastausta.`,
         status: answer.error && isFiniteNumber(answer.error.status) ? answer.error.status : null
       };
+      // The tool calls of the answer (stage P10); a result without any has no such field
+      const toolUses = ok && Array.isArray(answer.toolUses)
+        ? answer.toolUses.filter(isPlainObject).map(use => ({
+          id: textOf(use.id),
+          name: textOf(use.name),
+          input: isPlainObject(use.input) ? use.input : null,
+          ...(use.invalid === true || !isPlainObject(use.input) ? { invalid: true } : {})
+        }))
+        : [];
 
       return {
+        ...(toolUses.length > 0 ? { toolUses } : {}),
         ok,
         id,
         text: typeof answer.text === 'string' ? answer.text : textOf(extra.streamed),
@@ -590,6 +649,10 @@ function createAIClient(deps = {}) {
       if (typeof opts.temperature === 'number') request.temperature = opts.temperature;
       if (Array.isArray(opts.stopSequences) && opts.stopSequences.length > 0) request.stopSequences = opts.stopSequences.slice();
       if (opts.thinking === 'off') request.thinking = 'off';
+      if (tools) {
+        request.tools = tools;
+        if (isPlainObject(opts.toolChoice)) request.toolChoice = opts.toolChoice;
+      }
 
       let streamed = '';
       let open = true;
@@ -609,9 +672,11 @@ function createAIClient(deps = {}) {
         result = isPlainObject(main)
           ? shape(main, { streamed, model, provider, maxTokens })
           : failed('unknown', `${FAILED_PREFIX}sovellus ei palauttanut vastausta.`, { streamed, model, provider, maxTokens });
+        // Did it leave the machine? Read from main's own answer, before a stop turns it into a cancelled one
+        result.sent = leftMachine(main);
       } catch (error) {
         const detail = textOf(error && error.message) || 'tuntematon virhe';
-        result = { ...failed('unknown', FAILED_PREFIX + detail, { model, provider, maxTokens }), text: streamed };
+        result = { ...failed('unknown', FAILED_PREFIX + detail, { model, provider, maxTokens }), text: streamed, sent: true };
       }
       open = false;
       state.sendId = null;
@@ -634,6 +699,9 @@ function createAIClient(deps = {}) {
       if (typeof meta.runId === 'string' && meta.runId !== '') logMeta.runId = meta.runId;
       return logMeta;
     }
+
+    // Did any send of this request leave the machine (a stop before the first one: none did)?
+    const anySent = (sendResults) => sendResults.some(sent => sent.sent !== false);
 
     // The usage row of this request: one row, also when it was sent twice
     function deliverRow(result, verdict, sendResults, windowTokens) {
@@ -676,7 +744,10 @@ function createAIClient(deps = {}) {
         tokensOut: tokens('outputTokens'),
         contextUsed: isPositive(lastIn) && isPositive(windowTokens) ? lastIn / windowTokens : null,
         promptChars: promptChars * sendResults.length,
-        sawThinking: sendResults.some(sent => sent.sawThinking)
+        sawThinking: sendResults.some(sent => sent.sawThinking),
+        // What Liminal Engine read for this request with its tools (stage P10): `Liminal Engine luki: luku 7`; only when
+        // the request left, so that what never reached the model is not logged as read (fix round 1, A-02)
+        reads: Array.isArray(meta.reads) && anySent(sendResults) ? meta.reads : undefined
       }, new Date(now()).toISOString());
 
       try {
@@ -690,7 +761,8 @@ function createAIClient(deps = {}) {
     function finish(result, sendResults, windowTokens) {
       const verdict = edit ? judge(result) : null;
       const logId = deliverRow(result, verdict, sendResults, windowTokens);
-      const complete = { ...result, logId, logMeta: logMetaFor(result, logId) };
+      // sent: whether the request left the machine (stage P10: Liminal Engine's reads count only when it did)
+      const complete = { ...result, sent: anySent(sendResults), logId, logMeta: logMetaFor(result, logId) };
       return verdict ? { ...complete, ...verdict } : complete;
     }
 
@@ -790,6 +862,7 @@ function createAIClient(deps = {}) {
     configSnapshot,
     modelFor,
     modelSettings,
+    toolsAllowed,
     charsPerToken,
     budgetFor,
     listModels,
@@ -798,6 +871,7 @@ function createAIClient(deps = {}) {
     activeCount,
     onActivity,
     setUsageSink,
+    endRun,
     setScopeSource
   };
 }

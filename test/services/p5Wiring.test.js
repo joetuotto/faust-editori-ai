@@ -145,9 +145,10 @@ describe('Tarkistus: what a Jatkuvuus run was compared with, what it left out, a
     expect(panel).toContain('const asksTwice = !isLocal && confirms(check);');
     expect(panel).toContain('followUp: secondRules ? { label: CONFIRM_TEXT.label, hint: CONFIRM_TEXT.hint, text: secondRules } : undefined,');
     const row = read('src/components/ContextRow.js');
-    expect(row).toContain('export function PromptDialog({ open, built, promptText, systemAsUser, sent, followUp, onClose }) {');
+    // Stage P10 added `tools` (Liminal Engine's definitions and rounds) after followUp
+    expect(row).toContain('export function PromptDialog({ open, built, promptText, systemAsUser, sent, followUp, tools, onClose }) {');
     expect(row).toContain("followUp && typeof followUp.text === 'string' && followUp.text !== '' && e(Field, { label: followUp.label, hint: followUp.hint },");
-    expect(row).toContain('const dialog = e(PromptDialog, { open: showPrompt, built, promptText, systemAsUser, sent, followUp, onClose: () => setShowPrompt(false) });');
+    expect(row).toContain('const dialog = e(PromptDialog, { open: showPrompt, built, promptText, systemAsUser, sent, followUp, tools, onClose: () => setShowPrompt(false) });');
   });
 
   // Ruling K-1 of stage P5: the row says how many confirmed entries were left out when the list did not fit

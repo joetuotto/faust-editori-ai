@@ -6,7 +6,7 @@
 const {
   ASSISTANT, ASKING_RULE, ASSISTANT_RULES, ASSISTANT_TEXT, ACTION_REASONS,
   createTurn, appendTurn, updateTurn, answeredPairs, recapLine, protectedPairs, createPairGuard, historyForRequest, historyBudget,
-  asksForText, questionNames, requestRole, assistantRules, openChapterLabel, assistantTask, assistantRequest,
+  asksForText, asksToChange, quotedPassages, questionNames, requestRole, assistantRules, openChapterLabel, assistantTask, assistantRequest,
   plainAnswer, askingOf, answerFromResult, questionTarget, draftOf, answerActions, startQuestion, chapterTextNow, prepareRequest,
   followsUp, previousTurnBlock, chosenRole, choiceAfter, questionReading
 } = require('../../src/services/ai/assistantSession');
@@ -165,6 +165,53 @@ describe('the role of a question: prose only when the author asks for text to in
   ])('is talk: %s', (question) => {
     expect(asksForText(question)).toBe(false);
     expect(requestRole(question)).toBe('analysis');
+  });
+
+  // Stage P10, fix round 2 (A-05): of the requests for text, those that change a passage that is already there
+  test.each([
+    'Muotoile virke ”Hän oli valehdellut.” iskevämmäksi ja ehdota muutos suoraan tekstiin.',
+    'Lyhennä virke ”Hän oli valehdellut.”',
+    'Muotoile tämä virke uudelleen.',
+    'kirjoita uudelleen tämä kappale lyhyemmin',
+    'Laajenna tätä repliikkiä.',
+    'Voisitko korjata virkkeen ”Hän oli valehdellut.”?',
+    'Ehdota parempi muotoilu virkkeelle ”Keittiössä tuoksui kardemumma.”',
+    'Tee tästä kappaleesta lyhyempi.',
+    'Tee virkkeestä ”Hän oli valehdellut.” iskevämpi.',
+    'Write the opening line again.',
+    'Hio «Keittiössä tuoksui kardemumma.»'
+  ])('asks to change a passage: %s', (question) => {
+    expect(asksToChange(question)).toBe(true);
+    expect(requestRole(question)).toBe('prose');
+  });
+
+  test.each([
+    'Kirjoita kaksi virkettä, joissa Anna saapuu saarelle.',
+    'Kirjoita jatko virkkeelle ”Hän oli valehdellut.”',
+    'Jatka kohtausta Pekan näkökulmasta.',
+    'Kirjoita kohtaus, jossa Anna sanoo ”Tämä on parempi.”',
+    'Ehdota kolme vaihtoehtoista avausvirkettä.',
+    'Ehdota kolme muotoilua virkkeelle ”Hän oli valehdellut.”',
+    'Muotoile virke ”Hän oli valehdellut.” kahdella tavalla.',
+    'Anna kaksi versiota tästä lauseesta.',
+    'Keksi loppukappale.',
+    '”Kirjoita” lyhyt kohtaus satamasta.',
+    // Talk stays talk
+    'Mitä mieltä olet virkkeestä ”Hän oli valehdellut.”?',
+    'Korjaa minua, jos olen väärässä: onko Pekka Annan veli?',
+    ''
+  ])('is not a change of a passage: %s', (question) => {
+    expect(asksToChange(question)).toBe(false);
+  });
+
+  test('a change is read from the words outside the quotes, and a name of the book is not a verb', () => {
+    // The quote's own words decide nothing: a comparative inside it does not make Tee a change
+    expect(asksToChange('Tee kohtaus, jossa Anna sanoo ”Tämä on parempi.”')).toBe(false);
+    expect(asksToChange('Anna parempi muotoilu virkkeelle ”Hän oli valehdellut.”')).toBe(true);
+    expect(asksToChange('Anna parempi muotoilu virkkeelle ”Hän oli valehdellut.”', { names: ['Anna Virta'] })).toBe(false);
+    expect(quotedPassages('Korjaa ”Hän oli valehdellut.” ja "Anna lähti." sekä «Pekka nauroi.» ja ”x”')).toEqual(['Hän oli valehdellut.', 'Anna lähti.', 'Pekka nauroi.']);
+    expect(quotedPassages('Ei lainauksia.')).toEqual([]);
+    expect(quotedPassages(null)).toEqual([]);
   });
 
   test('in Kysyvä tila every question is talk', () => {

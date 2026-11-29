@@ -135,7 +135,10 @@ const MODULES = {
   // Stage P9: Liminal Engine, the one assistant on the request layer. The turns of the conversation (for the session
   // only), what of them goes with a request (the oldest folded into one recap line), the role of a question, the rules
   // (ASKING_RULE for Kysyvä tila), the request, the answer as a turn and what its actions can do now
-  'src/services/ai/assistantSession.js': ['ASSISTANT', 'ASKING_RULE', 'ASSISTANT_RULES', 'ASSISTANT_TEXT', 'ACTION_REASONS', 'createTurn', 'appendTurn', 'updateTurn', 'answeredPairs', 'recapLine', 'protectedPairs', 'createPairGuard', 'historyForRequest', 'historyBudget', 'asksForText', 'questionNames', 'requestRole', 'assistantRules', 'openChapterLabel', 'assistantTask', 'assistantRequest', 'plainAnswer', 'askingOf', 'answerFromResult', 'questionTarget', 'draftOf', 'answerActions', 'startQuestion', 'chapterTextNow', 'prepareRequest']
+  'src/services/ai/assistantSession.js': ['ASSISTANT', 'ASKING_RULE', 'ASSISTANT_RULES', 'ASSISTANT_TEXT', 'ACTION_REASONS', 'createTurn', 'appendTurn', 'updateTurn', 'answeredPairs', 'recapLine', 'protectedPairs', 'createPairGuard', 'historyForRequest', 'historyBudget', 'asksForText', 'asksToChange', 'quotedPassages', 'questionNames', 'requestRole', 'assistantRules', 'openChapterLabel', 'assistantTask', 'assistantRequest', 'plainAnswer', 'askingOf', 'answerFromResult', 'questionTarget', 'draftOf', 'answerActions', 'startQuestion', 'chapterTextNow', 'prepareRequest'],
+  // Stage P10: Liminal Engine reads the manuscript itself. The five tools (stable definitions), runTool (never a chapter
+  // marked Ei tekoälylle), the loop of at most eight rounds with its stop, and the words of the panel, the row and the setting
+  'src/services/ai/assistantTools.js': ['ASSISTANT_TOOLS', 'TRIAL_MODELS', 'TOOLS_TEXT', 'READ_LABELS', 'RESULT_TEXT', 'TOOL_RULES', 'TOOL_DEFINITIONS', 'TOOL_NAMES', 'CHANGE_CHOICE', 'toolDefinitions', 'definitionsText', 'trialVerdict', 'settingHintFor', 'toolsSettingOn', 'toolsFor', 'loopRoom', 'toolReserve', 'chapterRows', 'chapterListLine', 'toolRules', 'screenResult', 'guardFor', 'quotedChange', 'runTool', 'assistantTurn', 'resultsTurn', 'runToolLoop', 'roundsText', 'answerFromLoop']
 };
 
 // The editor cores: the factory is called with CodeMirror and must return these names.

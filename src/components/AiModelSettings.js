@@ -17,6 +17,7 @@ import { Field, Section } from './ui.js';
 import { count } from './Dialogs.js';
 import { getAIClient } from '../services/ai/aiClient.js';
 import { modelLabel } from '../services/format.fi.js';
+import { TOOLS_TEXT, settingHintFor } from '../services/ai/assistantTools.js';
 
 const { createElement: e, useState, useEffect } = React;
 
@@ -136,6 +137,15 @@ export function AiModelSettings({ config, modelIds, calibration, onSave }) {
                   onChange: (ev) => save(id, 'systemAsUser', ev.target.checked)
                 }),
                 'Lähetä ohjeet käyttäjäviestinä'),
+              // Liminal Engine reads the manuscript itself (long-manuscript stage P10): per model, off by default; the
+              // hint under it says what the model trial found of this model
+              e('label', { className: 'faust-check', title: TOOLS_TEXT.settingTip },
+                e('input', {
+                  type: 'checkbox',
+                  checked: stored.tools === true,
+                  onChange: (ev) => save(id, 'tools', ev.target.checked)
+                }),
+                e('span', { className: 'faust-check__stack' }, TOOLS_TEXT.setting, e('span', { className: 'faust-check__hint' }, settingHintFor(id)))),
               ratio
                 ? e('div', { className: 'faust-kv' },
                     e('span', null, 'Mitattu:'),
@@ -144,7 +154,8 @@ export function AiModelSettings({ config, modelIds, calibration, onSave }) {
             );
           }),
           e('div', { className: 'faust-field__hint' },
-            'Ikkuna on kehotteen ja vastauksen suurin yhteispituus. Päättelyvara lisätään vastausrajaan malleilla, jotka ajattelevat ennen vastaamista. Valitse ”Lähetä ohjeet käyttäjäviestinä”, jos malli hylkää järjestelmäviestin.')
+            'Ikkuna on kehotteen ja vastauksen suurin yhteispituus. Päättelyvara lisätään vastausrajaan malleilla, jotka ajattelevat ennen vastaamista. Valitse ”Lähetä ohjeet käyttäjäviestinä”, jos malli hylkää järjestelmäviestin.'),
+          e('div', { className: 'faust-field__hint' }, TOOLS_TEXT.settingHint)
         )
   );
 }

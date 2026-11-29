@@ -555,6 +555,14 @@ function questionNames(project) {
   return projectTerms(project);
 }
 
+// Where the request's verb stands: after a polite opening (Voisitko, Voisitko sinä …) the second or third word
+function openingOf(words) {
+  if (POLITE.has(words[0]) && words.length > 1) {
+    return { at: words[1] === 'sinä' || words[1] === 'you' || words[1] === 'että' ? 2 : 1, polite: true };
+  }
+  return { at: 0, polite: false };
+}
+
 /**
  * Does the author ask for text to put into the manuscript? Read from the first words of the question: an imperative
  * that writes (Kirjoita, Jatka, Muotoile, Lyhennä …), the same after a polite opening (Voisitko kirjoittaa …), or
@@ -569,13 +577,7 @@ function asksForText(question, options = {}) {
   if (tokens.length === 0) return false;
   const words = tokens.map(token => token.word);
   const names = nameWordsOf(isRecord(options) ? options.names : null);
-  let at = 0;
-  let polite = false;
-  if (POLITE.has(words[0]) && words.length > 1) {
-    at = 1;
-    polite = true;
-    if (words[1] === 'sinä' || words[1] === 'you' || words[1] === 'että') at = 2;
-  }
+  const { at, polite } = openingOf(words);
   const verb = words[at] || '';
   // Anna Virta of the book is not the verb antaa: written with its capital, the word is the name (a word in lower case
   // is never a name: stage P6)
@@ -615,6 +617,59 @@ function asksForText(question, options = {}) {
     }
     return false;
   }
+  return false;
+}
+
+// A request for text that changes a passage which is already in the text (fix round 2 of stage P10, A-05): it opens
+// with a verb that rewrites (Muotoile, Lyhennä, Korjaa …), with Kirjoita … uudelleen, with Ehdota or Anna and a wording
+// (Ehdota parempi muotoilu …), or with Tee and a comparison (Tee virkkeestä … iskevämpi). Kirjoita alone and Jatka write
+// new text. A request for more than one version (kolme vaihtoehtoa, kahdella tavalla) is not one change.
+const CHANGE_VERBS = new Set([
+  'muotoile', 'muotoilisitko', 'muotoiletko',
+  'lyhennä', 'lyhentäisitkö', 'lyhennätkö',
+  'laajenna', 'laajentaisitko', 'laajennatko',
+  'muokkaa', 'muokkaisitko', 'muokkaatko',
+  'korjaa', 'korjaisitko', 'korjaatko',
+  'paranna', 'parantaisitko', 'hio', 'hioisitko', 'selkeytä', 'selkeyttäisitkö', 'sujuvoita', 'uudelleenkirjoita',
+  'rewrite', 'rephrase', 'shorten', 'expand'
+]);
+const CHANGE_INFINITIVES = new Set(['muotoilla', 'lyhentää', 'laajentaa', 'muokata', 'korjata', 'parantaa', 'hioa', 'selkeyttää', 'sujuvoittaa']);
+const WRITE_AGAIN_VERBS = new Set(['kirjoita', 'kirjoittaisitko', 'kirjoitatko', 'kirjoittakaa', 'write']);
+const AGAIN = new Set(['uudelleen', 'uudestaan', 'again']);
+const WORDING = /^(?:muotoilu|sanamuo)/;
+const MANY = /^(?:kaksi|kahd|kaht|kolm|nelj|viis|viid|kuus|kuud|pari$|parin|parilla|muutam|useamp|useamm|useit|usea$|two|three|four|five|several|multiple|[2-9]$)/;
+
+// A passage the author quotes: between ” ”, “ ”, " ", « » or » « on one line
+const QUOTED = /[”“"«»]([^”“"«»\n]+)[”“"«»]/gu;
+
+/** The passages a question quotes, in order, each once (at least two letters). */
+function quotedPassages(question) {
+  const passages = [];
+  for (const match of textOf(question).matchAll(QUOTED)) {
+    const inner = match[1].trim();
+    if ((inner.match(/\p{L}/gu) || []).length >= 2 && !passages.includes(inner)) passages.push(inner);
+  }
+  return passages;
+}
+
+/**
+ * Does a request for text ask to change a passage that is already there (fix round 2 of stage P10, A-05)? Read from
+ * the words outside the question's quotes. Always false when asksForText is: this only narrows what the role says.
+ * @param {string} question
+ * @param {{ names?: string[] }} [options] as asksForText
+ */
+function asksToChange(question, options = {}) {
+  if (!asksForText(question, options)) return false;
+  const words = tokensOf(textOf(question).replace(QUOTED, ' ')).map(token => token.word);
+  if (words.length === 0) return false;
+  const { at, polite } = openingOf(words);
+  const verb = words[at] || '';
+  const next = words.slice(at + 1, at + 7);
+  if (next.some(word => MANY.test(word))) return false;
+  if (CHANGE_VERBS.has(verb) || (polite && CHANGE_INFINITIVES.has(verb))) return true;
+  if (WRITE_AGAIN_VERBS.has(verb) || (polite && verb === 'kirjoittaa')) return next.some(word => AGAIN.has(word));
+  if (TEXT_ASKING.has(verb) || (polite && TEXT_ASKING_INFINITIVES.has(verb))) return next.some(word => WORDING.test(word));
+  if (MAKE.has(verb) || (polite && MAKE_INFINITIVES.has(verb))) return next.some(word => COMPARATIVE.test(word));
   return false;
 }
 
@@ -665,16 +720,23 @@ function questionReading({ question = '', asking = false, names = [], choice = n
 // The request
 // ---------------------------------------------------------------------------
 
-/** The rules of the system text for one question (after the profile's role and the language rule). */
-function assistantRules({ asking = false, role = 'analysis', hasSelection = false, blocked = false, chapterLabel = '', recap = false } = {}) {
+/**
+ * The rules of the system text for one question (after the profile's role and the language rule). `toolRules`: the
+ * lines of Liminal Engine's tools when they go with the question (assistantTools.js toolRules; stage P10). They take the
+ * place of the material rule, whose "no answer in the material: say so" kept the model from reading (fix round 1 of
+ * P10, A-01); `toolTextRule` (assistantTools.js toolTextRule) takes the place of the text rule of a request for text
+ * that may propose a change. Without them the rules are what they were before the tools.
+ */
+function assistantRules({ asking = false, role = 'analysis', hasSelection = false, blocked = false, chapterLabel = '', recap = false, toolRules = [], toolTextRule = null } = {}) {
   const writes = role === 'prose' && !asking;
-  const rules = [RULES.material, writes ? RULES.blocksEarlier : RULES.blocks, RULES.conversation, RULES.brevity, RULES.plain];
+  const tools = Array.isArray(toolRules) ? toolRules.filter(rule => typeof rule === 'string' && rule !== '') : [];
+  const rules = [...(tools.length > 0 ? tools : [RULES.material]), writes ? RULES.blocksEarlier : RULES.blocks, RULES.conversation, RULES.brevity, RULES.plain];
   if (recap) rules.push(RULES.recap);
   if (blocked) rules.push(RULES.blockedChapter);
   else if (chapterLabel) rules.push(RULES.openChapter(chapterLabel));
   if (hasSelection && !blocked) rules.push(asking ? RULES.selectionAsking : RULES.selection);
   if (asking) rules.push(ASKING_RULE);
-  else if (role === 'prose') rules.push(RULES.text);
+  else if (role === 'prose') rules.push(tools.length > 0 && typeof toolTextRule === 'string' && toolTextRule !== '' ? toolTextRule : RULES.text);
   return rules;
 }
 
@@ -692,11 +754,11 @@ function openChapterLabel(chapters, chapterId) {
  * selection, when there is one and the chapter is not marked "Ei tekoälylle", is its payload (<valinta>); the earlier
  * turns' size is its overhead, so the context leaves them room.
  */
-function assistantTask({ question = '', asking = false, role = 'analysis', hasSelection = false, blocked = false, chapterLabel = '', recap = '', overheadChars = 0 } = {}) {
+function assistantTask({ question = '', asking = false, role = 'analysis', hasSelection = false, blocked = false, chapterLabel = '', recap = '', overheadChars = 0, toolRules = [], toolTextRule = null } = {}) {
   const selected = hasSelection && !blocked;
   return {
     id: 'assistant',
-    rules: assistantRules({ asking, role, hasSelection: selected, blocked, chapterLabel, recap: !!recap }),
+    rules: assistantRules({ asking, role, hasSelection: selected, blocked, chapterLabel, recap: !!recap, toolRules, toolTextRule }),
     // Talk is about the whole book; text is written knowing only the chapters before (fix round 1, C-04)
     summariesAll: !(role === 'prose' && !asking),
     instruction: textOf(question).trim(),
@@ -809,7 +871,9 @@ function answerActions(answer, question, here) {
   if (!isRecord(answer) || answer.role !== 'assistant' || !textOf(answer.text).trim()) return none;
   if (answer.status === 'streaming' || answer.status === 'error') return none;
   const copy = { reason: null, title: ASSISTANT_TEXT.copyTip };
-  if (answer.asking === true) return { ...none, copy };
+  // An answer that proposed its change with Liminal Engine's tool (stage P10, ehdota_muutos) already stands in the text
+  // as suggestions: its words say what was proposed, and they are not put into the text a second time
+  if (answer.asking === true || Number(answer.suggested) > 0) return { ...none, copy };
   const now = isRecord(here) ? here : {};
   const writes = answer.requestRole === 'prose';
   const editorReason = now.view === 'cards' ? ACTION_REASONS.cards : now.view !== 'editor' || !now.chapterId ? ACTION_REASONS.noChapter : null;
@@ -892,10 +956,13 @@ function chapterTextNow({ project, chapterId, openChapterId, editorValue }) {
  * @param {(args: object) => object} options.build getContextSession().build
  * @param {string[]} [options.exclude] @param {string[]} [options.include] the row's Muuta choices
  * @param {Function} [options.leaveOut] which earlier pairs do not go (createPairGuard()(project); protectedPairs by default)
+ * @param {{ rules: string[], textRule?: string|null, reserve: number }|null} [options.tools] Liminal Engine's tools go
+ *   with the question (stage P10): their rule lines (in the place of the material rule), the text rule of a request for
+ *   text that may propose, and the characters the context leaves for their definitions and results
  * @returns {{ ok: true, request: {system, messages}, built: object, history: object, bookOnly: boolean }
  *   | { ok: false, error: string, history: object, bookOnly: boolean }}
  */
-function prepareRequest({ start, asking = false, project, chapterId, text = '', cursor = null, past = [], historyChars = 0, build, exclude, include = [], leaveOut = null }) {
+function prepareRequest({ start, asking = false, project, chapterId, text = '', cursor = null, past = [], historyChars = 0, build, exclude, include = [], leaveOut = null, tools = null }) {
   const bookOnly = isChapterBlocked(project, chapterId);
   const place = start.target && !bookOnly ? relocateTarget(textOf(text), start.target) : null;
   const history = historyForRequest(past, historyChars, {
@@ -912,7 +979,9 @@ function prepareRequest({ start, asking = false, project, chapterId, text = '', 
     blocked: bookOnly,
     chapterLabel: openChapterLabel(chaptersInOrder(project), chapterId),
     recap: history.recap,
-    overheadChars: history.chars
+    overheadChars: history.chars + (isRecord(tools) && Number.isFinite(tools.reserve) ? Math.max(0, tools.reserve) : 0),
+    toolRules: isRecord(tools) && Array.isArray(tools.rules) ? tools.rules : [],
+    toolTextRule: isRecord(tools) && typeof tools.textRule === 'string' ? tools.textRule : null
   });
   const built = build({
     task,
@@ -950,6 +1019,8 @@ module.exports = {
   followsUp,
   previousTurnBlock,
   asksForText,
+  asksToChange,
+  quotedPassages,
   questionNames,
   requestRole,
   chosenRole,

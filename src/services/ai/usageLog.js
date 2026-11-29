@@ -23,6 +23,15 @@ const SOURCE_LABELS = { faust: 'FAUSTin pyyntö', editor: 'kustannustoimittaja',
 const FOLD_ROWS = 500;
 
 const OUTCOMES = ['ok', 'no_suggestion', 'cancelled', 'error'];
+
+// What Liminal Engine read with its tools (long-manuscript stage P10): each read is a line of the request row,
+// `Liminal Engine luki: luku 7` (contract section 3). A row keeps at most this many, each this long at most
+const MAX_READS = 60;
+const MAX_READ_TEXT = 200;
+const READ_LEAD = 'luki: ';
+const readsOf = (value) => (Array.isArray(value)
+  ? value.filter(item => typeof item === 'string' && item.trim() !== '').map(item => (item.length > MAX_READ_TEXT ? item.slice(0, MAX_READ_TEXT) + '…' : item))
+  : []);
 const DECISIONS = ['accepted', 'rejected', 'accept_undone'];
 const DECISION_LABELS = { accepted: 'Hyväksytty', rejected: 'Hylätty', accept_undone: 'Hyväksyntä kumottu' };
 const REDO_LABEL = 'Hyväksytty (tehty uudelleen)';
@@ -141,9 +150,12 @@ function requestRow(fields, nowIso, id) {
   let contextUsed = numberOrNull(f.contextUsed);
   if (contextUsed === null && tokensIn !== null && numberOrNull(f.window) > 0) contextUsed = tokensIn / f.window;
   if (contextUsed !== null) contextUsed = Math.round(Math.min(1, Math.max(0, contextUsed)) * 100) / 100;
+  // Only a request that carried what Liminal Engine read has the field (stage P10)
+  const reads = readsOf(f.reads).slice(0, MAX_READS);
 
   return {
     ...(f.aside === true ? { aside: true } : null),
+    ...(reads.length > 0 ? { reads } : null),
     id: textOrNull(id) || nextRowId(at),
     at,
     kind: 'request',
@@ -342,9 +354,12 @@ function mergeRequestRows(older, newer) {
   const from = keepOlder ? older : newer;
   const usedOlder = numberOrNull(older.contextUsed);
   const usedNewer = numberOrNull(newer.contextUsed);
+  // The reads of a question's rounds stay together, in the order they were sent (stage P10)
+  const reads = [...readsOf(older.reads), ...readsOf(newer.reads)].slice(0, MAX_READS);
 
   return {
     ...older,
+    ...(reads.length > 0 ? { reads } : null),
     at: from.at,
     outcome: from.outcome,
     reason: from.reason,
@@ -362,12 +377,43 @@ function mergeRequestRows(older, newer) {
 }
 
 /**
+ * How a run ended, when its last request does not tell it (stage P10 fix round 1, A-03: a question of Liminal Engine
+ * with its tools stopped between its rounds, cut by Tekoäly pois before its next request, or out of rounds). Never a
+ * row of its own: appendRow writes its outcome into the run's row, and drops it when the run has no row.
+ */
+function runEndRow(fields, nowIso) {
+  const f = isPlainObject(fields) ? fields : {};
+  return {
+    kind: 'run_end',
+    at: isoOrNow(nowIso),
+    runId: textOrNull(f.runId),
+    outcome: OUTCOMES.includes(f.outcome) ? f.outcome : 'ok',
+    reason: textOrNull(f.reason)
+  };
+}
+
+// The run's row takes the outcome its end tells (the newest row of the run: a decision may stand after it)
+function endRun(base, row) {
+  if (!row.runId) return base;
+  for (let i = base.rows.length - 1; i >= 0; i--) {
+    const item = base.rows[i];
+    if (!isPlainObject(item) || item.kind !== 'request' || item.runId !== row.runId) continue;
+    const rows = base.rows.slice();
+    rows[i] = { ...item, outcome: row.outcome, reason: row.reason };
+    return { ...base, rows };
+  }
+  return base;
+}
+
+/**
  * The log with one more row. Returns a new log; the input is not changed.
- * A request row that continues the run of the last row is merged into it.
+ * A request row that continues the run of the last row is merged into it; a run's end (runEndRow) is written into the
+ * run's row.
  */
 function appendRow(log, row, nowIso) {
   const base = normalizeLog(log, nowIso);
   if (!isPlainObject(row) || isLocalDecision(row)) return base;
+  if (row.kind === 'run_end') return endRun(base, row);
 
   const rows = base.rows.slice();
   const last = rows[rows.length - 1];
@@ -453,6 +499,8 @@ function requestLines(row) {
 
   const lines = [parts.join(' · ')];
   if (row.instruction) lines.push(`    ohje: ”${row.instruction}”`);
+  // Liminal Engine luki: luku 7 (stage P10), one line for each read
+  for (const read of readsOf(row.reads)) lines.push(`    ${row.actionLabel || 'Liminal Engine'} ${READ_LEAD}${read}`);
   return lines;
 }
 
@@ -535,7 +583,7 @@ function exportText(log, options) {
 }
 
 module.exports = {
-  MAX_ROWS, MAX_TEXT, SOURCES, SOURCE_LABELS,
-  createLog, normalizeLog, appendRow, requestRow, decisionRow,
+  MAX_ROWS, MAX_TEXT, MAX_READS, SOURCES, SOURCE_LABELS,
+  createLog, normalizeLog, appendRow, requestRow, decisionRow, runEndRow,
   summarize, exportText
 };

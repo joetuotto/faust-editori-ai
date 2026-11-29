@@ -887,6 +887,7 @@ describe('createAIClient', () => {
       promptTruncated: false,
       retried: false,
       error: null,
+      sent: true,
       logId: context.rows[0].id,
       logMeta: {
         source: 'faust',
@@ -1811,5 +1812,120 @@ describe('getAIClient', () => {
     } finally {
       delete global.window;
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Liminal Engine's tools (long-manuscript stage P10)
+// ---------------------------------------------------------------------------
+
+describe('tools (stage P10)', () => {
+  const TOOL = { name: 'lue_luku', description: 'Lukee luvun.', input_schema: { type: 'object', properties: { luku: { type: 'integer' } } } };
+
+  test('the request carries tools and a tool choice only when the caller gives them', async () => {
+    const context = setup();
+    const plain = context.client.request({ role: 'analysis', messages: user('Hei'), maxTokens: 600, tools: [] });
+    await until(() => context.bridge.calls.length === 1);
+    expect(Object.keys(context.bridge.calls[0].request).sort()).toEqual(['id', 'maxTokens', 'messages', 'model', 'system']);
+    context.bridge.calls[0].answer({ text: 'Hei.' });
+    await plain.result;
+
+    const withTools = context.client.request({ role: 'analysis', messages: user('Mitä luvussa 2?'), maxTokens: 600, thinking: 'off', tools: [TOOL], toolChoice: { type: 'auto' } });
+    await until(() => context.bridge.calls.length === 2);
+    expect(context.bridge.calls[1].request.tools).toEqual([TOOL]);
+    expect(context.bridge.calls[1].request.toolChoice).toEqual({ type: 'auto' });
+    expect(context.bridge.calls[1].request.thinking).toBe('off');
+    context.bridge.calls[1].answer({ stopReason: 'tool_use', toolUses: [{ id: 'chatcmpl-tool-1', name: 'lue_luku', input: { luku: 2 } }, { id: 'x', name: 'lue_luku', input: null, invalid: true }] });
+    const result = await withTools.result;
+    expect(result.stopReason).toBe('tool_use');
+    expect(result.toolUses).toEqual([{ id: 'chatcmpl-tool-1', name: 'lue_luku', input: { luku: 2 } }, { id: 'x', name: 'lue_luku', input: null, invalid: true }]);
+  });
+
+  test('an answer without tool calls has no toolUses field; a failed one gives none', async () => {
+    const context = setup();
+    const ok = await roundTrip(context, { role: 'analysis' }, { text: 'Vastaus.' });
+    expect('toolUses' in ok).toBe(false);
+    const failed = await roundTrip(context, { role: 'analysis' }, { ok: false, error: { code: 'protected', message: 'Mitään ei lähetetty.' }, toolUses: [{ id: 'a', name: 'lue_luku', input: {} }] });
+    expect('toolUses' in failed).toBe(false);
+  });
+
+  test('promptChars counts text blocks, tool inputs, tool results and the definitions', async () => {
+    const context = setup();
+    const messages = [
+      { role: 'user', content: 'Kysymys?' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'lue_luku', input: { luku: 2 } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'Pekka hukkasi työhanskat.' }, { type: 'text', text: 'Jatka.' }] }
+    ];
+    const result = await roundTrip(context, { role: 'analysis', system: 'Ohje.', messages, tools: [TOOL] }, { text: 'Hanskat.' });
+    const expected = 'Ohje.'.length + 'Kysymys?'.length + 'lue_luku'.length + JSON.stringify({ luku: 2 }).length
+      + 'Pekka hukkasi työhanskat.'.length + 'Jatka.'.length + JSON.stringify([TOOL]).length;
+    expect(result.promptChars).toBe(expected);
+  });
+
+  test('toolsAllowed reads the model\'s own setting: on only when stored as true', async () => {
+    const context = setup({ config: cherryConfig({ modelSettings: { [DEFAULT_MODEL]: { tools: true }, [EDIT_MODEL]: { headroom: 400, tools: 'true' } } }) });
+    await context.client.getConfig();
+    expect(context.client.toolsAllowed(DEFAULT_MODEL)).toBe(true);
+    expect(context.client.toolsAllowed(EDIT_MODEL)).toBe(false);
+    expect(context.client.toolsAllowed('c91f:muu')).toBe(false);
+    expect(context.client.toolsAllowed('')).toBe(false);
+    // modelSettings stays as it was: the setting is not one of a model's numbers
+    expect(context.client.modelSettings(DEFAULT_MODEL)).toEqual({ window: 32000, headroom: 2000, systemAsUser: false });
+  });
+
+  test('the reads of a round go to its usage row, and rounds with one runId merge into one row with all reads', async () => {
+    const context = setup();
+    const { appendRow, createLog } = require('../../src/services/ai/usageLog');
+    await roundTrip(context, { role: 'analysis', meta: { action: 'assistant', actionLabel: 'Liminal Engine', runId: 'assistant-1' } }, { stopReason: 'tool_use', toolUses: [{ id: 'a', name: 'lue_luku', input: { luku: 2 } }] });
+    await roundTrip(context, { role: 'analysis', meta: { action: 'assistant', actionLabel: 'Liminal Engine', runId: 'assistant-1', reads: ['luku 2'] } }, { text: 'Hanskat.' });
+    expect('reads' in context.rows[0]).toBe(false);
+    expect(context.rows[1].reads).toEqual(['luku 2']);
+    const log = context.rows.reduce((acc, row) => appendRow(acc, row), createLog(new Date(0).toISOString()));
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({ requests: 2, reads: ['luku 2'], outcome: 'ok' });
+  });
+
+  // Fix round 1 of P10, A-02: what never reached the model is not logged as read, and the loop is told so
+  test('a request main refused before sending says sent: false, and its row carries no reads; one that went says sent: true', async () => {
+    const meta = { action: 'assistant', actionLabel: 'Liminal Engine', runId: 'assistant-2', reads: ['kirjaukset: ”Marketta”'] };
+    for (const code of ['protected', 'ai_off', 'invalid_request', 'busy', 'no_key']) {
+      const context = setup();
+      const refused = await roundTrip(context, { role: 'analysis', meta }, { ok: false, error: { code, message: 'Mitään ei lähetetty.' } });
+      expect(refused.sent).toBe(false);
+      expect(context.rows).toHaveLength(1);
+      expect('reads' in context.rows[0]).toBe(false);
+      expect(context.rows[0]).toMatchObject({ outcome: 'error', reason: code });
+    }
+    for (const answer of [{ text: 'Hanskat.' }, { ok: false, error: { code: 'timeout', message: 'Malli ei vastannut.' } }, { ok: false, error: { code: 'unreachable', message: 'Yhteys katkesi.' } }]) {
+      const context = setup();
+      const went = await roundTrip(context, { role: 'analysis', meta }, answer);
+      expect(went.sent).toBe(true);
+      expect(context.rows[0].reads).toEqual(['kirjaukset: ”Marketta”']);
+    }
+  });
+
+  test('Tekoäly pois before the request: nothing left, sent: false and no row', async () => {
+    const settings = createSettingsStore(null);
+    await settings.set('aiOff', true);
+    const context = setup({ settings });
+    const result = await context.client.request({ role: 'analysis', messages: user('Hei'), maxTokens: 600, meta: { runId: 'r', reads: ['luku 1'] } }).result;
+    expect(result).toMatchObject({ ok: false, sent: false });
+    expect(result.error.code).toBe('ai_off');
+    expect(context.rows).toEqual([]);
+  });
+
+  // Fix round 1 of P10, A-03: the row of a question tells how the question ended
+  test('endRun hands the run\'s end to the usage sink, which appendRow writes into the run\'s row', async () => {
+    const context = setup();
+    const { appendRow, createLog } = require('../../src/services/ai/usageLog');
+    const meta = { action: 'assistant', actionLabel: 'Liminal Engine', runId: 'assistant-3' };
+    await roundTrip(context, { role: 'analysis', meta }, { stopReason: 'tool_use', toolUses: [{ id: 'a', name: 'lue_luku', input: { luku: 1 } }] });
+    await roundTrip(context, { role: 'analysis', meta: { ...meta, reads: ['luku 1'] } }, { stopReason: 'tool_use', toolUses: [{ id: 'b', name: 'lue_luku', input: { luku: 4 } }] });
+    expect(context.client.endRun({ runId: 'assistant-3', outcome: 'error', reason: 'ai_off' })).toBe(true);
+    expect(context.rows[2]).toMatchObject({ kind: 'run_end', runId: 'assistant-3', outcome: 'error', reason: 'ai_off' });
+    const log = context.rows.reduce((acc, row) => appendRow(acc, row), createLog(new Date(0).toISOString()));
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({ requests: 2, reads: ['luku 1'], outcome: 'error', reason: 'ai_off' });
+    expect(context.client.endRun({ runId: '', outcome: 'cancelled' })).toBe(false);
   });
 });

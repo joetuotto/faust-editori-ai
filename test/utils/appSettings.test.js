@@ -313,3 +313,22 @@ describe('mergePrefs', () => {
     expect(JSON.parse(JSON.stringify(merged.prefs)).savedPrompts).toEqual(savedPrompts);
   });
 });
+
+// Long-manuscript stage P10: Saa lukea käsikirjoitusta työkaluilla, per model, off unless stored as true
+describe('the tools setting of a model (stage P10)', () => {
+  test('true is stored, false and null remove it, anything else is ignored', () => {
+    const on = applyProviderPatch(stored(), { modelSettings: { [MODEL]: { tools: true } } });
+    expect(on.AI_MODEL_SETTINGS[MODEL]).toEqual({ window: 32000, headroom: 400, tools: true });
+    expect(readModelSettings(on)[MODEL].tools).toBe(true);
+
+    expect(applyProviderPatch(on, { modelSettings: { [MODEL]: { tools: false } } }).AI_MODEL_SETTINGS[MODEL]).toEqual({ window: 32000, headroom: 400 });
+    expect(applyProviderPatch(on, { modelSettings: { [MODEL]: { tools: null } } }).AI_MODEL_SETTINGS[MODEL]).toEqual({ window: 32000, headroom: 400 });
+    for (const value of ['true', 1, {}, []]) {
+      expect(applyProviderPatch(stored(), { modelSettings: { [MODEL]: { tools: value } } }).AI_MODEL_SETTINGS[MODEL]).toEqual({ window: 32000, headroom: 400 });
+    }
+    // A model with no other field: on makes an entry, off removes it again
+    const fresh = applyProviderPatch({}, { modelSettings: { 'c91f:glm-5.3-abliterated': { tools: true } } });
+    expect(fresh.AI_MODEL_SETTINGS).toEqual({ 'c91f:glm-5.3-abliterated': { tools: true } });
+    expect(applyProviderPatch(fresh, { modelSettings: { 'c91f:glm-5.3-abliterated': { tools: false } } }).AI_MODEL_SETTINGS).toEqual({});
+  });
+});

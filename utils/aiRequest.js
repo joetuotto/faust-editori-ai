@@ -7,6 +7,13 @@
  * says how the answer ended. Errors become Finnish messages that never
  * contain a key.
  *
+ * Tool calls (long-manuscript stage P10, Liminal Engine's tools): a request
+ * may carry `tools`, `toolChoice` and turns in block form (an assistant turn
+ * with its tool_use blocks, a user turn with the tool results); the stream's
+ * tool_use blocks come back as `toolUses`, their input_json_delta pieces
+ * joined. A request without tools is the same value as before. The wire
+ * guard (`refuse`) reads the tool results and inputs too (noAIGuard.js).
+ *
  * No Electron dependency: electron.js passes in the config, the SDK client
  * and the "Tekoäly pois" switch, so everything here is unit-tested directly
  * (test/utils/aiRequest.test.js).
@@ -57,7 +64,84 @@ const CODED = ['no_key', 'no_model', 'ai_off', 'busy', 'invalid_request', 'dupli
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
+// Tool calls (long-manuscript stage P10: Liminal Engine reads the manuscript itself). A tool's name as the
+// Messages API takes it; the id of a tool_use block is the server's own (chatcmpl-tool-… on the gateway)
+const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const TOOL_LIMITS = Object.freeze({ TOOLS: 16, DESCRIPTION_CHARS: 4000, SCHEMA_CHARS: 8000, BLOCKS: 64, USE_ID_CHARS: 200 });
+const TOOL_CHOICE_TYPES = ['auto', 'any', 'none', 'tool'];
+
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// A JSON value as a fresh copy (an input or a schema from the renderer); undefined when it cannot be written as JSON
+function jsonCopy(value) {
+  try {
+    const text = JSON.stringify(value);
+    return typeof text === 'string' ? JSON.parse(text) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One content block of a message in block form, copied with its known fields only; null when it is not valid. A
+ * user message may hold text and tool_result blocks, an assistant message text and tool_use blocks (stage P10).
+ */
+function copyBlock(block, role) {
+  if (!isPlainObject(block)) return null;
+  if (block.type === 'text') {
+    return typeof block.text === 'string' && block.text.length > 0 ? { type: 'text', text: block.text } : null;
+  }
+  if (block.type === 'tool_use' && role === 'assistant') {
+    const validId = typeof block.id === 'string' && block.id !== '' && block.id.length <= TOOL_LIMITS.USE_ID_CHARS;
+    if (!validId || typeof block.name !== 'string' || !TOOL_NAME_PATTERN.test(block.name) || !isPlainObject(block.input)) return null;
+    const input = jsonCopy(block.input);
+    return isPlainObject(input) ? { type: 'tool_use', id: block.id, name: block.name, input } : null;
+  }
+  if (block.type === 'tool_result' && role === 'user') {
+    const validId = typeof block.tool_use_id === 'string' && block.tool_use_id !== '' && block.tool_use_id.length <= TOOL_LIMITS.USE_ID_CHARS;
+    if (!validId || typeof block.content !== 'string') return null;
+    const copy = { type: 'tool_result', tool_use_id: block.tool_use_id, content: block.content };
+    if (block.is_error === true) copy.is_error = true;
+    return copy;
+  }
+  return null;
+}
+
+// The characters a message's content sends (the length check): text, tool results and tool inputs
+function contentChars(content) {
+  if (typeof content === 'string') return content.length;
+  let chars = 0;
+  for (const block of Array.isArray(content) ? content : []) {
+    if (block.type === 'text') chars += block.text.length;
+    else if (block.type === 'tool_result') chars += block.content.length;
+    else if (block.type === 'tool_use') chars += JSON.stringify(block.input).length + block.name.length;
+  }
+  return chars;
+}
+
+/** The tool definitions of a request, copied; null when they are not valid. */
+function copyTools(list) {
+  if (!Array.isArray(list) || list.length < 1 || list.length > TOOL_LIMITS.TOOLS) return null;
+  const tools = [];
+  const names = new Set();
+  for (const tool of list) {
+    if (!isPlainObject(tool) || typeof tool.name !== 'string' || !TOOL_NAME_PATTERN.test(tool.name) || names.has(tool.name)) return null;
+    if (typeof tool.description !== 'string' || tool.description.length > TOOL_LIMITS.DESCRIPTION_CHARS) return null;
+    const schema = jsonCopy(tool.input_schema);
+    if (!isPlainObject(schema) || schema.type !== 'object' || JSON.stringify(schema).length > TOOL_LIMITS.SCHEMA_CHARS) return null;
+    names.add(tool.name);
+    tools.push({ name: tool.name, description: tool.description, input_schema: schema });
+  }
+  return tools;
+}
+
+/** The tool choice of a request ({ type } or { type: 'tool', name }), copied; null when it is not valid. */
+function copyToolChoice(choice, tools) {
+  if (!isPlainObject(choice) || !TOOL_CHOICE_TYPES.includes(choice.type)) return null;
+  if (choice.type !== 'tool') return { type: choice.type };
+  const known = Array.isArray(tools) && tools.some(tool => tool.name === choice.name);
+  return known ? { type: 'tool', name: choice.name } : null;
+}
 
 const timeoutMessage = (ms) => `Malli ei vastannut ${Math.round(ms / 1000)} sekunnissa. Pyyntö keskeytettiin.`;
 
@@ -92,12 +176,18 @@ function validateRequest(req, constants = AI_CONSTANTS) {
   }
   const messages = [];
   for (const item of list) {
-    const valid = isPlainObject(item)
-      && (item.role === 'user' || item.role === 'assistant')
-      && typeof item.content === 'string'
-      && item.content.length > 0;
-    if (!valid) return bad('viestit puuttuvat tai ovat virheellisiä');
-    messages.push({ role: item.role, content: item.content });
+    const role = isPlainObject(item) && (item.role === 'user' || item.role === 'assistant') ? item.role : null;
+    if (!role) return bad('viestit puuttuvat tai ovat virheellisiä');
+    if (typeof item.content === 'string' && item.content.length > 0) {
+      messages.push({ role, content: item.content });
+      continue;
+    }
+    // Block form (stage P10): an assistant turn with its tool_use blocks, a user turn with the tool results
+    const blocks = Array.isArray(item.content) && item.content.length > 0 && item.content.length <= TOOL_LIMITS.BLOCKS
+      ? item.content.map(block => copyBlock(block, role))
+      : null;
+    if (!blocks || blocks.some(block => block === null)) return bad('viestit puuttuvat tai ovat virheellisiä');
+    messages.push({ role, content: blocks });
   }
 
   // No assistant prefill: current Claude models answer it with 400, and open models differ
@@ -135,13 +225,29 @@ function validateRequest(req, constants = AI_CONSTANTS) {
   if (req.thinking !== undefined && req.thinking !== 'off') return bad('päättelyasetus on virheellinen');
   const thinking = req.thinking === 'off' ? 'off' : '';
 
-  const total = messages.reduce((sum, message) => sum + message.content.length, system.length);
+  // Tools only when the caller sent them: a request without tools is the same value as before stage P10
+  let tools = null;
+  if (req.tools !== undefined) {
+    tools = copyTools(req.tools);
+    if (!tools) return bad('työkalut ovat virheellisiä');
+  }
+  let toolChoice = null;
+  if (req.toolChoice !== undefined) {
+    toolChoice = tools ? copyToolChoice(req.toolChoice, tools) : null;
+    if (!toolChoice) return bad('työkalun valinta on virheellinen');
+  }
+  // A tool_use or tool_result block is sent only with the tools it belongs to
+  const usesTools = messages.some(message => Array.isArray(message.content) && message.content.some(block => block.type !== 'text'));
+  if (usesTools && !tools) return bad('työkalut puuttuvat');
+
+  const total = messages.reduce((sum, message) => sum + contentChars(message.content), system.length)
+    + (tools ? JSON.stringify(tools).length : 0);
   if (total > constants.MAX_PROMPT_CHARS) return bad('pyyntö on liian pitkä');
 
-  return {
-    ok: true,
-    value: { id: req.id, system, messages, model, maxTokens: req.maxTokens, temperature: req.temperature, stopSequences, thinking }
-  };
+  const value = { id: req.id, system, messages, model, maxTokens: req.maxTokens, temperature: req.temperature, stopSequences, thinking };
+  if (tools) value.tools = tools;
+  if (toolChoice) value.toolChoice = toolChoice;
+  return { ok: true, value };
 }
 
 /**
@@ -184,7 +290,10 @@ function buildParams(value, cfg, constants = AI_CONSTANTS) {
   const model = resolveModel(cfg, value.model);
   const settings = modelSettingsFor(cfg, model, constants);
 
-  const messages = value.messages.map(message => ({ role: message.role, content: message.content }));
+  const messages = value.messages.map(message => ({
+    role: message.role,
+    content: typeof message.content === 'string' ? message.content : message.content.map(block => ({ ...block }))
+  }));
   const params = {
     model,
     max_tokens: Math.min(value.maxTokens, constants.MAX_OUTPUT_TOKENS[provider]),
@@ -193,8 +302,12 @@ function buildParams(value, cfg, constants = AI_CONSTANTS) {
 
   if (value.system !== '') {
     if (settings.systemAsUser) {
-      // Models that reject the system role get the instructions in the first user message
-      messages[0] = { role: 'user', content: value.system + '\n\n' + messages[0].content };
+      // Models that reject the system role get the instructions in the first user message (a first message in block
+      // form gets them as its first text block)
+      const first = messages[0].content;
+      messages[0] = typeof first === 'string'
+        ? { role: 'user', content: value.system + '\n\n' + first }
+        : { role: 'user', content: [{ type: 'text', text: value.system }, ...first] };
     } else {
       params.system = value.system;
     }
@@ -210,6 +323,12 @@ function buildParams(value, cfg, constants = AI_CONSTANTS) {
 
   if (value.thinking === 'off' && constants.SEND_THINKING_OFF[provider] === true) {
     params.thinking = { type: 'disabled' };
+  }
+
+  // Stage P10: the tools of Liminal Engine, only when the request carries them
+  if (Array.isArray(value.tools) && value.tools.length > 0) {
+    params.tools = value.tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.input_schema }));
+    if (isPlainObject(value.toolChoice)) params.tool_choice = { ...value.toolChoice };
   }
 
   return { params, model, provider, systemAsUser: settings.systemAsUser };
@@ -581,6 +700,8 @@ function createRequestTable(deps = {}) {
         markThinking(entry);
       } else if (block.type === 'text' && typeof block.text === 'string' && block.text !== '') {
         takeText(entry, block.text);
+      } else if (block.type === 'tool_use') {
+        startToolBlock(entry, event.index, block);
       }
     } else if (event.type === 'content_block_delta') {
       const delta = event.delta || {};
@@ -588,6 +709,10 @@ function createRequestTable(deps = {}) {
         markThinking(entry);
       } else if (delta.type === 'text_delta' && typeof delta.text === 'string') {
         takeText(entry, delta.text);
+      } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+        // The gateway sent the whole input in one piece in the trial; the pieces are joined all the same (P0 section 6)
+        const tool = entry.toolBlocks.get(event.index);
+        if (tool) tool.json += delta.partial_json;
       }
     } else if (event.type === 'message_delta') {
       const delta = event.delta || {};
@@ -605,6 +730,22 @@ function createRequestTable(deps = {}) {
     const out = entry.filter.push(text);
     if (out.thinking) markThinking(entry);
     addText(entry, out.text);
+  }
+
+  // A tool_use block begins (stage P10): its input arrives as input_json_delta pieces under the same index. The
+  // renderer learns once that the model calls a tool
+  function startToolBlock(entry, index, block) {
+    const key = Number.isInteger(index) ? index : entry.toolBlocks.size;
+    entry.toolBlocks.set(key, {
+      id: typeof block.id === 'string' ? block.id : '',
+      name: typeof block.name === 'string' ? block.name : '',
+      json: '',
+      input: isPlainObject(block.input) ? block.input : {}
+    });
+    if (!entry.toolSent) {
+      entry.toolSent = true;
+      emit(entry, { id: entry.id, type: 'phase', phase: 'tool' });
+    }
   }
 
   // Everything up to the stream object, synchronously: a cancel sent right
@@ -670,6 +811,8 @@ function createRequestTable(deps = {}) {
       timer: null,
       pending: '',
       flushTimer: null,
+      toolBlocks: new Map(),   // content block index → { id, name, json, input } of a tool_use block (stage P10)
+      toolSent: false,
       send: typeof send === 'function' ? send : noop,
       cfg,
       built
@@ -790,7 +933,39 @@ function createRequestTable(deps = {}) {
         explanation: typeof details.explanation === 'string' ? details.explanation : null
       }
       : null;
-    return { ...base, stopReason, refusal };
+    // The tool calls of a whole answer (stage P10); a result without any has no such field
+    const toolUses = toolUsesOf(entry, final);
+    return toolUses.length > 0 ? { ...base, stopReason, refusal, toolUses } : { ...base, stopReason, refusal };
+  }
+
+  /**
+   * The tool_use blocks of an answer in their order: the streamed ones with their input_json_delta pieces joined
+   * and parsed, else those of the final message (a gateway that sends the blocks only there). An input that is not
+   * a JSON object is kept as invalid, so that the renderer can answer the model with a tool error.
+   * @returns {Array<{ id: string, name: string, input: object|null, invalid?: true }>}
+   */
+  function toolUsesOf(entry, final) {
+    if (entry.toolBlocks.size > 0) {
+      return Array.from(entry.toolBlocks.keys()).sort((a, b) => a - b).map((key) => {
+        const block = entry.toolBlocks.get(key);
+        if (block.json.trim() === '') return { id: block.id, name: block.name, input: block.input };
+        try {
+          const parsed = JSON.parse(block.json);
+          if (isPlainObject(parsed)) return { id: block.id, name: block.name, input: parsed };
+        } catch {
+          // Below: an input that is not JSON
+        }
+        return { id: block.id, name: block.name, input: null, invalid: true };
+      });
+    }
+    const content = final && Array.isArray(final.content) ? final.content : [];
+    return content
+      .filter(block => block && block.type === 'tool_use')
+      .map(block => ({
+        id: typeof block.id === 'string' ? block.id : '',
+        name: typeof block.name === 'string' ? block.name : '',
+        input: isPlainObject(block.input) ? block.input : {}
+      }));
   }
 
   async function run(entry) {
@@ -886,6 +1061,7 @@ function createRequestTable(deps = {}) {
 
 module.exports = {
   AI_CONSTANTS,
+  TOOL_LIMITS,
   // The two sentences of a request that was not sent or was stopped; electron.js answers the old
   // handlers with them too, so main carries each literal once
   AI_OFF_MESSAGE, CANCELLED_MESSAGE,

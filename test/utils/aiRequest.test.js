@@ -419,9 +419,10 @@ describe('validateRequest', () => {
     expect(validateRequest(over)).toEqual({ ok: false, message: 'pyyntö on liian pitkä' });
   });
 
+  // Stage P10: `tools` is a known field now (its own tests are under "tool calls" below); an invalid one is refused
   test('drops unknown fields', () => {
     const checked = validateRequest(request({
-      tools: [{ name: 'x' }],
+      tool_choice: { type: 'any' },
       apiKey: TEST_KEY,
       messages: [{ role: 'user', content: 'Hei', cache_control: { type: 'ephemeral' }, name: 'kirjoittaja' }]
     }));
@@ -1947,5 +1948,190 @@ describe('createRequestTable', () => {
     expect(result.maxTokens).toBe(32000);
     expect(result.systemAsUser).toBe(true);
     expect(client.calls[0].params.messages[0].content).toBe('Ohje.\n\nHei');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tool calls (long-manuscript stage P10: Liminal Engine reads the manuscript itself)
+// ---------------------------------------------------------------------------
+
+describe('tool calls (stage P10)', () => {
+  const TOOL = { name: 'lue_luku', description: 'Lukee luvun.', input_schema: { type: 'object', properties: { luku: { type: 'integer' } }, required: ['luku'] } };
+  const USE = { type: 'tool_use', id: 'chatcmpl-tool-1a2b', name: 'lue_luku', input: { luku: 2 } };
+  const RESULT = { type: 'tool_result', tool_use_id: 'chatcmpl-tool-1a2b', content: 'Luku 2 ”Kirjasto”: Pekka hukkasi kahdet työhanskat.' };
+  const loop = (extra = {}) => request({
+    tools: [TOOL],
+    messages: [{ role: 'user', content: 'Mitä Pekka hukkasi?' }, { role: 'assistant', content: [USE] }, { role: 'user', content: [RESULT] }],
+    ...extra
+  });
+
+  test('a request without tools is the same value as before the stage: no tools or toolChoice field', () => {
+    const checked = validateRequest(request({ system: 'Ohje.', thinking: 'off' }));
+    expect(Object.keys(checked.value).sort()).toEqual(['id', 'maxTokens', 'messages', 'model', 'stopSequences', 'system', 'temperature', 'thinking']);
+    const { params } = buildParams(checked.value, cherryCfg());
+    expect('tools' in params).toBe(false);
+    expect('tool_choice' in params).toBe(false);
+  });
+
+  test('accepts tools, a tool choice and block-form turns, and copies them with their known fields only', () => {
+    const tool = { ...TOOL, cache_control: { type: 'ephemeral' } };
+    const use = { ...USE, extra: 1 };
+    const result = { ...RESULT, cache_control: { type: 'ephemeral' } };
+    const checked = validateRequest(request({
+      tools: [tool],
+      toolChoice: { type: 'auto', disable_parallel_tool_use: true },
+      messages: [{ role: 'user', content: 'Mitä Pekka hukkasi?' }, { role: 'assistant', content: [use] }, { role: 'user', content: [result] }]
+    }));
+    expect(checked.ok).toBe(true);
+    expect(checked.value.tools).toEqual([TOOL]);
+    expect(checked.value.tools[0]).not.toBe(tool);
+    expect(checked.value.toolChoice).toEqual({ type: 'auto' });
+    expect(checked.value.messages[1]).toEqual({ role: 'assistant', content: [USE] });
+    expect(checked.value.messages[1].content[0].input).not.toBe(use.input);
+    expect(checked.value.messages[2]).toEqual({ role: 'user', content: [RESULT] });
+  });
+
+  test('refuses invalid tools, a tool choice without tools or naming an unknown tool, and tool blocks without tools', () => {
+    const bad = (extra) => validateRequest(loop(extra));
+    expect(bad({ tools: [] })).toEqual({ ok: false, message: 'työkalut ovat virheellisiä' });
+    expect(bad({ tools: [{ name: 'x' }] })).toEqual({ ok: false, message: 'työkalut ovat virheellisiä' });
+    expect(bad({ tools: [{ ...TOOL, name: 'lue luku' }] })).toEqual({ ok: false, message: 'työkalut ovat virheellisiä' });
+    expect(bad({ tools: [TOOL, TOOL] })).toEqual({ ok: false, message: 'työkalut ovat virheellisiä' });
+    expect(bad({ tools: [{ ...TOOL, input_schema: { type: 'string' } }] })).toEqual({ ok: false, message: 'työkalut ovat virheellisiä' });
+    expect(bad({ tools: [{ ...TOOL, description: 'x'.repeat(4001) }] })).toEqual({ ok: false, message: 'työkalut ovat virheellisiä' });
+    expect(bad({ toolChoice: { type: 'tool', name: 'hae' } })).toEqual({ ok: false, message: 'työkalun valinta on virheellinen' });
+    expect(bad({ toolChoice: 'auto' })).toEqual({ ok: false, message: 'työkalun valinta on virheellinen' });
+    expect(validateRequest(request({ toolChoice: { type: 'auto' } }))).toEqual({ ok: false, message: 'työkalun valinta on virheellinen' });
+    expect(bad({ tools: undefined })).toEqual({ ok: false, message: 'työkalut puuttuvat' });
+    expect(bad({ toolChoice: { type: 'tool', name: 'lue_luku' } }).ok).toBe(true);
+  });
+
+  test('refuses a tool_use in a user turn, a tool_result in an assistant turn, a thinking block and broken blocks', () => {
+    const message = 'viestit puuttuvat tai ovat virheellisiä';
+    const turns = (assistant, user) => validateRequest(request({ tools: [TOOL], messages: [{ role: 'user', content: 'Hei' }, { role: 'assistant', content: assistant }, { role: 'user', content: user }] }));
+    expect(turns([USE], [USE])).toEqual({ ok: false, message });
+    expect(turns([RESULT], [RESULT])).toEqual({ ok: false, message });
+    // The gateway's thinking block is never sent back (P0 results section 6)
+    expect(turns([{ type: 'thinking', thinking: 'mietin', signature: '' }, USE], [RESULT])).toEqual({ ok: false, message });
+    expect(turns([{ ...USE, id: '' }], [RESULT])).toEqual({ ok: false, message });
+    expect(turns([{ ...USE, input: 'luku 2' }], [RESULT])).toEqual({ ok: false, message });
+    expect(turns([USE], [{ ...RESULT, content: ['ei tekstiä'] }])).toEqual({ ok: false, message });
+    expect(turns([USE], [{ ...RESULT, tool_use_id: 7 }])).toEqual({ ok: false, message });
+    expect(turns([USE], [])).toEqual({ ok: false, message });
+    expect(turns([{ type: 'text', text: 'Luen luvun.' }, USE], [RESULT, { type: 'text', text: 'Jatka.' }]).ok).toBe(true);
+  });
+
+  test('counts tool results, tool inputs and the definitions towards MAX_PROMPT_CHARS', () => {
+    const constants = { ...AI_CONSTANTS, MAX_PROMPT_CHARS: 200 };
+    const long = { ...RESULT, content: 'ä'.repeat(150) };
+    const checked = validateRequest(request({ tools: [TOOL], messages: [{ role: 'user', content: 'Hei' }, { role: 'assistant', content: [USE] }, { role: 'user', content: [long] }] }), constants);
+    expect(checked).toEqual({ ok: false, message: 'pyyntö on liian pitkä' });
+  });
+
+  test('buildParams sends the tools and the tool choice, and keeps Finnish tool results byte for byte', () => {
+    const finnish = { ...RESULT, content: `${FINNISH}\n${DIALOGUE}` };
+    const { params } = buildParams(valid({ tools: [TOOL], toolChoice: { type: 'tool', name: 'lue_luku' }, messages: [{ role: 'user', content: 'Hei' }, { role: 'assistant', content: [USE] }, { role: 'user', content: [finnish] }] }), cherryCfg());
+    expect(params.tools).toEqual([TOOL]);
+    expect(params.tool_choice).toEqual({ type: 'tool', name: 'lue_luku' });
+    expect(params.messages[1]).toEqual({ role: 'assistant', content: [USE] });
+    expect(params.messages[2].content[0].content).toBe(`${FINNISH}\n${DIALOGUE}`);
+  });
+
+  test('systemAsUser puts the instructions in front of a first message in block form as a text block', () => {
+    const cfg = cherryCfg({ modelSettings: { [GATEWAY_MODEL]: { systemAsUser: true } } });
+    const { params } = buildParams(valid({ system: 'Ohje.', tools: [TOOL], messages: [{ role: 'user', content: [{ type: 'text', text: 'Hei' }] }] }), cfg);
+    expect(params.messages[0]).toEqual({ role: 'user', content: [{ type: 'text', text: 'Ohje.' }, { type: 'text', text: 'Hei' }] });
+    expect('system' in params).toBe(false);
+  });
+
+  const toolStart = (index, id = 'chatcmpl-tool-9f', name = 'lue_luku') => ({ type: 'content_block_start', index, content_block: { type: 'tool_use', id, name, input: {} } });
+  const jsonDelta = (index, partial) => ({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: partial } });
+  const blockStop = (index) => ({ type: 'content_block_stop', index });
+  const toolFinal = (content) => ({ id: 'msg_t', type: 'message', role: 'assistant', model: GATEWAY_MODEL, content, stop_reason: 'tool_use', stop_sequence: null, usage: { input_tokens: 50, output_tokens: 9 } });
+
+  test('a streamed tool_use: the input_json_delta pieces are joined and parsed, the thinking block is not kept, and the renderer hears phase tool once', async () => {
+    const stream = fakeStream([
+      ev.start(),
+      ev.thinkingStart(),
+      ev.thinking('Luen luvun kaksi.'),
+      toolStart(1),
+      jsonDelta(1, '{"lu'),
+      jsonDelta(1, 'ku": '),
+      jsonDelta(1, '2}'),
+      blockStop(1),
+      toolStart(2, 'chatcmpl-tool-a0', 'hae_kasikirjoituksesta'),
+      jsonDelta(2, '{"haku":"työhanskat"}'),
+      blockStop(2),
+      ev.delta('tool_use', { input_tokens: 50, output_tokens: 9 }),
+      ev.stop(),
+      { end: toolFinal([{ type: 'thinking', thinking: 'Luen luvun kaksi.', signature: '' }, { type: 'tool_use', id: 'chatcmpl-tool-9f', name: 'lue_luku', input: { luku: 2 } }]) }
+    ]);
+    const { table, timers } = setup({ streams: [stream] });
+    const out = collector();
+    const promise = table.start(request({ tools: [TOOL] }), out.send);
+    timers.advance(40);
+    const result = await promise;
+
+    expect(result.ok).toBe(true);
+    expect(result.stopReason).toBe('tool_use');
+    expect(result.text).toBe('');
+    expect(result.sawThinking).toBe(true);
+    expect(result.toolUses).toEqual([
+      { id: 'chatcmpl-tool-9f', name: 'lue_luku', input: { luku: 2 } },
+      { id: 'chatcmpl-tool-a0', name: 'hae_kasikirjoituksesta', input: { haku: 'työhanskat' } }
+    ]);
+    expect(out.phases().filter(phase => phase === 'tool')).toEqual(['tool']);
+  });
+
+  test('an input that is not a JSON object is kept as invalid; an empty input is the block\'s own', async () => {
+    const stream = fakeStream([
+      ev.start(), toolStart(0), jsonDelta(0, '{"luku": 2'), blockStop(0), toolStart(1, 'b', 'lue_kirjaukset'), blockStop(1),
+      ev.delta('tool_use', { input_tokens: 5, output_tokens: 3 }), ev.stop(), { end: toolFinal([]) }
+    ]);
+    const { table, timers } = setup({ streams: [stream] });
+    const promise = table.start(request(), () => {});
+    timers.advance(40);
+    const result = await promise;
+    expect(result.toolUses).toEqual([
+      { id: 'chatcmpl-tool-9f', name: 'lue_luku', input: null, invalid: true },
+      { id: 'b', name: 'lue_kirjaukset', input: {} }
+    ]);
+  });
+
+  test('a gateway that sends the tool_use only in the final message: the uses come from there', async () => {
+    const stream = fakeStream([ev.start(), ev.delta('tool_use', { input_tokens: 5, output_tokens: 3 }), ev.stop(), { end: toolFinal([{ type: 'tool_use', id: 'x1', name: 'lue_luku', input: { luku: 4 } }]) }]);
+    const { table, timers } = setup({ streams: [stream] });
+    const promise = table.start(request(), () => {});
+    timers.advance(40);
+    const result = await promise;
+    expect(result.toolUses).toEqual([{ id: 'x1', name: 'lue_luku', input: { luku: 4 } }]);
+  });
+
+  test('a plain answer has no toolUses field, and a stopped tool call gives none either', async () => {
+    const plain = fakeStream([ev.start(), ev.textStart(), ev.text('Hei.'), ev.delta('end_turn', { input_tokens: 5, output_tokens: 3 }), ev.stop(), { end: toolFinal([{ type: 'text', text: 'Hei.' }]) }]);
+    const cut = fakeStream([ev.start(), toolStart(0), jsonDelta(0, '{"luku":')]);
+    const { table, timers } = setup({ streams: [plain, cut] });
+    const first = table.start(request({ id: 'a' }), () => {});
+    timers.advance(40);
+    expect('toolUses' in (await first)).toBe(false);
+    const second = table.start(request({ id: 'b' }), () => {});
+    table.cancel('b');
+    const stopped = await second;
+    expect(stopped.stopReason).toBe('cancelled');
+    expect('toolUses' in stopped).toBe(false);
+  });
+
+  test('the wire guard reads tool results and tool inputs: protected text in either is refused before anything is sent', async () => {
+    const { buildGuardIndex, findProtected, collectStrings } = require('../../utils/noAIGuard');
+    const secret = 'Mökki oli punainen, ja sen nurkkalaudat olivat haalistuneet harmaiksi vuosien saatossa.';
+    const index = buildGuardIndex([{ title: 'Varissaari', text: secret }]);
+    const refuse = (value) => (findProtected(collectStrings(value), index) ? 'Kehotteessa on suojattua tekstiä. Mitään ei lähetetty.' : null);
+    const { table, client } = setup({ refuse, streams: [] });
+
+    const inResult = await table.start(loop({ messages: [{ role: 'user', content: 'Kysymys?' }, { role: 'assistant', content: [USE] }, { role: 'user', content: [{ ...RESULT, content: `Luku 3: ${secret}` }] }] }), () => {});
+    expect(inResult.error.code).toBe('protected');
+    const inInput = await table.start(loop({ id: 'r2', messages: [{ role: 'user', content: 'Kysymys?' }, { role: 'assistant', content: [{ ...USE, name: 'lue_luku', input: { lainaus: secret } }] }, { role: 'user', content: [RESULT] }] }), () => {});
+    expect(inInput.error.code).toBe('protected');
+    expect(client.calls).toHaveLength(0);
   });
 });
