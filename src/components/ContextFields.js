@@ -82,7 +82,11 @@ export function BookBriefFields({ project, activeChapter, onChange, showAvoidWor
   );
 }
 
-/** Ei tekoälylle: the chapter's text and summary go to no model. Shown also with "Tekoäly pois". */
+/**
+ * Ei tekoälylle: the chapter's text, its summary and its entries of Jatkuvuuskirja go to no model (the entries
+ * since the long-manuscript stage P5, which sends confirmed entries of other chapters with a request). Shown
+ * also with "Tekoäly pois".
+ */
 export function ChapterNoAIField({ chapter, onChange }) {
   if (!chapter) return null;
   return e('div', { className: 'faust-field' },
@@ -94,7 +98,7 @@ export function ChapterNoAIField({ chapter, onChange }) {
       }),
       'Ei tekoälylle'),
     e('div', { className: 'faust-field__hint' },
-      'Tämän luvun tekstiä ja tiivistelmää ei lähetetä millekään mallille, eivätkä tekoälytoiminnot käynnisty tässä luvussa.')
+      'Tämän luvun tekstiä, tiivistelmää ja Jatkuvuuskirjan kirjauksia ei lähetetä millekään mallille, eivätkä tekoälytoiminnot käynnisty tässä luvussa.')
   );
 }
 

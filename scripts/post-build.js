@@ -30,8 +30,7 @@ const CRITICAL_FILES = [
   { src: 'src/services/ai/StoryContinuityTracker.js', dst: 'dist/src/services/ai/StoryContinuityTracker.js' },
   { src: 'src/services/ai/HybridWritingFlow.js', dst: 'dist/src/services/ai/HybridWritingFlow.js' },
   { src: 'src/services/ai/RefinementManager.js', dst: 'dist/src/services/ai/RefinementManager.js' },
-  { src: 'src/services/story/PlotThreadTracker.js', dst: 'dist/src/services/story/PlotThreadTracker.js' },
-  { src: 'src/services/validation/ConsistencyChecker.js', dst: 'dist/src/services/validation/ConsistencyChecker.js' }
+  { src: 'src/services/story/PlotThreadTracker.js', dst: 'dist/src/services/story/PlotThreadTracker.js' }
 ];
 
 async function main() {

@@ -6,8 +6,9 @@
 const {
   KINDS, KIND_LABELS, KIND_PLURALS, STATUSES, STATUS_LABELS, PROMISE_LABELS, LEDGER, LEDGER_TEXT, entryCount,
   createEntry, normalizeLedger, sourceChanged, canConfirm, confirm, reject, confirmAll, editEntry, resolvePromise,
-  anchorQuoteIn, reanchorLedger, linkSubject, linkPicked, capLedger, addProposals, addEntry, groupByKind, countLedger,
-  needsReminder, numberedChapters, chapterLabel, bookLedger, openPromises, stateBefore, selectForReview, formatEntryLine
+  anchorQuoteIn, reanchorLedger, rememberedPlace, linkSubject, linkPicked, capLedger, addProposals, addEntry, groupByKind, countLedger,
+  needsReminder, numberedChapters, chapterLabel, bookLedger, openPromises, stateBefore, selectForReview, formatEntryLine, entryName,
+  confirmedBeforeCount, findEntry, resolveChoices
 } = require('../../src/services/story/ledger');
 const { locateQuote } = require('../../src/editor/locateQuote');
 
@@ -393,13 +394,21 @@ describe('reanchorLedger: the entries on the text as it is now', () => {
       const after = reanchorLedger({ ledger: onSecond() }, text, replacing(second, second + Q.length, 'puoli yksitoista'));
       expect(after[0]).toMatchObject({ located: false, from: null, to: null, status: 'confirmed', quote: Q });
       expect(sourceChanged(after[0])).toBe(true);
-      // The next keystroke elsewhere, and the panel's own reading, leave it so
-      expect(reanchorLedger({ ledger: after }, 'A' + text, replacing(0, 0, 'A'))).toBe(after);
+      // It remembers where its passage stood: what the edit left there
+      expect(rememberedPlace(after[0])).toEqual({ from: second, to: second + 'puoli yksitoista'.length });
+      // The next keystroke elsewhere leaves it flagged and carries the remembered place with the text
+      const shifted = reanchorLedger({ ledger: after }, 'A' + text, replacing(0, 0, 'A'));
+      expect(shifted[0]).toMatchObject({ located: false, from: null, to: null, quote: Q });
+      expect(rememberedPlace(shifted[0])).toEqual({ from: second + 1, to: second + 1 + 'puoli yksitoista'.length });
+      // The panel's own reading (no update) leaves it as it is
       expect(reanchorLedger({ ledger: after }, text, DEPS)).toBe(after);
 
       // The words are written back at that very place: the entry has it again, not the first one
       const back = reanchorLedger({ ledger: after }, TWICE, replacing(second, second + 'puoli yksitoista'.length, Q));
       expect(back[0]).toMatchObject({ located: true, from: second, to: second + Q.length });
+      // An entry that has its place remembers no other
+      expect(rememberedPlace(back[0])).toBeNull();
+      expect('wasFrom' in back[0] || 'wasTo' in back[0]).toBe(false);
     });
 
     test('the other passage is edited: the entry stays where it is', () => {
@@ -452,15 +461,233 @@ describe('reanchorLedger: the entries on the text as it is now', () => {
 
   test('words written back with another dash or spacing than the entry holds: the place is back, in the text\'s words', () => {
     // A space typed into the passage made the stored quote the text's new words; a word after it took the
-    // place away; then the original text comes back in one step (Kumoa)
+    // place away; then the original text comes back in one step (Kumoa without its note)
     const spaced = AGE.replace('täyttänyt ', 'täyttänyt  ');
-    const lost = [{ ...stored('k-1', 'fact', AGE), quote: spaced, from: null, to: null, located: false }];
     const gap = AVAIN.indexOf(AGE) + 'Hän oli täyttänyt '.length;
-    const back = reanchorLedger(chapter(lost), AVAIN, { ...DEPS, mapRange: (from, to) => ({ from, to }), changed: [{ from: gap, to: gap }] });
+    // The text before: "täyttänyt jo keväällä" (a space and "jo" typed at the gap); the entry remembers its passage there
+    const extra = ' jo'.length;
+    const lost = [{ ...stored('k-1', 'fact', AGE), quote: spaced, from: null, to: null, located: false,
+      wasFrom: AVAIN.indexOf(AGE), wasTo: AVAIN.indexOf(AGE) + AGE.length + extra }];
+    const undo = { ...DEPS, mapRange: (from, to) => ({ from: from > gap ? from - extra : from, to: to > gap ? to - extra : to }), changed: [{ from: gap, to: gap }] };
+    const back = reanchorLedger(chapter(lost), AVAIN, undo);
     expect(back[0]).toMatchObject({ located: true, quote: AGE, ...at(AVAIN, AGE) });
-    // The same words standing in the text from before, in another spelling, are not taken
+    expect(rememberedPlace(back[0])).toBeNull();
+    // The same words standing in the text from before, in another spelling, are not taken: the update wrote elsewhere
     const elsewhere = reanchorLedger(chapter(lost), AVAIN, { ...DEPS, mapRange: (from, to) => ({ from, to }), changed: [{ from: 0, to: 1 }] });
-    expect(elsewhere).toBe(lost);
+    expect(elsewhere[0]).toMatchObject({ located: false, from: null, to: null, quote: spaced });
+    // An entry that remembers no place (an old file) is not given one by a deletion inside words that read alike
+    const old = [{ ...stored('k-1', 'fact', AGE), quote: spaced, from: null, to: null, located: false }];
+    expect(reanchorLedger(chapter(old), AVAIN, undo)).toBe(old);
+  });
+
+  // Carried from the review of stage P4 (N-1): an entry flagged because its own passage was edited took the place
+  // of the same words typed later anywhere in the chapter
+  describe('an entry that lost its place remembers where its passage stood (N-1)', () => {
+    const TEXT = 'Bussi lähti aamulla. Pekka tuli vasta puoli kymmenen jälkeen, ja Marketta odotti kuistilla.';
+    const Q = 'puoli kymmenen';
+    const place = TEXT.indexOf(Q);
+    const own = () => [createEntry({ kind: 'time', subject: 'Pekka', text: 'Pekka tuli puoli kymmenen jälkeen.', quote: Q, from: place, to: place + Q.length },
+      { id: 'k-1', source: 'author', now: NOW })];
+    // One replacement of [from, to) of the old text by `insert`, as followEdits hands it over (the rule of
+    // mapRange: text typed at a range's start goes before it, text typed at its end is not part of it)
+    const replacing = (from, to, insert) => {
+      const delta = insert.length - (to - from);
+      const pos = (at, assoc) => (at < from ? at : at > to ? at + delta : (at === from && at === to ? (assoc > 0 ? from + insert.length : from) : (at === from ? from : (at === to ? from + insert.length : (assoc > 0 ? from + insert.length : from)))));
+      return {
+        ...DEPS,
+        mapRange: (a, b) => { const start = pos(a, 1); return { from: start, to: Math.max(start, pos(b, -1)) }; },
+        // A point stays where it is: what is written at it comes after it
+        mapPoint: (at) => pos(at, -1),
+        changed: [{ from, to: from + insert.length }]
+      };
+    };
+    // The text and the ledger after a run of single replacements
+    const run = (steps) => {
+      let text = TEXT;
+      let ledger = own();
+      for (const [from, to, insert] of steps) {
+        const next = text.slice(0, from) + insert + text.slice(to);
+        ledger = reanchorLedger({ ledger }, next, replacing(from, to, insert));
+        text = next;
+      }
+      return { text, ledger };
+    };
+    const flagged = () => run([[place + 6, place + Q.length, 'yksitoista']]);      // puoli kymmenen → puoli yksitoista
+
+    test('the same words typed later at the chapter\'s end, letter by letter, are not its passage', () => {
+      let { text, ledger } = flagged();
+      expect(ledger[0]).toMatchObject({ located: false, status: 'confirmed', quote: Q });
+      for (const letter of ' Kello oli taas puoli kymmenen') {
+        const next = text + letter;
+        ledger = reanchorLedger({ ledger }, next, replacing(text.length, text.length, letter));
+        text = next;
+        expect(ledger[0].located).toBe(false);
+      }
+      expect(text.endsWith(Q)).toBe(true);
+      expect(sourceChanged(ledger[0])).toBe(true);
+      // The remembered place is still the passage that was edited
+      expect(text.slice(ledger[0].wasFrom, ledger[0].wasTo)).toBe('puoli yksitoista');
+    });
+
+    test('typed back at the remembered place, letter by letter, the entry has its place with the last letter', () => {
+      let { text, ledger } = flagged();
+      const steps = [];
+      // Backspace over "yksitoista", then "kymmenen"
+      for (let end = place + 'puoli yksitoista'.length; end > place + 6; end--) steps.push([end - 1, end, '']);
+      'kymmenen'.split('').forEach((letter, i) => steps.push([place + 6 + i, place + 6 + i, letter]));
+      steps.forEach(([from, to, insert], index) => {
+        const next = text.slice(0, from) + insert + text.slice(to);
+        ledger = reanchorLedger({ ledger }, next, replacing(from, to, insert));
+        text = next;
+        expect(ledger[0].located).toBe(index === steps.length - 1);
+      });
+      expect(text).toBe(TEXT);
+      expect(ledger[0]).toMatchObject({ located: true, from: place, to: place + Q.length, quote: Q, status: 'confirmed' });
+    });
+
+    test('a word typed into the passage and deleted again gives the place back', () => {
+      const typed = run([[place + 6, place + 6, 'noin ']]);
+      expect(typed.ledger[0].located).toBe(false);
+      const back = run([[place + 6, place + 6, 'noin '], [place + 6, place + 11, '']]);
+      expect(back.ledger[0]).toMatchObject({ located: true, from: place, to: place + Q.length });
+    });
+
+    test('the whole passage deleted and typed again at its place: the words stand there again', () => {
+      let { text, ledger } = run([[place, place + Q.length, '']]);
+      expect(ledger[0]).toMatchObject({ located: false, wasFrom: place, wasTo: place });
+      Q.split('').forEach((letter, i) => {
+        const next = text.slice(0, place + i) + letter + text.slice(place + i);
+        ledger = reanchorLedger({ ledger }, next, replacing(place + i, place + i, letter));
+        text = next;
+      });
+      expect(ledger[0]).toMatchObject({ located: true, from: place, to: place + Q.length });
+    });
+
+    // Review of stage P5, C-01: the place of a passage deleted whole travelled with every letter typed at it, and
+    // words that only touched a remembered place were taken
+    const typing = (state, at, words) => {
+      let { text, ledger } = state;
+      words.split('').forEach((letter, i) => {
+        const next = text.slice(0, at + i) + letter + text.slice(at + i);
+        ledger = reanchorLedger({ ledger }, next, replacing(at + i, at + i, letter));
+        text = next;
+      });
+      return { text, ledger };
+    };
+
+    test('the passage deleted whole, other text typed at its place and the words only after it: not its passage', () => {
+      const sentence = 'Pekka tuli vasta puoli kymmenen jälkeen, ja Marketta odotti kuistilla.';
+      const from = TEXT.indexOf(sentence);
+      const cut = run([[from, TEXT.length, '']]);
+      expect(cut.ledger[0]).toMatchObject({ located: false, wasFrom: from, wasTo: from });
+      const after = typing(cut, from, 'Anna soitti vasta illalla. Hän oli odottanut ovella turhaan. Marketta heräsi vasta puoli kymmenen');
+      expect(after.text.endsWith(Q)).toBe(true);
+      expect(after.ledger[0]).toMatchObject({ located: false, from: null, to: null, status: 'confirmed', quote: Q });
+      // The point has not travelled with the typing: it is still where the passage stood
+      expect(rememberedPlace(after.ledger[0])).toEqual({ from, to: from });
+    });
+
+    test('a word typed at the place of a deleted passage before the words: the words do not begin there', () => {
+      const cut = run([[place, place + Q.length, '']]);
+      const after = typing(cut, place, 'noin ' + Q);
+      expect(after.ledger[0].located).toBe(false);
+      expect(rememberedPlace(after.ledger[0])).toEqual({ from: place, to: place });
+    });
+
+    test('deleted with the space before it and typed again: the words begin at the place, a space between', () => {
+      const cut = run([[place - 1, place + Q.length, '']]);
+      expect(cut.ledger[0]).toMatchObject({ located: false, wasFrom: place - 1, wasTo: place - 1 });
+      const after = typing(cut, place - 1, ' ' + Q);
+      expect(after.text).toBe(TEXT);
+      expect(after.ledger[0]).toMatchObject({ located: true, from: place, to: place + Q.length });
+    });
+
+    test('words typed against the edge of what was written into the passage are beside it, not at it', () => {
+      // "puoli yksitoista" stands where the passage was. The quote typed right before it, at the end of a sentence
+      const before = typing(flagged(), place, 'Kello löi ' + Q);
+      expect(before.text.includes(Q + 'puoli yksitoista')).toBe(true);
+      expect(before.ledger[0].located).toBe(false);
+      expect(before.text.slice(before.ledger[0].wasFrom, before.ledger[0].wasTo)).toBe('puoli yksitoista');
+      // The quote typed right after it with nothing between
+      const end = place + 'puoli yksitoista'.length;
+      const behind = typing(flagged(), end, Q);
+      expect(behind.text.includes('puoli yksitoista' + Q)).toBe(true);
+      expect(behind.ledger[0].located).toBe(false);
+      expect(behind.text.slice(behind.ledger[0].wasFrom, behind.ledger[0].wasTo)).toBe('puoli yksitoista');
+    });
+
+    test('without a point mapper (another caller) a deleted passage still takes only words that begin at its place', () => {
+      const cut = run([[place, place + Q.length, '']]);
+      const loose = (from, to, insert) => { const { mapPoint, ...rest } = replacing(from, to, insert); return rest; };
+      let { text, ledger } = cut;
+      ('noin ' + Q).split('').forEach((letter, i) => {
+        const next = text.slice(0, place + i) + letter + text.slice(place + i);
+        ledger = reanchorLedger({ ledger }, next, loose(place + i, place + i, letter));
+        text = next;
+      });
+      expect(ledger[0].located).toBe(false);
+    });
+
+    test('one update that writes the whole quote in one piece gives the place, wherever it writes it: a paste, a passage moved', () => {
+      // Cut from its place, pasted at the chapter's end
+      const cut = run([[place, place + Q.length, '']]);
+      const pasted = cut.text + ' Kello oli ' + Q + '.';
+      const after = reanchorLedger({ ledger: cut.ledger }, pasted, replacing(cut.text.length, cut.text.length, ' Kello oli ' + Q + '.'));
+      expect(after[0].located).toBe(true);
+      expect(pasted.slice(after[0].from, after[0].to)).toBe(Q);
+      expect(after[0].from).toBe(pasted.lastIndexOf(Q));
+      // A paste that only completes the words (their end) is typing, not the quote in one piece
+      const flaggedNow = flagged();
+      const partly = flaggedNow.text + ' Kello oli taas puoli ';
+      const halfway = reanchorLedger({ ledger: flaggedNow.ledger }, partly, replacing(flaggedNow.text.length, flaggedNow.text.length, ' Kello oli taas puoli '));
+      const whole = partly + 'kymmenen';
+      const completed = reanchorLedger({ ledger: halfway }, whole, replacing(partly.length, partly.length, 'kymmenen'));
+      expect(completed[0].located).toBe(false);
+    });
+
+    test('an old file: an entry without a remembered place gets one from a whole quote written in one piece, never from typing', () => {
+      const old = [{ ...own()[0], from: null, to: null, located: false }];
+      const without = TEXT.replace(Q, 'myöhään');
+      const at = without.indexOf('myöhään');
+      // The last letter typed where the words once stood: nothing says it is the entry's place
+      const almost = without.slice(0, at) + 'puoli kymmene' + without.slice(at + 'myöhään'.length);
+      const typed = reanchorLedger({ ledger: old }, almost.slice(0, at + 13) + 'n' + almost.slice(at + 13), replacing(at + 13, at + 13, 'n'));
+      expect(typed).toBe(old);
+      // The quote pasted whole
+      const pasted = reanchorLedger({ ledger: old }, TEXT, replacing(at, at + 'myöhään'.length, Q));
+      expect(pasted[0]).toMatchObject({ located: true, from: place, to: place + Q.length });
+    });
+
+    test('the remembered place is stored, read back from a file and dropped when it is not a place', () => {
+      const { ledger } = flagged();
+      const again = normalizeLedger(JSON.parse(JSON.stringify(ledger)));
+      expect(rememberedPlace(again[0])).toEqual({ from: place, to: place + 'puoli yksitoista'.length });
+      expect(normalizeLedger([{ ...ledger[0], wasFrom: 'x', wasTo: 4 }])[0]).not.toHaveProperty('wasFrom');
+      expect(normalizeLedger([{ ...ledger[0], wasFrom: 9, wasTo: 4 }])[0]).not.toHaveProperty('wasTo');
+      // A placed entry and a statement without a quote remember nothing
+      expect(normalizeLedger([{ ...own()[0], wasFrom: 1, wasTo: 2 }])[0]).not.toHaveProperty('wasFrom');
+      expect(normalizeLedger([{ ...ledger[0], quote: '' }])[0]).not.toHaveProperty('wasFrom');
+      expect(rememberedPlace(own()[0])).toBeNull();
+      expect(rememberedPlace(null)).toBeNull();
+    });
+
+    test('Muokkaa gives the place: the same quote is looked for nearest to where the passage stood, and another quote forgets it', () => {
+      // The words stand twice by now; the entry's own passage was the later one
+      const lead = 'Kello oli puoli kymmenen. ';
+      const { text, ledger } = run([[place + 6, place + Q.length, 'yksitoista'], ...lead.split('').map((letter, i) => [i, i, letter])]);
+      expect(ledger[0].located).toBe(false);
+      const fixed = text.replace('puoli yksitoista', Q);
+      const saved = editEntry(ledger, 'k-1', { quote: Q }, { text: fixed, deps: DEPS });
+      expect(saved[0]).toMatchObject({ located: true, from: fixed.lastIndexOf(Q), to: fixed.lastIndexOf(Q) + Q.length });
+      expect(saved[0]).not.toHaveProperty('wasFrom');
+      // Another quote that is not in the text: no place, and the place of the old words is forgotten
+      const other = editEntry(ledger, 'k-1', { quote: 'kello kolme' }, { text, deps: DEPS });
+      expect(other[0]).toMatchObject({ located: false, quote: 'kello kolme' });
+      expect(other[0]).not.toHaveProperty('wasFrom');
+      // Saved as it is while the words stand nowhere: nothing changes, the very same list, the place still remembered
+      const nowhere = text.replace(Q, 'kello kolme');
+      expect(editEntry(ledger, 'k-1', { quote: Q, text: ledger[0].text }, { text: nowhere, deps: DEPS })).toBe(ledger);
+    });
   });
 
   test('an entry without a quote, and anything that is not an entry, never stop the pass', () => {
@@ -1056,11 +1283,43 @@ describe('what a model is told (for stage P5)', () => {
     expect(stateBefore(book(), 'ch-4', [])).toEqual([]);
   });
 
+  // Review of stage P5, C-04: 12 of the 45 confirmed entries of the test book had no Tarinakansio link, and none
+  // of them reached writing at the cursor although the text named their subjects
+  test('stateBefore: a subject without a Tarinakansio link is taken by its name in the working text, three at most', () => {
+    const text = 'Torstai-iltana Marketta odotti. Tiiran moottori sammui.';
+    expect(stateBefore(book(), 'ch-4', ['cx-marketta'], { text }).map(row => [row.entry.id, row.number]))
+      .toEqual([['c-boat', 4], ['a-eyes', 1], ['a-age', 1]]);
+    // Not named in the text, or no text given: only the linked subjects, as before
+    expect(stateBefore(book(), 'ch-4', ['cx-marketta'], { text: 'Marketta odotti.' }).map(row => row.entry.id)).toEqual(['a-eyes', 'a-age']);
+    expect(stateBefore(book(), 'ch-4', [], { text }).map(row => row.entry.id)).toEqual(['c-boat']);
+    // A linked subject is chosen by its link only: its name in the text does not bring it without the id
+    expect(stateBefore(book(), 'ch-4', [], { text: 'Marketta Lind odotti.' })).toEqual([]);
+    // Three per subject, the newest first, also for a plain name; the name is the same whatever its case
+    const many = book();
+    const boat = (id, quote) => createEntry({ kind: 'state', subject: id === 'x4' ? 'tiira' : 'Tiira', text: `Tiira: ${id}.`, quote, ...at(SAARI, quote) }, { id, status: 'confirmed', now: NOW });
+    many.structure[3] = { ...many.structure[3], ledger: [
+      boat('x1', 'Tiira'), boat('x2', 'irtosi'), boat('x3', 'Kuurannan laiturista'), boat('x4', 'torstaiaamuna')
+    ] };
+    expect(stateBefore(many, 'ch-4', [], { text }).map(row => row.entry.id)).toEqual(['x4', 'x3', 'x2']);
+    // An Aika or a Lupaus of a plain name is not a state, and a chapter marked Ei tekoälylle gives nothing
+    expect(stateBefore(book(), 'ch-3', [], { text: 'Kuurannan kirjasto oli kiinni. Marketta Lind itki.' })).toEqual([]);
+  });
+
   test('formatEntryLine: tunnus | luku | laji | kuka tai mikä | kirjaus | lainaus', () => {
     const entry = createEntry({ kind: 'fact', subject: 'Marketta Lind', text: 'Marketta on 71-vuotias; hän täytti vuosia keväällä.', quote: AGE, ...at(AVAIN, AGE) }, { now: NOW });
     expect(formatEntryLine({ key: 'K5', number: 1, entry }))
       .toBe('K5 | Luku 1 | Fakta | Marketta Lind | Marketta on 71-vuotias; hän täytti vuosia keväällä. | ”Hän oli täyttänyt keväällä seitsemänkymmentäyksi”');
     expect(formatEntryLine({ entry })).toBe('Fakta | Marketta Lind | Marketta on 71-vuotias; hän täytti vuosia keväällä. | ”Hän oli täyttänyt keväällä seitsemänkymmentäyksi”');
+  });
+
+  // Fix round 1 of stage P5, A-05: what a finding's note calls an entry in place of the short id of one request
+  test('entryName: an entry in a few words, its chapter, kind and subject', () => {
+    const entry = createEntry({ kind: 'state', subject: 'Anna Virta', text: 'Avain on Annan kaulassa.', quote: 'x', from: 0, to: 1 }, { now: NOW });
+    expect(entryName({ number: 2, entry })).toBe('Luku 2 · Tila · Anna Virta');
+    expect(entryName({ entry })).toBe('Tila · Anna Virta');
+    expect(entryName({ number: 3, entry: { ...entry, subject: ' Pekka |  Anna ' } })).toBe('Luku 3 · Tila · Pekka / Anna');
+    expect(entryName({ number: 1, entry: { ...entry, subject: '' } })).toBe('Luku 1 · Tila');
+    expect(entryName(null)).toBe('');
   });
 
   test('the line never carries the author\'s notes, a line break or a column mark, and a long quote is cut at a word', () => {
@@ -1107,3 +1366,149 @@ describe('what a model is told (for stage P5)', () => {
     expect(selectForReview(book(), 'ch-1', ['cx-marketta'])).toEqual({ items: [], dropped: 0 });
   });
 });
+
+// Long-manuscript stage P5: what the requests and the cards read of the ledger beyond stage P4's selectors
+describe('stage P5: promises before a chapter, the book\'s entries by id, Merkitse lunastetuksi', () => {
+  test('openPromises with `before` gives only what was promised in the chapters before one', () => {
+    // ch-1 (a-promise), ch-2, ch-salainen (s-promise, never for a model), ch-3, ch-4
+    expect(openPromises(book(), { before: 'ch-4' }).map(row => row.entry.id)).toEqual(['a-promise', 's-promise']);
+    expect(openPromises(book(), { before: 'ch-4', forModel: true }).map(row => row.entry.id)).toEqual(['a-promise']);
+    expect(openPromises(book(), { before: 'ch-2', forModel: true }).map(row => row.entry.id)).toEqual(['a-promise']);
+    // The first chapter has nothing before it, and neither has a chapter that is not in the book
+    expect(openPromises(book(), { before: 'ch-1' })).toEqual([]);
+    expect(openPromises(book(), { before: 'ei-ole' })).toEqual([]);
+    // A promise of a later chapter is not told to a request about an earlier one
+    const later = book();
+    const waiting = 'Torstai-iltana Marketta odotti';
+    later.structure[4] = { ...later.structure[4], ledger: [createEntry(
+      { kind: 'promise', subject: 'Marketta Lind', subjectId: 'cx-marketta', text: 'Marketta lupaa odottaa.', quote: waiting, ...at(later.structure[4].content, waiting) },
+      { id: 'd-promise', status: 'confirmed', now: NOW }
+    )] };
+    expect(openPromises(later, { forModel: true }).map(row => row.entry.id)).toEqual(['a-promise', 'd-promise']);
+    expect(openPromises(later, { forModel: true, before: 'ch-4', newestFirst: true, limit: 10 }).map(row => row.entry.id)).toEqual(['a-promise']);
+  });
+
+  // Review of stage P5, C-03: Merkitse lunastetuksi stores the chapter, and no request read it. b-promise is
+  // given in ch-2 (Luku 2) and marked Lunastettu in ch-3 (Luku 4)
+  test('a promise marked Lunastettu is open for the chapter it is resolved in and the chapters before it', () => {
+    const ids = (rows) => rows.map(row => row.entry.id);
+    // Before its resolution, and in the chapter of it, the promise is still to be kept
+    expect(ids(openPromises(book(), { before: 'ch-salainen', forModel: true }))).toEqual(['a-promise', 'b-promise']);
+    expect(ids(openPromises(book(), { before: 'ch-3', forModel: true }))).toEqual(['a-promise', 'b-promise']);
+    expect(openPromises(book(), { before: 'ch-3', forModel: true }).every(row => row.open === true)).toBe(true);
+    // After it: resolved
+    expect(ids(openPromises(book(), { before: 'ch-4', forModel: true }))).toEqual(['a-promise']);
+    // The panel's list (no chapter asked) is what the author marked
+    expect(ids(openPromises(book()))).toEqual(['a-promise', 's-promise']);
+
+    // The line a continuity check is given says the same
+    const lineOf = (chapterId) => selectForReview(book(), chapterId, ['cx-pekka']).items.find(item => item.entry.id === 'b-promise').line;
+    expect(lineOf('ch-3')).toContain('| Lupaus | Pekka |');
+    expect(lineOf('ch-salainen')).toContain('| Lupaus | Pekka |');
+    expect(lineOf('ch-4')).toContain('| Lupaus (lunastettu) | Pekka |');
+    // An open promise reads as before in every chapter
+    expect(selectForReview(book(), 'ch-4', ['cx-pekka']).items.find(item => item.entry.id === 'a-promise').line).toContain('| Lupaus | Pekka Aaltonen |');
+
+    // Resolved in a chapter that is no longer in the book, or in none that is known: resolved for every chapter
+    const gone = book();
+    const second = gone.structure[1];
+    gone.structure[1] = { ...second, ledger: second.ledger.map(item => (item.id === 'b-promise' ? { ...item, resolvedIn: 'poistettu' } : item)) };
+    expect(ids(openPromises(gone, { before: 'ch-3', forModel: true }))).toEqual(['a-promise']);
+    expect(selectForReview(gone, 'ch-3', ['cx-pekka']).items.find(item => item.entry.id === 'b-promise').line).toContain('Lupaus (lunastettu)');
+    // The flag is the selectors': a line made without it reads the stored mark
+    const stored = normalizeLedger(second.ledger).find(item => item.id === 'b-promise');
+    expect(formatEntryLine({ number: 2, entry: stored })).toContain('Lupaus (lunastettu)');
+    expect(formatEntryLine({ number: 2, entry: stored, open: true })).toContain('| Lupaus | Pekka |');
+  });
+
+  test('confirmedBeforeCount: the confirmed entries of earlier chapters a request may be told, none of a protected chapter', () => {
+    // ch-1: a-age, a-eyes, a-time, a-promise confirmed (one proposal, one rejected); ch-2: b-age and one more; the protected chapter: none
+    const count = confirmedBeforeCount(book(), 'ch-4');
+    expect(count).toBe(selectForReview(book(), 'ch-4', ['cx-marketta', 'cx-anna', 'cx-pekka', 'cx-kuuranta', 'cx-varissaari', 'cx-avain'], { chars: Infinity, text: 'Tiira Tiiran' }).items.length
+      + confirmedOthers(book(), 'ch-4'));
+    expect(confirmedBeforeCount(book(), 'ch-1')).toBe(0);
+    expect(confirmedBeforeCount(book(), 'ei-ole')).toBe(0);
+    expect(confirmedBeforeCount({ structure: [{ id: 'a', content: 'x' }, { id: 'b', content: 'y' }] }, 'b')).toBe(0);
+    // Only the protected chapter has entries before the chapter: a request is told of none
+    const secret = { structure: [book().structure[2], { id: 'z', title: 'Jälkeen', content: 'Teksti.' }] };
+    expect(confirmedBeforeCount(secret, 'z')).toBe(0);
+  });
+
+  test('findEntry: an entry by its id and its chapter\'s, as it is stored now, with the chapter\'s number and name', () => {
+    const found = findEntry(book(), 'ch-2', 'b-age');
+    expect(found).toMatchObject({ chapterId: 'ch-2', number: 2, title: 'Kirjasto', label: 'Luku 2: Kirjasto' });
+    expect(found.entry).toMatchObject({ id: 'b-age', status: 'confirmed', kind: 'fact' });
+    // Under a part too; a rejected entry is still an entry of the book
+    expect(findEntry(book(), 'ch-1', 'a-rejected').entry.status).toBe('rejected');
+    expect(findEntry(book(), 'ch-1', 'ei-ole')).toBeNull();
+    expect(findEntry(book(), 'ei-ole', 'a-age')).toBeNull();
+    expect(findEntry(null, 'ch-1', 'a-age')).toBeNull();
+  });
+
+  test('findEntry reads the entry on its chapter\'s text: a quote that no longer stands there has no place, a shifted one is found', () => {
+    // A file written elsewhere: the chapter's text was changed and the stored offsets were not
+    const edited = book();
+    const second = edited.structure[1];
+    edited.structure[1] = { ...second, content: second.content.replace('kaksikymmentäyhdeksän', 'kolmekymmentä') };
+    const gone = findEntry(edited, 'ch-2', 'b-age', DEPS).entry;
+    expect(gone).toMatchObject({ located: false, from: null, to: null, quote: 'Anna Virta oli kaksikymmentäyhdeksän', status: 'confirmed' });
+    expect(sourceChanged(gone)).toBe(true);
+    // Text put in above it: the same words are found where they stand now
+    const shifted = book();
+    shifted.structure[1] = { ...second, content: 'Oli keskiviikko. ' + second.content };
+    const moved = findEntry(shifted, 'ch-2', 'b-age', DEPS).entry;
+    expect(moved.located).toBe(true);
+    expect(shifted.structure[1].content.slice(moved.from, moved.to)).toBe('Anna Virta oli kaksikymmentäyhdeksän');
+    // The stored entry is not changed
+    expect(edited.structure[1].ledger.find(item => item.id === 'b-age').located).toBe(true);
+  });
+
+  test('resolveChoices: the promise\'s own chapter and the later ones; the open chapter first when it is one of them', () => {
+    const choices = resolveChoices(book(), 'ch-2', 'ch-3');
+    expect(choices.options).toEqual([
+      { id: 'ch-2', label: 'Luku 2: Kirjasto' }, { id: 'ch-salainen', label: 'Luku 3: Päiväkirja' },
+      { id: 'ch-3', label: 'Luku 4: Varissaari' }, { id: 'ch-4', label: 'Luku 5' }
+    ]);
+    expect(choices.chosen).toBe('ch-3');
+    // The open chapter stands before the promise's: a promise is not resolved before it is given
+    expect(resolveChoices(book(), 'ch-3', 'ch-1')).toMatchObject({ chosen: 'ch-3' });
+    expect(resolveChoices(book(), 'ch-3', 'ch-1').options.map(option => option.id)).toEqual(['ch-3', 'ch-4']);
+    expect(resolveChoices(book(), 'ch-1', null).chosen).toBe('ch-1');
+    // A promise whose chapter is gone can be resolved anywhere; an empty book offers nothing
+    expect(resolveChoices(book(), 'ei-ole', 'ch-4')).toMatchObject({ chosen: 'ch-4' });
+    expect(resolveChoices(book(), 'ei-ole', 'ch-4').options).toHaveLength(5);
+    expect(resolveChoices({}, 'x', 'y')).toEqual({ options: [], chosen: null });
+
+    // The mark itself: the chapter is stored, the promise leaves the open list, and it can be opened again
+    const project = book();
+    const first = project.structure[0].children[0];
+    const resolved = resolvePromise(normalizeLedger(first.ledger), 'a-promise', choices.chosen);
+    project.structure[0] = { ...project.structure[0], children: [{ ...first, ledger: resolved }] };
+    expect(resolved.find(item => item.id === 'a-promise')).toMatchObject({ resolved: true, resolvedIn: 'ch-3' });
+    expect(openPromises(project).map(row => row.entry.id)).toEqual(['s-promise']);
+    const reopened = resolvePromise(resolved, 'a-promise', null);
+    expect(reopened.find(item => item.id === 'a-promise')).toMatchObject({ resolved: false, resolvedIn: null });
+  });
+
+  test('a promise marked Lunastettu says so in its line; an open one and the other kinds read as before', () => {
+    const promise = createEntry({ kind: 'promise', subject: 'Pekka', text: 'Pekka lupaa, ettei lue kirjeitä.', quote: 'En lue niitä', from: 0, to: 12 }, { id: 'p', source: 'author', now: NOW });
+    expect(formatEntryLine({ key: 'K3', number: 1, entry: promise })).toBe('K3 | Luku 1 | Lupaus | Pekka | Pekka lupaa, ettei lue kirjeitä. | ”En lue niitä”');
+    const done = resolvePromise([promise], 'p', 'ch-3')[0];
+    expect(formatEntryLine({ key: 'K3', number: 1, entry: done })).toBe('K3 | Luku 1 | Lupaus (lunastettu) | Pekka | Pekka lupaa, ettei lue kirjeitä. | ”En lue niitä”');
+    // The mark belongs to a promise only
+    expect(formatEntryLine({ number: 1, entry: { ...promise, kind: 'fact', resolved: true } })).toContain('| Fakta |');
+  });
+});
+
+// The confirmed entries of the chapters before one that selectForReview with every Tarinakansio subject named
+// does not choose: those about someone or something the text does not name
+function confirmedOthers(project, chapterId) {
+  const all = [];
+  for (const row of numberedChapters(project)) {
+    if (row.id === chapterId) break;
+    if (row.chapter.noAI === true) continue;
+    all.push(...normalizeLedger(row.chapter.ledger).filter(item => item.status === 'confirmed'));
+  }
+  const chosen = new Set(selectForReview(project, chapterId, ['cx-marketta', 'cx-anna', 'cx-pekka', 'cx-kuuranta', 'cx-varissaari', 'cx-avain'], { chars: Infinity, text: 'Tiira Tiiran' }).items.map(item => item.entry.id));
+  return all.filter(item => !chosen.has(item.id)).length;
+}

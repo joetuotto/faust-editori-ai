@@ -58,9 +58,24 @@ const TEXT = Object.freeze({
 
 // The four commands of the sigil bar by the names their tiles and menu items carry
 const SIGIL_NAMES = Object.freeze({ analyze: 'Analysoi luku', quick: 'Pika-arvio', summary: 'Tee tiivistelmä', write: 'Magnum Opus' });
-// Every command that holds the others while it runs, and waits for them: the four, and Poimi kirjaukset of
-// Jatkuvuuskirja (long-manuscript stage P4), which has no tile but follows the same rule
-const RUN_NAMES = Object.freeze({ ...SIGIL_NAMES, ledger: 'Poimi kirjaukset' });
+// Every command that holds the others while it runs, and waits for them: the four, Poimi kirjaukset of
+// Jatkuvuuskirja (long-manuscript stage P4), and the three of stage P5: the Jatkuvuus check over the whole book
+// and with reasoning (Tarkistus), and Tunnista juonilangat (the Projekti tab). They have no tile but follow
+// the same rule.
+const RUN_NAMES = Object.freeze({
+  ...SIGIL_NAMES,
+  ledger: 'Poimi kirjaukset',
+  book: 'Tarkista koko kirja',
+  thorough: 'Tarkista perusteellisesti',
+  threads: 'Tunnista juonilangat'
+});
+// The commands that are checks of Tarkistus themselves: a check started on that tab holds them
+const CHECK_COMMANDS = Object.freeze(['analyze', 'quick', 'book', 'thorough']);
+// What a running command is doing, after '<Name> on käynnissä: '
+const BUSY_WORDS = Object.freeze({
+  book: 'tekoäly lukee kirjaa luku kerrallaan…',
+  threads: 'tekoäly lukee lukujen tiivistelmiä…'
+});
 
 // The tempo words of the old analysis (menu spec A)
 const TEMPO_LABELS = Object.freeze({ slow: 'hidas', medium: 'keskinopea', fast: 'nopea' });
@@ -207,18 +222,19 @@ const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} 
 /**
  * Why a command of the sigil bar cannot start now: what runs, in the words that follow the command's
  * name in its tooltip ('Pika-arvio: Analysoi luku on vielä käynnissä.'). Null when nothing holds it.
- * @param {'analyze'|'quick'|'summary'|'write'|'ledger'} tile the command asked about ('ledger': Poimi kirjaukset)
+ * @param {'analyze'|'quick'|'summary'|'write'|'ledger'|'book'|'thorough'|'threads'} tile the command asked about
+ *   ('ledger': Poimi kirjaukset; 'book': Tarkista koko kirja; 'thorough': Tarkista perusteellisesti; 'threads':
+ *   Tunnista juonilangat)
  * @param {{busy?: string|null, generating?: boolean, checkRunning?: boolean}} [state]
- *   busy: which of Analysoi luku, Pika-arvio, Tee tiivistelmä and Poimi kirjaukset runs ('analyze' | 'quick' |
- *   'summary' | 'ledger'); generating: Magnum Opus is writing; checkRunning: a check started in Tarkistus runs
- *   (it holds the two commands that are checks themselves)
+ *   busy: which of the commands of RUN_NAMES runs, Magnum Opus apart; generating: Magnum Opus is writing;
+ *   checkRunning: a check started in Tarkistus runs (it holds the commands that are checks themselves)
  * @returns {string|null}
  */
 function waitReason(tile, state) {
   const { busy = null, generating = false, checkRunning = false } = state || {};
   if (generating && tile !== 'write') return `${SIGIL_NAMES.write} on vielä käynnissä.`;
   if (busy && Object.prototype.hasOwnProperty.call(RUN_NAMES, busy)) return `${RUN_NAMES[busy]} on vielä käynnissä.`;
-  if (checkRunning && (tile === 'analyze' || tile === 'quick')) return TEXT.running;
+  if (checkRunning && CHECK_COMMANDS.includes(tile)) return TEXT.running;
   return null;
 }
 
@@ -240,7 +256,7 @@ function waitNotice(tile, state) {
 function sigilTip(tile, description, state) {
   const given = state || {};
   const name = RUN_NAMES[tile] || '';
-  if (given.busy && given.busy === tile) return `${name} on käynnissä: tekoäly lukee lukua…`;
+  if (given.busy && given.busy === tile) return `${name} on käynnissä: ${BUSY_WORDS[tile] || 'tekoäly lukee lukua…'}`;
   // Too little text is said first: it is what the author can do something about
   if (given.tooShort && tile !== 'write') return `${name}: ${TEXT.tooShort}`;
   const reason = waitReason(tile, given);
@@ -277,7 +293,9 @@ const inChapter = (chapterTitle) => (titleOf(chapterTitle) ? ` luvussa ”${titl
 // the chapter's name ('Luvun ”Kirjasto” analyysi epäonnistui: …')
 const ACTIONS = Object.freeze({
   quick: Object.freeze({ alone: 'Pika-arvio', named: 'Pika-arvio' }),
-  analysis: Object.freeze({ alone: 'Analyysi', named: 'analyysi' })
+  analysis: Object.freeze({ alone: 'Analyysi', named: 'analyysi' }),
+  thorough: Object.freeze({ alone: 'Perusteellinen tarkistus', named: 'perusteellinen tarkistus' }),
+  book: Object.freeze({ alone: 'Koko kirjan tarkistus', named: 'tarkistus' })
 });
 
 // A failure as a notice: a stop, the switch and the wire guard as they are, anything else as
@@ -436,6 +454,189 @@ function analysisReport(summary, chapterTitle) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Jatkuvuus with reasoning (Tarkista perusteellisesti) and over the whole book (Tarkista koko kirja)
+// ---------------------------------------------------------------------------
+
+/**
+ * What Tarkista perusteellisesti tells in a notice when its run ends: the run takes minutes, so the author
+ * has often moved on. The findings themselves are in Tarkistus.
+ * @param {{outcome: string, found?: number, message?: string|null}} result the controller's summary of the run
+ * @param {string} [chapterTitle] the chapter the run was made in: the notice names it
+ * @returns {{show: 'none'} | {show: 'notice', kind: string, text: string, detail?: string, keep: boolean, open: boolean}}
+ */
+function thoroughReport(result, chapterTitle) {
+  const given = isRecord(result) ? result : {};
+  const found = Number.isFinite(given.found) ? given.found : 0;
+  const where = inChapter(chapterTitle);
+  if (given.outcome === 'dropped') return { show: 'none' };
+  if (given.outcome === 'stopped') return { show: 'notice', kind: 'info', text: TEXT.stopped, keep: false, open: false };
+  if (given.outcome === 'blocked') {
+    return { show: 'notice', kind: 'warning', text: asText(given.message) || 'Tarkistettavaa tekstiä ei ole.', keep: false, open: false };
+  }
+  if (given.outcome === 'partial') {
+    return {
+      show: 'notice',
+      kind: 'warning',
+      text: `Perusteellinen tarkistus jäi kesken${where}: osa luvusta jäi tarkistamatta.`,
+      detail: found > 0 ? TEXT.place : undefined,
+      keep: true,
+      open: found > 0
+    };
+  }
+  if (given.outcome !== 'ok') return { ...failureNotice(ACTIONS.thorough, given.message, chapterTitle), open: false };
+  // The run took minutes and the author has gone on with something else: its end stays on screen until closed,
+  // also when it found nothing (review of stage P5, A-06: a notice of a few seconds was gone before it was read)
+  return {
+    show: 'notice',
+    kind: 'success',
+    text: found > 0 ? `Perusteellinen tarkistus valmis: ${findingCount(found)}${where}.` : `Perusteellinen tarkistus valmis${where}. Ei havaintoja.`,
+    detail: found > 0 ? TEXT.place : undefined,
+    keep: true,
+    open: found > 0
+  };
+}
+
+/**
+ * How long a run has been going on, for its progress line: '45 s', '2 min 5 s', '14 min'. Seconds are left out
+ * from ten minutes on. '' when the start is not known.
+ * @param {string|number|Date} startedAt when the run began
+ * @param {number} [now] milliseconds
+ */
+function elapsedWords(startedAt, now = Date.now()) {
+  const began = startedAt instanceof Date ? startedAt.getTime() : typeof startedAt === 'number' ? startedAt : Date.parse(asText(startedAt));
+  if (!Number.isFinite(began) || !Number.isFinite(now)) return '';
+  const seconds = Math.max(0, Math.floor((now - began) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  if (minutes === 0) return `${seconds} s`;
+  return minutes >= 10 ? `${formatCount(minutes)} min` : `${minutes} min ${seconds % 60} s`;
+}
+
+// '1 luku', '5 lukua'; and the same as the object of a count ('12 luvusta' is written 12:sta)
+const chapterCount = (n) => (n === 1 ? '1 luku' : `${formatCount(n)} lukua`);
+const BOOK_ROW_READ = ['ok', 'partial'];
+const rowName = (row) => (asText(row.title).trim() ? `Luku ${row.number}: ${asText(row.title).trim()}` : `Luku ${row.number}`);
+
+/** How many chapters a run over the book left out because they are marked Ei tekoälylle, as a sentence; '' for none. */
+function leftOutSentence(n) {
+  const count = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  if (count === 0) return '';
+  return count === 1
+    ? '1 luku on merkitty ”Ei tekoälylle”, joten sitä ei tarkistettu.'
+    : `${formatCount(count)} lukua on merkitty ”Ei tekoälylle”, joten niitä ei tarkistettu.`;
+}
+
+/**
+ * How many chapters a run over the book read without any entry of Jatkuvuuskirja to compare them with, as a
+ * sentence; '' for none. "Ei havaintoja" of such a chapter rests on the folder and a few summaries (review of
+ * stage P5, A-04), and a book whose ledger is empty would otherwise read as a clean book.
+ */
+function withoutEntriesSentence(n) {
+  const count = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  if (count === 0) return '';
+  return count === 1
+    ? '1 lukua verrattiin vain kansioon ja tiivistelmiin, koska sille ei ollut Jatkuvuuskirjan kirjauksia.'
+    : `${formatCount(count)} lukua verrattiin vain kansioon ja tiivistelmiin, koska niille ei ollut Jatkuvuuskirjan kirjauksia.`;
+}
+const readWithoutEntries = (rows) => rows.filter(row => BOOK_ROW_READ.includes(row.outcome) && (row.basis === 'no-entries' || row.basis === 'no-lines')).length;
+
+/**
+ * A run over the whole book in words, for the Tarkistus tab: one line for the whole, one for every chapter
+ * that was reached, how many chapters were compared with no entry of Jatkuvuuskirja, and how many were left out.
+ * @param {{label?: string, outcome: string, found: number, total: number, leftOut: number,
+ *   rows: Array<{number: number, title: string, outcome: string, found: number, message: string|null}>}} summary
+ * @returns {{kind: 'ok'|'warn'|'error', title: string, lines: string[]}}
+ */
+function describeBook(summary) {
+  const given = isRecord(summary) ? summary : {};
+  const rows = Array.isArray(given.rows) ? given.rows.filter(isRecord) : [];
+  const found = Number.isFinite(given.found) ? given.found : 0;
+  const total = Number.isFinite(given.total) ? given.total : rows.length;
+  const read = rows.filter(row => BOOK_ROW_READ.includes(row.outcome)).length;
+  const counted = found === 0 ? 'ei havaintoja' : findingCount(found);
+  const withReason = (text, message) => (asText(message) ? `${text}. ${asText(message)}` : text);
+
+  // The chapter's name has a colon of its own (Luku 4: Paluu), so a dash stands between it and what the run came to
+  const lines = rows.map((row) => {
+    const name = rowName(row);
+    const count = Number.isFinite(row.found) ? row.found : 0;
+    if (row.outcome === 'ok') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}`;
+    if (row.outcome === 'partial') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}, osa luvusta jäi tarkistamatta`;
+    if (row.outcome === 'stopped') return `${name} – pysäytettiin`;
+    // A chapter with nothing to be compared with (the first chapter of a book, as a rule) says so in two words
+    if (row.outcome === 'blocked' && /^Ei vertailtavaa/.test(asText(row.message))) return `${name} – ei vertailtavaa`;
+    if (row.outcome === 'blocked') return withReason(`${name} – ei tarkistettu`, row.message);
+    return withReason(`${name} – epäonnistui`, row.message);
+  });
+  const bare = withoutEntriesSentence(readWithoutEntries(rows));
+  if (bare) lines.push(bare);
+  const leftOut = leftOutSentence(given.leftOut);
+  if (leftOut) lines.push(leftOut);
+
+  const progress = `tarkistettu ${chapterCount(read)} ${formatCount(total)}:sta`;
+  let kind = 'ok';
+  let title;
+  if (given.outcome === 'stopped') {
+    kind = 'warn';
+    title = `Koko kirjan tarkistus pysäytettiin: ${progress}, ${counted}.`;
+  } else if (given.outcome === 'failed') {
+    kind = 'error';
+    title = 'Koko kirjan tarkistus epäonnistui.';
+  } else if (given.outcome === 'blocked') {
+    kind = 'warn';
+    title = 'Koko kirjan tarkistus: vertailtavaa ei ollut yhdessäkään luvussa.';
+  } else if (given.outcome === 'partial') {
+    kind = 'warn';
+    title = `Koko kirjan tarkistus jäi kesken: ${progress}, ${counted}.`;
+  } else {
+    title = `Koko kirjan tarkistus valmis: ${chapterCount(read)}, ${counted}.`;
+  }
+  return { kind, title, lines };
+}
+
+/**
+ * What Tarkista koko kirja tells in a notice when its run ends (the Tarkistus tab shows the same per chapter).
+ * The notice names the chapters that got findings and says how many chapters were left out as Ei tekoälylle.
+ * @param {object} summary the controller's summary of the run
+ * @returns {{show: 'none'} | {show: 'notice', kind: string, text: string, detail?: string, keep: boolean, open: boolean,
+ *   chapterId: string|null}} open: Näytä leads to the findings of `chapterId`, the first chapter that got some
+ */
+function bookReport(summary) {
+  const given = isRecord(summary) ? summary : {};
+  if (given.outcome === 'dropped') return { show: 'none' };
+  const rows = Array.isArray(given.rows) ? given.rows.filter(isRecord) : [];
+  const found = Number.isFinite(given.found) ? given.found : 0;
+  const withFindings = rows.filter(row => Number.isFinite(row.found) && row.found > 0);
+  const first = withFindings.length > 0 ? withFindings[0].chapterId : null;
+  const described = describeBook(given);
+  // Where the findings are: at most five chapters by name, then how many more
+  const named = withFindings.slice(0, 5).map(row => `${rowName(row)} (${formatCount(row.found)})`);
+  if (withFindings.length > 5) named.push(`ja ${chapterCount(withFindings.length - 5)} lisää`);
+  const detail = [
+    named.length > 0 ? `Havaintoja: ${named.join(', ')}.` : '', withoutEntriesSentence(readWithoutEntries(rows)), leftOutSentence(given.leftOut)
+  ].filter(Boolean).join(' ') || undefined;
+  const base = { show: 'notice', detail, open: found > 0, chapterId: first };
+
+  if (given.outcome === 'failed') {
+    const row = rows.find(entry => entry.outcome === 'failed' && asText(entry.message));
+    return { ...failureNotice(ACTIONS.book, row ? row.message : asText(given.message), ''), text: failureText(row ? row.message : given.message), detail, open: false, chapterId: null };
+  }
+  if (given.outcome === 'blocked') {
+    const row = rows.find(entry => asText(entry.message));
+    return { ...base, kind: 'warning', text: (row && asText(row.message)) || described.title, keep: false, open: false };
+  }
+  if (given.outcome === 'stopped') return { ...base, kind: 'info', text: described.title, keep: found > 0 };
+  if (given.outcome === 'partial') return { ...base, kind: 'warning', text: described.title, keep: true };
+  if (given.outcome !== 'ok') return { show: 'none' };
+  return { ...base, kind: 'success', text: described.title, keep: false };
+}
+
+// The failure of a run over the book as one sentence: a stop, the switch and the wire guard as they are
+function failureText(message) {
+  const asIs = asIsNotice(message);
+  return asIs ? asIs.text : `${ACTIONS.book.alone} epäonnistui: ${failureReason(message)}.`;
+}
+
 module.exports = {
   REVIEW_TEXT: TEXT,
   TEMPO_LABELS,
@@ -457,5 +658,10 @@ module.exports = {
   quickReport,
   quickDoneNotice,
   describeSet,
-  analysisReport
+  analysisReport,
+  thoroughReport,
+  elapsedWords,
+  leftOutSentence,
+  describeBook,
+  bookReport
 };

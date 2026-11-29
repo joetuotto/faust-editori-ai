@@ -14,7 +14,7 @@ import { getAIClient, reasonText } from './src/services/ai/aiClient.js';
 import { useSetting } from './src/components/useSetting.js';
 import { AiModelBadge } from './src/components/AiModelSettings.js';
 import { BookBriefFields, ChapterNoAIField, useNoAIGuard } from './src/components/ContextFields.js';
-import { normalizeContextFields, MESSAGES, isChapterBlocked, stripTodos } from './src/services/ai/contextBuilder.js';
+import { normalizeContextFields, MESSAGES, isChapterBlocked } from './src/services/ai/contextBuilder.js';
 import { modelLabel } from './src/services/format.fi.js';
 // failureReason: the reason in '<Toiminto> epäonnistui: <syy>.'; asIsNotice: a stop, the switch and
 // the wire guard shown as they are (R-21); bookRunPlan: Magnum Opus without "Ei tekoälylle" chapters;
@@ -41,9 +41,7 @@ import { createSuggestionController } from './src/services/suggestions/suggestio
 import { fieldHistoryFor } from './src/editor/fieldHistory.js';
 import { CommandManager } from './src/utils/CommandManager.js';
 // Margin marks follow every change of their chapter's text: the rule, applied in the project setter (F1)
-import { followEdits, mapAnnotationsBetween } from './src/editor/annotationMapping.js';
-// The pattern rules of the consistency checker. The checker is a plain script and cannot import them (F2)
-import { mentionSentences, nameFindings, planNameFix, timelineFindings, locationFindings } from './src/services/validation/consistencyRules.js';
+import { followEdits } from './src/editor/annotationMapping.js';
 import { wordDiff, changeRatio, diffSegments, changeStats } from './src/editor/wordDiff.js';
 import { appendRow as appendAiLogRow, createLog as createAiLog, decisionRow } from './src/services/ai/usageLog.js';
 import { addAutoSnapshot } from './src/services/project/snapshots.js';
@@ -70,10 +68,16 @@ import { createDefaultReviewController } from './src/services/review/reviewContr
 // Analysoi luku and Pika-arvio are checks of Tarkistus (long-manuscript stage P3): the set and the check they
 // run, what their sigils and results say, the result of Pika-arvio under its sigil, and what stands where a
 // chapter's score used to (an old score as Vanha arvio, else the number of open findings as a link)
-import { analysisChecks, findCheck, QUICK_CHECK_ID } from './src/services/review/reviewChecks.js';
+import { analysisChecks, findCheck, QUICK_CHECK_ID, CONTINUITY_CHECK_ID, BOOK_TEXT } from './src/services/review/reviewChecks.js';
 import {
-  REVIEW_TEXT, analysisTip, quickTip, sigilTip, waitReason, waitNotice, quickReport, quickDoneNotice, analysisReport, preferredCheckId
+  REVIEW_TEXT, analysisTip, quickTip, sigilTip, waitReason, waitNotice, quickReport, quickDoneNotice, analysisReport, preferredCheckId,
+  thoroughReport, bookReport
 } from './src/services/review/chapterReview.js';
+// Stage P5: the Jatkuvuus check over the whole book and with reasoning are started here (they wait for and hold
+// the other AI commands); Tunnista juonilangat on the request layer proposes threads the author confirms
+// chapterWords as chapterNumberWords: the component has a chapterWords of its own (the open chapter's word count)
+import { runBookThreads, threadsReport, threadFromProposal, alreadyThread, threadChapters, chapterWords as chapterNumberWords, withoutRejected, THREAD_TEXT } from './src/services/ai/threadPass.js';
+import { ThreadProposals } from './src/components/ThreadProposals.js';
 // Jatkuvuuskirja (long-manuscript stage P4): the panel of the right column, the extraction on the request layer,
 // what its run tells, and the chapter's list taking the run's proposals. A quote is found in a text by locateQuote.
 import { LedgerPanel } from './src/components/LedgerPanel.js';
@@ -713,7 +717,9 @@ function FAUSTApp() {
 
   // Plot thread state
   const [plotThreads, setPlotThreads] = useState([]);
-  const [detectingThreads, setDetectingThreads] = useState(false);
+  // What Tunnista juonilangat proposed and the author has not decided yet (stage P5): { items, model, leftOut }.
+  // A proposal is not a plot thread: it is added to project.plotThreads only when the author confirms it.
+  const [threadProposals, setThreadProposals] = useState(null);
 
   // HybridWritingFlow state
   const [showContinueDialog, setShowContinueDialog] = useState(false);
@@ -724,12 +730,6 @@ function FAUSTApp() {
   const [hybridInput, setHybridInput] = useState(''); // For outline/instructions/scene description
   const [hybridTargetWords, setHybridTargetWords] = useState(1000);
   const [hybridStyle, setHybridStyle] = useState('vivid'); // 'vivid', 'concise', 'descriptive', 'dialogue-heavy'
-
-  // Consistency check state
-  const [consistencyErrors, setConsistencyErrors] = useState([]);
-  const [checkingConsistency, setCheckingConsistency] = useState(false);
-  // A complete check of the open project found nothing (cleared when another project opens or an import replaces it)
-  const [consistencyChecked, setConsistencyChecked] = useState(false);
 
   // Voice state
   const [voiceInputAvailable, setVoiceInputAvailable] = useState(false);
@@ -967,7 +967,6 @@ function FAUSTApp() {
   const hybridFlowRef = useRef(null);
   const refinementManagerRef = useRef(null);
   const plotThreadTrackerRef = useRef(null);
-  const consistencyCheckerRef = useRef(null);
 
   // Get active chapter (by its id wherever it stands: a file made elsewhere may hold chapters under a chapter)
   const activeChapter = findChapter(project.structure, activeChapterId) || project.structure[0];
@@ -1068,11 +1067,10 @@ function FAUSTApp() {
     return () => window.removeEventListener('focus', measureScrollbar);
   }, []);
 
-  // Sync plot threads from project
+  // Sync plot threads from project. A project without threads shows none: the cards of the project that was
+  // open before stayed on screen in a new project (review of stage P5, A-10)
   useEffect(() => {
-    if (project.plotThreads && project.plotThreads.length > 0) {
-      setPlotThreads(project.plotThreads);
-    }
+    setPlotThreads(Array.isArray(project.plotThreads) ? project.plotThreads : []);
   }, [project.plotThreads]);
 
   // The one AI client: its settings are read at start (window.faustAI for DevTools checks)
@@ -1575,8 +1573,22 @@ function FAUSTApp() {
   const openLedgerRef = useRef(null);
   const showLedgerAction = (chapterId) => ({ label: LEDGER_PASS_TEXT.show, onClick: () => openLedgerRef.current(chapterId) });
   const ledgerRunRef = useRef(null);          // the running extraction's handle ({ done, cancel })
+  // The same for the commands of stage P5. Their notices are kept by chapter, or under BOOK_NOTICE for a run
+  // that speaks of the whole book:
+  //   'thorough' (reviewNotices)  Tarkista perusteellisesti: goes when the chapter's next one starts
+  //   'book'     (reviewNotices)  Tarkista koko kirja: goes when the next run over the book starts
+  //   'run'      (threadNotices)  Tunnista juonilangat: goes when its next run starts
+  const BOOK_NOTICE = '\u0000book';
+  const threadNoticesRef = useRef(null);
+  if (!threadNoticesRef.current) threadNoticesRef.current = createChapterNotices();
+  const threadNotices = threadNoticesRef.current;
+  const openThreadsRef = useRef(null);         // the Projekti tab with the proposals, as the newest render opens it
+  const threadRunRef = useRef(null);           // the running thread detection's handle ({ done, cancel })
+  const rejectedThreadsRef = useRef(new Set()); // names of the proposals rejected in this project since it was opened
+  const threadsShownRef = useRef(false);       // the Projekti tab is on screen in this render
   const ledgerShownRef = useRef(false);       // Jatkuvuuskirja is on screen in this render
   ledgerShownRef.current = ledgerOpen && !focusMode;
+  threadsShownRef.current = showInspector && inspectorTab === 'project' && !focusMode;
   useEffect(() => {
     summaryNotices.list('accepted').forEach(({ chapterId, data }) => {
       if (!sameSummary(findChapter(project.structure, chapterId), data)) summaryNotices.close('accepted', chapterId);
@@ -2461,6 +2473,10 @@ function FAUSTApp() {
     reviewNotices.closeAll();
     // and those of Poimi kirjaukset (its request was stopped above; its result is dropped by the project epoch)
     ledgerNotices.closeAll();
+    // and those of Tunnista juonilangat, with the proposals that waited for a decision: they are the previous book's
+    threadNotices.closeAll();
+    setThreadProposals(null);
+    rejectedThreadsRef.current = new Set();
     // Uusi hahmo and Suunnittele hahmot hold the previous project's plan, answers and profile: they close, and a
     // request still running for them is dropped (its run number goes stale). Hahmot goes back to its list.
     resetCharacterBuilder();
@@ -2487,9 +2503,6 @@ function FAUSTApp() {
     setUnsavedChanges(false);
     setSearchResults([]);
     setCurrentSearchIndex(-1);
-    // A consistency result belongs to the project it was found in
-    setConsistencyErrors([]);
-    setConsistencyChecked(false);
     // The undo history belongs to the project that was open
     if (commandManagerRef.current) commandManagerRef.current.clear();
     // The writing session counts from the opening (M C.8 row 16): its baseline is the opened manuscript
@@ -2659,9 +2672,8 @@ function FAUSTApp() {
     if (selection.mode === 'replace') {
       // Undo steps refer to chapters that a replace has removed
       if (commandManagerRef.current) commandManagerRef.current.clear();
-      // A consistency result belongs to the text it was found in
-      setConsistencyErrors([]);
-      setConsistencyChecked(false);
+      // Proposed plot threads name the chapters of the text that was replaced
+      setThreadProposals(null);
     }
     setActiveChapterId(docs[0].id);
     setUnsavedChanges(true);
@@ -3793,101 +3805,158 @@ ${answerLanguageRule(project.language, [])}`;
     }
   };
 
-  // Run Consistency Check. A clean result shows in the panel (Ristiriitoja ei löytynyt.), not here.
-  const runConsistencyCheck = async () => {
-    if (!consistencyCheckerRef.current) {
-      notify('warning', AI_NOT_READY);
+  // ---------------------------------------------------------------------
+  // Stage P5. The old Tarkista johdonmukaisuus (ConsistencyChecker: a model call per character with JSON answers,
+  // a timeline rule and a location rule) is gone: contradictions are looked for by the Jatkuvuus check of
+  // Tarkistus against the confirmed entries of Jatkuvuuskirja. Its two slower forms are started here, like the
+  // commands of the sigil bar: they wait for the other AI commands and hold them while they run.
+  // ---------------------------------------------------------------------
+
+  // Tarkista perusteellisesti: the Jatkuvuus check of the open chapter with reasoning. Slow (minutes), so its
+  // end is told in a notice that names the chapter; the findings are in Tarkistus.
+  const runThoroughCheck = async (choice) => {
+    if (!activeChapter || aiDisabled || sigilBusy('thorough')) return;
+    if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
+    const chapterId = activeChapter.id;
+    const epoch = projectEpochRef.current;
+    const { exclude, include } = choice || {};
+    const view = reviewRef.current.view();
+    const started = reviewRef.current.runCheck(findCheck(CONTINUITY_CHECK_ID), { thorough: true, scope: view.scope, exclude, include });
+    if (!started.ok) {
+      if (started.notice) notify('warning', started.notice);
       return;
     }
-
-    setCheckingConsistency(true);
-    setConsistencyChecked(false);
-
+    reviewNotices.close('thorough', chapterId);
+    setAnalysisBusy('thorough');
     try {
-      // The character check's free text in the project's language, its type and severity as given (menu spec D.7)
-      const result = await consistencyCheckerRef.current.runFullCheck({
-        languageRule: answerLanguageRule(project.language, ['type', 'severity'])
-      });
-
-      if (result.success) {
-        setConsistencyErrors(result.errors);
-        console.log('[Consistency] Found', result.errors.length, 'issues');
-
-        const failures = consistencyCheckerRef.current.failures || [];
-        // A run with failed requests is not a complete result (its own warning says so)
-        setConsistencyChecked(failures.length === 0);
-        if (failures.length > 0) {
-          notify('warning', `Tarkistus jäi kesken: ${count(failures.length, 'pyyntö')} epäonnistui, joten tulos ei ole täydellinen.`, {
-            detail: failures.slice(0, 5).join('\n'),
-            duration: 0
-          });
-        }
-
-        // The checker writes its margin merkinnät into the chapters of the project it holds.
-        // Carry them into the project state by chapter id, keeping every other annotation.
-        const AI_CONSISTENCY = window.AnnotationUtils.ANNOTATION_TYPES.AI_CONSISTENCY;
-        const checked = consistencyCheckerRef.current.project;
-        // A mark was placed on the text the checker read; where the chapter's text has changed since, the mark
-        // is moved onto the text as it is now (F1)
-        setProject(prev => ({
-          ...prev,
-          structure: prev.structure.map(ch => {
-            const stale = checked.structure.find(s => s.id === ch.id);
-            return stale ? { ...ch, annotations: [
-              ...(ch.annotations || []).filter(a => a.type !== AI_CONSISTENCY),
-              ...mapAnnotationsBetween((stale.annotations || []).filter(a => a.type === AI_CONSISTENCY), stale.content, ch.content)
-            ] } : ch;
-          })
-        }));
-        setUnsavedChanges(true);
-      } else {
-        throw new Error(result.error || 'tuntematon virhe');
-      }
-    } catch (error) {
-      console.error('[Consistency] Error:', error);
-      notify('error', 'Johdonmukaisuuden tarkistus epäonnistui: ' + failureReason(error) + '.');
+      const result = await started.done;
+      if (projectEpochRef.current !== epoch) return;
+      showReviewNotice('thorough', chapterId, thoroughReport(result, titleOfChapter(chapterId)));
     } finally {
-      setCheckingConsistency(false);
+      setAnalysisBusy(null);
     }
   };
 
-  // Detect Plot Threads
-  const detectPlotThreads = async () => {
-    if (!plotThreadTrackerRef.current) {
-      notify('warning', AI_NOT_READY);
+  // Tarkista koko kirja: the Jatkuvuus check chapter by chapter, serially. A chapter marked "Ei tekoälylle" is
+  // left out, and the notice says how many were. Pysäytä of the tab and Työkalut ▸ Tekoäly ▸ Pysäytä tekoäly end it;
+  // what was read before that is kept. The tab shows which chapter is being read (Luku 3/12).
+  const runBookCheck = async () => {
+    if (aiDisabled || sigilBusy('book')) return;
+    const epoch = projectEpochRef.current;
+    const started = reviewRef.current.runBook(findCheck(CONTINUITY_CHECK_ID), { label: BOOK_TEXT.label });
+    if (!started.ok) {
+      if (started.notice) notify('warning', started.notice);
       return;
     }
-
-    setDetectingThreads(true);
-
+    reviewNotices.close('book', BOOK_NOTICE);
+    setAnalysisBusy('book');
     try {
-      // Thread names and questions in the project's language, type and priority as given (menu spec D.7);
-      // the author's [TODO: …] notes are not sent as text to read (report section 5)
-      const result = await plotThreadTrackerRef.current.detectThreads(window.electronAPI, {
-        languageRule: answerLanguageRule(project.language, ['type', 'priority']),
-        readText: stripTodos
+      const result = await started.done;
+      if (projectEpochRef.current !== epoch) return;
+      const report = bookReport(result);
+      if (report.show !== 'notice') return;
+      // Näytä leads to the first chapter that got findings, through the openChapterFindings of the newest render
+      const notice = notify(report.kind, report.text, {
+        detail: report.detail,
+        duration: report.keep || report.open ? 0 : undefined,
+        action: report.open && report.chapterId ? showFindingsAction(report.chapterId) : undefined
       });
-
-      if (result.success) {
-        // Update project with detected threads
-        setProject(prev => ({
-          ...prev,
-          plotThreads: result.threads
-        }));
-
-        setPlotThreads(result.threads);
-        setUnsavedChanges(true);
-
-        console.log('[Plot Threads] Detected:', result.threads.length, 'threads');
-      } else {
-        throw new Error(result.error || 'tuntematon virhe');
-      }
-    } catch (error) {
-      console.error('[Plot Threads] Error:', error);
-      notify('error', 'Juonilankojen tunnistus epäonnistui: ' + failureReason(error) + '.');
+      if (report.keep || report.open) reviewNotices.put('book', BOOK_NOTICE, notice);
     } finally {
-      setDetectingThreads(false);
+      setAnalysisBusy(null);
     }
+  };
+
+  // The Projekti tab with the proposed plot threads: Näytä of the run's notice. It reads the state of its own
+  // render, so a notice calls it through openThreadsRef.
+  const openThreadProposals = () => {
+    if (focusMode) toggleFocusMode();
+    showInspectorTab('project');
+  };
+  openThreadsRef.current = openThreadProposals;
+
+  // Tunnista juonilangat (stage P5): on the request layer with the role analysis (threadPass.js). The model reads
+  // the chapters' summaries, never a chapter marked "Ei tekoälylle", and what it answers is a list of proposals:
+  // project.plotThreads is written only when the author confirms one (confirmThreadProposal). The old command
+  // sent every chapter's whole text in one prompt and replaced the thread list with the answer.
+  const runDetectThreads = async () => {
+    if (aiDisabled || sigilBusy('threads')) return;
+    const epoch = projectEpochRef.current;
+    threadNotices.close('run', BOOK_NOTICE);
+    setAnalysisBusy('threads');
+    try {
+      const run = runBookThreads({ getProject: () => projectRef.current });
+      threadRunRef.current = run;
+      const result = await run.done;
+      // Another project was opened meanwhile: the answer belongs to the one that asked
+      if (projectEpochRef.current !== epoch) return;
+      // A proposal the author rejected since the project was opened is not offered again; the notice says how
+      // many were left out
+      const fresh = withoutRejected(result.proposals, rejectedThreadsRef.current);
+      // What was read is offered also when the run was stopped or failed midway; a run that read nothing leaves
+      // the earlier proposals as they are
+      if (fresh.proposals.length > 0) {
+        setThreadProposals({ items: fresh.proposals, model: modelLabel(result.model) || null, leftOut: result.leftOut });
+      } else if (result.outcome === 'ok') {
+        setThreadProposals(null);
+      }
+      const report = threadsReport({ ...result, proposals: fresh.proposals, rejected: fresh.rejected }, { failureReason, asIsNotice });
+      if (report.show !== 'notice') return;
+      const onScreen = threadsShownRef.current;
+      const stays = report.keep || (report.open && !onScreen);
+      const notice = notify(report.kind, report.text, {
+        detail: report.detail,
+        duration: stays ? 0 : undefined,
+        action: report.open && !onScreen ? { label: THREAD_TEXT.show, onClick: () => openThreadsRef.current() } : undefined
+      });
+      if (stays) threadNotices.put('run', BOOK_NOTICE, notice);
+    } finally {
+      threadRunRef.current = null;
+      setAnalysisBusy(null);
+    }
+  };
+  // Pysäytä beside the button: this run only
+  const stopDetectThreads = () => { if (threadRunRef.current) threadRunRef.current.cancel(); };
+
+  // Vahvista, Hylkää and Vahvista kaikki of the proposed plot threads. A confirmed proposal is added beside the
+  // threads that are there; one whose name is there already is not added a second time.
+  const dropThreadProposal = (index) => setThreadProposals(current => {
+    if (!current) return current;
+    const items = current.items.filter((_item, at) => at !== index);
+    return items.length > 0 ? { ...current, items } : null;
+  });
+  // Hylkää: the proposal goes, and its name is remembered until another project opens, so that the next run
+  // does not offer it again
+  const rejectThreadProposal = (index) => {
+    const item = threadProposals && threadProposals.items[index];
+    if (item && item.name) rejectedThreadsRef.current.add(item.name);
+    dropThreadProposal(index);
+  };
+  const confirmThreadProposal = (index) => {
+    const item = threadProposals && threadProposals.items[index];
+    if (!item) return;
+    const thread = threadFromProposal(item, projectRef.current, { model: threadProposals.model });
+    setProject(prev => (alreadyThread(item, prev.plotThreads) ? prev : { ...prev, plotThreads: [...(prev.plotThreads || []), thread] }));
+    setUnsavedChanges(true);
+    dropThreadProposal(index);
+  };
+  const confirmAllThreadProposals = () => {
+    if (!threadProposals) return;
+    const now = new Date().toISOString();
+    // A proposal whose name is in the list already stays as a proposal: the author decides about it by hand
+    const fresh = [];
+    const kept = [];
+    for (const item of threadProposals.items) {
+      if (alreadyThread(item, (projectRef.current.plotThreads || []).concat(fresh))) kept.push(item);
+      else fresh.push(threadFromProposal(item, projectRef.current, { model: threadProposals.model, now }));
+    }
+    if (fresh.length === 0) return;
+    setProject(prev => ({
+      ...prev,
+      plotThreads: [...(prev.plotThreads || []), ...fresh.filter(thread => !alreadyThread(thread, prev.plotThreads))]
+    }));
+    setUnsavedChanges(true);
+    setThreadProposals(kept.length > 0 ? { ...threadProposals, items: kept } : null);
   };
 
   // Character Builder Phase 2 - Generate clarifying questions.
@@ -4938,8 +5007,7 @@ ${contextPrompt}`;
           { name: 'StoryContinuityTracker', src: './src/services/ai/StoryContinuityTracker.js' },
           { name: 'HybridWritingFlow', src: './src/services/ai/HybridWritingFlow.js' },
           { name: 'RefinementManager', src: './src/services/ai/RefinementManager.js' },
-          { name: 'PlotThreadTracker', src: './src/services/story/PlotThreadTracker.js' },
-          { name: 'ConsistencyChecker', src: './src/services/validation/ConsistencyChecker.js' }
+          { name: 'PlotThreadTracker', src: './src/services/story/PlotThreadTracker.js' }
         ];
 
         const loadScript = (src) => {
@@ -5010,16 +5078,6 @@ ${contextPrompt}`;
               console.log('[AI] PlotThreadTracker initialized');
             }
 
-            if (window.ConsistencyChecker) {
-              consistencyCheckerRef.current = new window.ConsistencyChecker(
-                project,
-                window.electronAPI,
-                callAIStable,  // AI mode-aware call, always the current one
-                { mentionSentences, nameFindings, planNameFix, timelineFindings, locationFindings }
-              );
-              console.log('[AI] ConsistencyChecker initialized with AI Writing Modes');
-            }
-
             console.log('[AI] All AI modules initialized successfully');
           } catch (error) {
             console.error('[AI] Failed to initialize modules:', error);
@@ -5053,11 +5111,6 @@ ${contextPrompt}`;
     }
     if (plotThreadTrackerRef.current) {
       plotThreadTrackerRef.current.project = project;
-    }
-    if (consistencyCheckerRef.current) {
-      consistencyCheckerRef.current.project = project;
-      consistencyCheckerRef.current.electronAPI = window.electronAPI;
-      consistencyCheckerRef.current.callAIWithMode = callAIStable;
     }
   }, [project]);
 
@@ -7651,7 +7704,16 @@ ${contextPrompt}`;
               onOpenCodexEntry: openCodexEntry,
               onSelectChapter: setActiveChapterId,
               onEditCheck: setReviewCheckRequest,
-              askConfirm
+              askConfirm,
+              // Stage P5: both passages of a continuity finding open; the two slower forms of the Jatkuvuus check
+              // are started by the app and say here why they wait
+              onReveal: revealPassage,
+              onRunThorough: runThoroughCheck,
+              onRunBook: runBookCheck,
+              held: {
+                thorough: analysisBusy === 'thorough' ? null : waitReason('thorough', sigilHeld()),
+                book: analysisBusy === 'book' ? null : waitReason('book', sigilHeld())
+              }
             })),
 
           // Story Continuity Tracker
@@ -7855,9 +7917,8 @@ ${contextPrompt}`;
 
                   // Threads list
                   plotThreads.slice(0, 5).map((thread, idx) => {
-                    const timeline = plotThreadTrackerRef.current.getTimeline(thread.id);
-                    const firstChapter = timeline && timeline.length > 0 ? timeline[0].chapterIndex + 1 : null;
-                    const lastChapter = timeline && timeline.length > 0 ? timeline[timeline.length - 1].chapterIndex + 1 : null;
+                    // The chapters the thread names, each one (Luvut 1, 3–4), not the span from the first to the last
+                    const where = chapterNumberWords(threadChapters(thread, project));
                     const statusChip = thread.status === 'resolved' ? 'faust-chip faust-chip--success faust-chip--dot'
                       : thread.status === 'abandoned' ? 'faust-chip faust-chip--struck'
                         : 'faust-chip faust-chip--hollow';
@@ -7876,8 +7937,7 @@ ${contextPrompt}`;
                         thread.status && e('span', { className: statusChip }, labelOf('threadStatus', thread.status))
                       ),
                       kind && e('div', { className: 'faust-meta' }, kind),
-                      firstChapter !== null && e('div', { className: 'faust-meta' },
-                        firstChapter === lastChapter ? `Luku ${firstChapter}` : `Luvut ${firstChapter}–${lastChapter}`)
+                      where && e('div', { className: 'faust-meta' }, where.charAt(0).toUpperCase() + where.slice(1))
                     );
                   }),
 
@@ -7903,18 +7963,36 @@ ${contextPrompt}`;
                 );
               })(),
 
-              // Detect threads button
-              !aiDisabled && e('button', {
-                type: 'button',
-                className: 'faust-btn faust-btn--block',
-                title: 'Tekoäly lukee käsikirjoituksen ja tunnistaa juonilangat. Nykyinen juonilankaluettelo korvataan.',
-                onClick: detectPlotThreads,
-                disabled: detectingThreads || !plotThreadTrackerRef.current,
-                'aria-busy': detectingThreads
-              },
-                detectingThreads && e('span', { className: 'faust-spinner faust-spinner--sm' }),
-                detectingThreads ? 'Tunnistetaan…' : plotThreads.length > 0 ? 'Tunnista juonilangat uudelleen' : 'Tunnista juonilangat'
-              ),
+              // Tunnista juonilangat (stage P5): proposes threads, which the author confirms below. The command waits
+              // for the other AI commands and holds them; a disabled button says why (menu spec B.8)
+              !aiDisabled && (() => {
+                const running = analysisBusy === 'threads';
+                const reason = running ? null : waitReason('threads', sigilHeld());
+                const tip = sigilTip('threads', THREAD_TEXT.tip, { ...sigilHeld(), busy: analysisBusy });
+                const button = e('button', {
+                  type: 'button',
+                  className: 'faust-btn faust-btn--block',
+                  title: tip,
+                  onClick: runDetectThreads,
+                  disabled: running || !!reason,
+                  'aria-busy': running
+                },
+                  running && e('span', { className: 'faust-spinner faust-spinner--sm' }),
+                  running ? THREAD_TEXT.busy : (project.plotThreads || []).length > 0 || threadProposals ? THREAD_TEXT.again : THREAD_TEXT.label
+                );
+                return e(React.Fragment, null,
+                  reason ? e('span', { title: tip, style: { display: 'block' } }, button) : button,
+                  running && e('button', { type: 'button', className: 'faust-btn faust-btn--sm faust-btn--quiet', onClick: stopDetectThreads }, 'Pysäytä'));
+              })(),
+
+              // What the last run proposed: a proposal is a thread only after Vahvista
+              e(ThreadProposals, {
+                proposals: threadProposals,
+                existing: project.plotThreads || [],
+                onConfirm: confirmThreadProposal,
+                onReject: rejectThreadProposal,
+                onConfirmAll: confirmAllThreadProposals
+              }),
 
               e('button', {
                 type: 'button',
@@ -7925,88 +8003,30 @@ ${contextPrompt}`;
             )
           ),
 
-          // Consistency Check
+          // Johdonmukaisuus (stage P5): the old Tarkista johdonmukaisuus is gone. Contradictions are looked for by
+          // the Jatkuvuus check of Tarkistus against Jatkuvuuskirja; this section says where, and counts the marks
+          // the old check left in the open chapter's margin (they are margin marks like any other)
           inspectorTab === 'project' && (() => {
-            // Only a complete check of the open project that found nothing says so
-            const checkedClean = consistencyChecked && !checkingConsistency && consistencyErrors.length === 0;
             const markCount = activeChapter
               ? (activeChapter.annotations || []).filter(a => a.type === 'ai_consistency' || a.type === 'ai-consistency').length
               : 0;
-            const [errorTotal, errorNoun] = countParts(consistencyErrors.length, 'ristiriita');
-            const severityTotal = (levels) => consistencyErrors.filter(err => levels.includes(err.severity)).length;
-            const severities = [
-              ['Vakavia', severityTotal(['critical']), 'faust-chip faust-chip--error faust-chip--dot'],
-              ['Tärkeitä', severityTotal(['high']), 'faust-chip faust-chip--error faust-chip--dot'],
-              ['Lieviä', severityTotal(['medium', 'low']), 'faust-chip faust-chip--warning faust-chip--dot']
-            ].filter(row => row[1] > 0);
-            const errorTitles = {
-              character_inconsistency: 'Hahmon ristiriita',
-              name_variation: 'Nimen kirjoitusasu vaihtelee',
-              timeline_error: 'Aikajanan ristiriita',
-              location_inconsistency: 'Paikan ristiriita'
-            };
-            // The service writes three types in English: the text is rebuilt from the fields
-            const errorBody = (err) => {
-              if (err.type === 'name_variation') return 'Kirjoitusasut: ' + (err.variations || []).join(', ');
-              if ((err.type === 'timeline_error' || err.type === 'location_inconsistency') && err.description) return err.description;
-              return err.message;
-            };
-            const errorFix = (err) => {
-              if (err.type === 'name_variation') return `Käytä kaikkialla muotoa ”${err.characterName || (err.variations || [])[0] || ''}”.`;
-              if (err.suggestedFix === 'Manual review needed') return 'Tarkista käsin.';
-              return err.suggestedFix;
-            };
-
             return e('section', { className: 'faust-section' },
               e('div', { className: 'faust-section__head' },
                 e('div', { className: 'faust-section__title' }, 'Johdonmukaisuus')
               ),
               e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
-                e('div', { className: 'faust-meta' }, 'Tekoäly tarkistaa hahmot, aikajanan ja paikat ristiriitojen varalta.'),
-
-                markCount > 0 && e('div', { className: 'faust-meta' }, `Ristiriitamerkintöjä tässä luvussa: ${markCount}`),
-
-                // Error summary
-                consistencyErrors.length > 0
-                  ? e('div', null, e('span', { className: 'faust-stat' }, e('b', null, errorTotal), errorNoun))
-                  : checkedClean && e('div', { className: 'faust-meta' }, 'Ristiriitoja ei löytynyt.'),
-
-                // Errors by severity
-                severities.length > 0 && e('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-1) var(--sp-3)' } },
-                  severities.map(([word, n, chip]) => e('span', { key: word, className: 'faust-stat' },
-                    e('span', { className: chip }, word),
-                    e('b', null, n.toLocaleString('fi-FI'))
-                  ))
-                ),
-
-                // Error list
-                consistencyErrors.slice(0, 5).map((err, idx) => {
-                  const fix = errorFix(err);
-                  return e('div', {
-                    key: idx,
-                    className: 'faust-card faust-card--compact faust-card--stripe',
-                    style: { '--stripe': err.severity === 'critical' || err.severity === 'high' ? 'var(--error)' : 'var(--warning)' }
-                  },
-                    e('div', { className: 'faust-card__title' }, errorTitles[err.type] || 'Ristiriita'),
-                    e('div', { className: 'faust-ui' }, errorBody(err)),
-                    fix && e('div', { className: 'faust-meta' }, `Korjausehdotus: ${fix}`)
-                  );
-                }),
-
-                consistencyErrors.length > 5 && e('div', { className: 'faust-meta' },
-                  `… ja ${count(consistencyErrors.length - 5, 'muu')} ${countParts(consistencyErrors.length - 5, 'ristiriita')[1]}`),
-
-                // Check button
-                !aiDisabled && e('button', {
+                e('div', { className: 'faust-meta' },
+                  'Ristiriidat etsitään Tarkistus-välilehden Jatkuvuus-tarkistuksella. Se vertaa lukua Jatkuvuuskirjan vahvistettuihin kirjauksiin ja näyttää molemmat kohdat.'),
+                markCount > 0 && e('div', { className: 'faust-meta' }, `Vanhan tarkistuksen merkintöjä tämän luvun marginaalissa: ${markCount}`),
+                e('button', {
                   type: 'button',
                   className: 'faust-btn faust-btn--block',
-                  onClick: runConsistencyCheck,
-                  disabled: checkingConsistency || !consistencyCheckerRef.current,
-                  'aria-busy': checkingConsistency
-                },
-                  checkingConsistency && e('span', { className: 'faust-spinner faust-spinner--sm' }),
-                  checkingConsistency ? 'Tarkistetaan…' : consistencyErrors.length > 0 ? 'Tarkista uudelleen' : 'Tarkista johdonmukaisuus'
-                )
+                  onClick: () => {
+                    showInspectorTab('review');
+                    const check = findCheck(CONTINUITY_CHECK_ID);
+                    if (!aiDisabled && check) reviewRef.current.selectCheck(check);
+                  }
+                }, 'Avaa Tarkistus')
               )
             );
           })(),

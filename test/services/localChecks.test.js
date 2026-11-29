@@ -6,6 +6,7 @@ const {
   avoidWordFindings,
   longSentenceFindings,
   typographyQuestionFindings,
+  nameVariationFindings,
   runLocalCheck,
   sentenceWordCount,
   clampLimit
@@ -528,5 +529,76 @@ describe('runLocalCheck', () => {
   test('an unknown check id gives nothing', () => {
     expect(runLocalCheck('filler', { text: 'Hän vain katsoi.', range: null, project: {} }, deps)).toEqual({ findings: [], message: null, total: 0 });
     expect(runLocalCheck(undefined, { text: 'Hän vain katsoi.' }, deps)).toEqual({ findings: [], message: null, total: 0 });
+  });
+});
+
+// Long-manuscript stage P5: the naming rule of the old consistency check runs here, as a check without a model
+describe('Nimen kirjoitusasu (stage P5)', () => {
+  const { nameVariationHits } = require('../../src/services/validation/consistencyRules');
+  const naming = { ...deps, nameVariations: nameVariationHits };
+  const KIRJASTO = 'Illalla tuli Katarina kirjastoon. Sitten Katarinan veli soitti, ja Katariina vastasi.\n\n[TODO: onko Katarina oikein?] Aamulla lähti Väinnö töihin.';
+  const project = (extra = {}) => ({
+    language: 'fi',
+    characters: [{ id: 'h1', name: 'Katariina Lehto' }],
+    codex: [{ id: 'x1', type: 'hahmo', name: 'Väinö Aalto', aliases: [], exclude: [] }, { id: 'x2', type: 'paikka', name: 'Kuuranta', aliases: [], exclude: [] }],
+    structure: [{ id: 'c1', title: 'Kirjasto', content: KIRJASTO }],
+    ...extra
+  });
+
+  test('every place where a name is written in another spelling is a finding of the text, with the listed spelling in its note', () => {
+    const result = runLocalCheck('name-variation', { text: KIRJASTO, range: null, project: project(), chapterId: 'c1' }, naming);
+    expect(result.message).toBeNull();
+    expect(result.findings.map(finding => [finding.quote, finding.note])).toEqual([
+      ['Katarina', 'Nimi on muualla kirjoitettu ”Katariina”.'],
+      ['Katarinan', 'Nimi on muualla kirjoitettu ”Katariina”.'],
+      ['Väinnö', 'Nimi on muualla kirjoitettu ”Väinö”.']
+    ]);
+    for (const finding of result.findings) {
+      expect(KIRJASTO.slice(finding.from, finding.to)).toBe(finding.quote);
+      expect(finding).toMatchObject({ id: `name-variation@${finding.from}`, located: true, approx: false, suggestion: null, ref: null });
+    }
+    expect(result.findings[0].data).toEqual({ name: 'Katariina' });
+    // The note inside [TODO: …] is not manuscript text
+    expect(result.findings.some(finding => finding.from > KIRJASTO.indexOf('[TODO') && finding.to < KIRJASTO.indexOf(']'))).toBe(false);
+  });
+
+  test('a selection limits the list; a text that writes the names as listed has nothing', () => {
+    const from = KIRJASTO.indexOf('Sitten');
+    const part = runLocalCheck('name-variation', { text: KIRJASTO, range: { from, to: KIRJASTO.indexOf('\n') }, project: project(), chapterId: 'c1' }, naming);
+    expect(part.findings.map(finding => finding.quote)).toEqual(['Katarinan']);
+    const clean = 'Illalla tuli Katariina kirjastoon, ja Väinö odotti.';
+    expect(runLocalCheck('name-variation', { text: clean, range: null, project: project({ structure: [{ id: 'c1', content: clean }] }), chapterId: 'c1' }, naming))
+      .toEqual({ findings: [], message: null, total: 0 });
+  });
+
+  test('without people, and without the rule, the check says why it lists nothing', () => {
+    expect(runLocalCheck('name-variation', { text: KIRJASTO, range: null, project: project({ characters: [], codex: [{ id: 'x2', type: 'paikka', name: 'Kuuranta' }] }) }, naming))
+      .toEqual({ findings: [], message: 'Hahmoja ei ole vielä lisätty, joten nimiä ei voi verrata.', total: 0 });
+    expect(runLocalCheck('name-variation', { text: KIRJASTO, range: null, project: {} }, naming).message).toBe('Hahmoja ei ole vielä lisätty, joten nimiä ei voi verrata.');
+    expect(runLocalCheck('name-variation', { text: KIRJASTO, range: null, project: project() }, deps).message).toBe('Nimien tarkistin ei ole käytettävissä.');
+    expect(nameVariationFindings(KIRJASTO, project(), deps)).toEqual([]);
+    expect(nameVariationFindings('', project(), naming)).toEqual([]);
+  });
+
+  // Review of stage P5, C-05: a nonfiction project keeps its people as entries of the type henkilö, and the check
+  // answered "Hahmoja ei ole vielä lisätty" whatever the folder held
+  test('a nonfiction project: the persons of the folder are read, and the empty message speaks of henkilöt', () => {
+    const text = 'Eilen tutkija Katarina Lind kertoi, että Katariina Lind oli väärässä.';
+    const nonfiction = (codex) => ({ language: 'fi', genre: 'nonfiction', codex, structure: [{ id: 'c1', title: 'Johdanto', content: text }] });
+    const found = runLocalCheck('name-variation', {
+      text, range: null, chapterId: 'c1', projectType: 'nonfiction',
+      project: nonfiction([{ id: 'k', type: 'henkilo', name: 'Katariina Lind', aliases: [], exclude: [] }])
+    }, naming);
+    expect(found.message).toBeNull();
+    expect(found.findings.map(finding => [finding.quote, finding.note])).toEqual([['Katarina', 'Nimi on muualla kirjoitettu ”Katariina”.']]);
+    // A term or a source is not a person
+    const none = runLocalCheck('name-variation', {
+      text, range: null, chapterId: 'c1', projectType: 'nonfiction',
+      project: nonfiction([{ id: 't', type: 'termi', name: 'Katariina Lind' }, { id: 'l', type: 'lahde', name: 'Lind 2019' }])
+    }, naming);
+    expect(none).toEqual({ findings: [], message: 'Henkilöitä ei ole vielä lisätty, joten nimiä ei voi verrata.', total: 0 });
+    // The two lists of person types are one list
+    expect(require('../../src/services/review/localChecks').PERSON_TYPES).toEqual(require('../../src/services/story/codex').PERSON_TYPES);
+    expect(require('../../src/services/story/codex').PERSON_TYPES).toEqual(['hahmo', 'henkilo']);
   });
 });

@@ -3,8 +3,9 @@
  *
  * Checks are data: adding one is adding a row. A local check runs without a
  * model, a model check sends one instruction with the text, and the
- * continuity check compares the text with Tarinakansio and the summaries of
- * earlier chapters. The author's own checks are model checks stored in the
+ * continuity check compares the text with Tarinakansio, the confirmed entries
+ * of Jatkuvuuskirja and the summaries of earlier chapters (long-manuscript
+ * stage P5). The author's own checks are model checks stored in the
  * settings. Pika-arvio (`quick`) is one of the model checks, and Analysoi
  * luku runs a set of them (analysisChecks): the two old analyses of the
  * toolbar are checks of this tab since the long-manuscript stage P3. Pure
@@ -13,7 +14,37 @@
 
 const BOTH = ['fiction', 'nonfiction'];
 
-const CONTINUITY_DESCRIPTION = (folder) => `Malli vertaa lukua ${folder} ja aiempien lukujen tiivistelmiin. Havainto lainaa molemmat kohdat.`;
+const CONTINUITY_DESCRIPTION = (folder) => `Malli vertaa lukua ${folder}, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.`;
+
+// Nimen kirjoitusasu, in the words of each kind of project (a novel has hahmot and a character list, a
+// nonfiction book has henkilöt in its folder). The description names what the rule cannot see (review of stage
+// P5, A-09): a name that opens a sentence, where every word is capitalised, and a spelling that is a form the
+// folder itself lists for the name (the stem Marketa of Marketta, given as an alias so that Marketan matches).
+const NAME_DESCRIPTION = (nonfiction) => `Tarkistus näyttää kohdat, joissa ${nonfiction ? 'henkilön' : 'hahmon'} nimi on kirjoitettu eri tavalla kuin ${nonfiction ? 'Käsikirjoituksen kansiossa' : 'hahmoluettelossa tai Tarinakansiossa'} niin, että yksi kirjain on kahdentunut tai kahdennus puuttuu: esimerkiksi Katarina, kun nimi on Katariina. `
+  + 'Virkkeen ensimmäisenä sanana olevaa nimeä tarkistus ei tunnista, eikä kirjoitusasua, joka on merkitty kansioon nimen muodoksi. Se toimii ilman mallia.';
+
+/**
+ * What the panel says before a Jatkuvuus run in a chapter whose earlier chapters hold no confirmed entry of
+ * Jatkuvuuskirja: the check is then the one against the folder and the summaries alone, which found none of
+ * the ten planted contradictions of the test book in four runs (five of ten against the entries).
+ * @param {string} [folderName] 'Tarinakansio' or 'Käsikirjoituksen kansio'
+ */
+function continuityBasisHint(folderName = 'Tarinakansio') {
+  const folder = folderName === 'Käsikirjoituksen kansio' ? 'Käsikirjoituksen kansioon' : 'Tarinakansioon';
+  return `Aiemmissa luvuissa ei ole vahvistettuja Jatkuvuuskirjan kirjauksia. Malli vertaa lukua vain ${folder} ja aiempien lukujen tiivistelmiin, ja niistä se löytää selvästi vähemmän ristiriitoja kuin kirjauksista.`;
+}
+
+// Tarkista perusteellisesti: the continuity check with reasoning, for one chapter
+const THOROUGH_TEXT = Object.freeze({
+  label: 'Tarkista perusteellisesti',
+  hint: 'Hidas: voi kestää useita minuutteja.',
+  tip: 'Malli päättelee ennen vastaustaan ja löytää myös ristiriidat, joissa pitää yhdistää kaksi tietoa. Luvussa, jossa ristiriitoja ei ole, tarkistus voi päättyä vastaamatta.'
+});
+// Tarkista koko kirja: the continuity check chapter by chapter
+const BOOK_TEXT = Object.freeze({
+  label: 'Tarkista koko kirja',
+  tip: 'Jatkuvuustarkistus ajetaan jokaiselle luvulle vuorollaan. Lukuja, jotka on merkitty ”Ei tekoälylle”, ei tarkisteta.'
+});
 
 const freezeCheck = (check) => Object.freeze({ ...check, types: Object.freeze(check.types.slice()) });
 
@@ -44,6 +75,18 @@ const BUILTIN_CHECKS = Object.freeze([
     builtin: true,
     label: 'Typografian kysymykset',
     description: 'Tarkistus näyttää rivit, joista ohjelma ei voi päätellä, onko kyseessä luettelo vai vuorosana. Se toimii ilman mallia.'
+  },
+  // The naming rule of the old consistency check (long-manuscript stage P5): a name of the character list or
+  // of a Tarinakansio person written with one letter doubled or undoubled (Katarina for Katariina). It was a
+  // step of Tarkista johdonmukaisuus on the Projekti tab; no other check of this tab covers it (Termin
+  // vaihtelu is a model check about the terms of a text, not about the spelling of names).
+  {
+    id: 'name-variation',
+    kind: 'local',
+    types: BOTH,
+    builtin: true,
+    label: 'Nimen kirjoitusasu',
+    description: NAME_DESCRIPTION(false)
   },
   // Pika-arvio: the few passages of the whole chapter that most need fixing, each at its quote. It
   // has to be quick, so it is sent without reasoning (thinking 'off'), and it must be able to say that
@@ -123,11 +166,20 @@ const BUILTIN_CHECKS = Object.freeze([
     description: 'Malli etsii kappaleet, joiden pääasia jää epäselväksi.',
     instruction: 'Etsi kappaleet, joissa ei ole yhtä selvää pääasiaa: kappale käsittelee kahta asiaa, pääasia tulee vasta lopussa tai sitä ei sanota lainkaan. Lainaa kappaleen ensimmäinen virke ja kerro huomiossa yhdellä virkkeellä, mikä kappaleen pääasia näyttää olevan.'
   },
+  // Jatkuvuus is sent without reasoning (model trial P0, results 5.4 and 5.5): with reasoning on, the model
+  // used its whole answer limit and gave no answer on a chapter that has no contradictions, four runs of
+  // four. The slower run with reasoning is thoroughCheck below.
+  // confirm: what the answer lists is asked of the model once more, row by row, before it becomes a card
+  // (reviewPass.js confirmTask; fix round 2 of stage P5). Without reasoning the model thinks aloud in its rows,
+  // and on a chapter without contradictions most runs listed a dozen of them, some as firm false alarms. The
+  // second request is short, is sent only when rows are left after the filter, and is one line to switch off.
   {
     id: 'continuity',
     kind: 'continuity',
     types: BOTH,
     builtin: true,
+    thinking: 'off',
+    confirm: true,
     label: 'Jatkuvuus',
     description: CONTINUITY_DESCRIPTION('Tarinakansioon'),
     instruction: 'Vertaa tekstiä taustatietoihin ja raportoi ristiriidat.'
@@ -149,25 +201,23 @@ const BUILTIN_CHECKS = Object.freeze([
 
 const DEFAULT_CHECK_IDS = Object.freeze({
   fiction: Object.freeze([
-    'avoid-words', 'long-sentences', 'typography-questions',
+    'avoid-words', 'long-sentences', 'typography-questions', 'name-variation',
     'quick', 'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback'
   ]),
   nonfiction: Object.freeze([
-    'avoid-words', 'long-sentences', 'typography-questions',
+    'avoid-words', 'long-sentences', 'typography-questions', 'name-variation',
     'quick', 'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback'
   ])
 });
 
 const QUICK_CHECK_ID = 'quick';
 
+const CONTINUITY_CHECK_ID = 'continuity';
+
 // What Analysoi luku leaves out of the default set of the project's type. The checks that work without a
-// model list their hits by themselves, and Pika-arvio is a command of its own. Jatkuvuus is left out until
-// the long-manuscript stage P5: sent as it is now (with reasoning), the model does not answer at all on a
-// chapter that has no contradictions (model trial P0, results 5.4: four runs of four ended at the answer
-// limit after three to four minutes), and that would be the usual case of every Analysoi luku. P5 sends
-// the check without reasoning and with one more rule; taking 'continuity' out of this list then puts it
-// into the set.
-const ANALYSIS_LEFT_OUT = Object.freeze([QUICK_CHECK_ID, 'continuity']);
+// model list their hits by themselves, and Pika-arvio is a command of its own. Jatkuvuus was left out until
+// the long-manuscript stage P5 sent it without reasoning; it is in the set now.
+const ANALYSIS_LEFT_OUT = Object.freeze([QUICK_CHECK_ID]);
 
 const GROUP_LABELS = Object.freeze({
   local: 'Ilman mallia',
@@ -282,6 +332,21 @@ function analysisChecks(projectType) {
     .filter(check => check && check.kind !== 'local' && !ANALYSIS_LEFT_OUT.includes(check.id));
 }
 
+/**
+ * Tarkista perusteellisesti: the same continuity check with reasoning on. It has the check's id and name,
+ * so its findings take the place of the check's open findings in the chapter; `thorough` tells the pass to
+ * send it with reasoning, without the rule that goes with the quick run and without its second look
+ * (reviewPass.js).
+ * @param {object} check the continuity check
+ * @returns {object|null} null for any other check
+ */
+function thoroughCheck(check) {
+  if (!check || check.kind !== 'continuity') return null;
+  // Nor the second look of the quick run: with reasoning the model has thought before its first word
+  const { thinking, confirm, ...rest } = check;
+  return Object.freeze({ ...rest, thorough: true });
+}
+
 /** A built-in check or one of the author's own, by id; null when there is none. */
 function findCheck(id, customChecks = []) {
   if (typeof id !== 'string' || !id) return null;
@@ -289,14 +354,15 @@ function findCheck(id, customChecks = []) {
 }
 
 /**
- * The line under the picker. The continuity check names the folder as the
- * project calls it; an own check shows the beginning of its instruction.
+ * The line under the picker. The continuity check and Nimen kirjoitusasu name the folder and
+ * the people as the project calls them; an own check shows the beginning of its instruction.
  */
 function describeCheck(check, folderName = 'Tarinakansio') {
   if (!check) return '';
   if (check.kind === 'continuity') {
     return CONTINUITY_DESCRIPTION(folderName === 'Käsikirjoituksen kansio' ? 'Käsikirjoituksen kansioon' : 'Tarinakansioon');
   }
+  if (check.id === 'name-variation') return NAME_DESCRIPTION(folderName === 'Käsikirjoituksen kansio');
   if (check.builtin === false) return shortInstruction(check.instruction);
   return asText(check.description);
 }
@@ -366,7 +432,12 @@ module.exports = {
   BUILTIN_CHECKS,
   DEFAULT_CHECK_IDS,
   QUICK_CHECK_ID,
+  CONTINUITY_CHECK_ID,
   ANALYSIS_LEFT_OUT,
+  THOROUGH_TEXT,
+  BOOK_TEXT,
+  continuityBasisHint,
+  thoroughCheck,
   GROUP_LABELS,
   CUSTOM_LIMITS,
   checksFor,

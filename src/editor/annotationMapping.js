@@ -36,9 +36,12 @@
  * mapper says where an entry's passage went and which parts of the text the update wrote; whether the
  * passage still reads the entry's quote is decided by reanchorLedger of src/services/story/ledger.js:
  * an entry whose quote was changed or deleted loses its place and is shown as "Lähde muuttunut" (the
- * same words elsewhere in the chapter are another passage), and it has the place again when an update
- * writes the words back. An undo or a redo hands over the entries as they stood on the text it puts
- * back (`restoreLedger`, as `restore` does for the margin marks).
+ * same words elsewhere in the chapter are another passage). It remembers where its passage stood, and
+ * that place is carried through every later update by the same mapper (a passage deleted whole leaves a
+ * point, which stays where the passage stood: what is typed there comes after it); the entry has a place
+ * again when an update writes the words back there, or writes the whole quote in one piece (a paste, a
+ * move), never when the words are only completed by typing somewhere else. An undo or a redo hands over the entries as
+ * they stood on the text it puts back (`restoreLedger`, as `restore` does for the margin marks).
  *
  * Pure functions, no DOM, nothing from @codemirror (test/editor/annotationMapping.test.js).
  */
@@ -216,7 +219,8 @@ function followLedger(before, chapter, edit) {
   if (from === to) return chapter;
 
   // The entries that have a place, as ranges for the mapper. One without a place is looked for among the
-  // words the update wrote, so the update is read word by word for it too
+  // words the update wrote (at the place it remembers, or the whole quote in one piece), so the update is
+  // read word by word for it too: one range from the first to the last difference would read as one piece
   const ranges = [];
   let loose = false;
   for (const entry of entries) {
@@ -234,11 +238,14 @@ function followLedger(before, chapter, edit) {
     ? edit.changes
     : scriptBetween(from, to, (map) => loose || ranges.some(range => map.touchesRange(range.position, range.position + range.length)));
   const { mapPos } = makeMapper(changes);
-  // The mapper says where each passage went and which parts of the text the update wrote; whether a passage
-  // still reads its entry's quote, and whether written words are an entry's own, is the ledger's rule
+  // The mapper says where each passage (and each remembered place) went and which parts of the text the update
+  // wrote; whether a passage still reads its entry's quote, and whether written words are an entry's own, is
+  // the ledger's rule (reanchorLedger)
   const moved = reanchorLedger(chapter, to, {
     locateQuote,
     mapRange: (start, end) => mapRange(start, end, mapPos),
+    // The place of a passage deleted whole is a point that stays put: what is typed there comes after it
+    mapPoint: (at) => mapPos(at, -1),
     changed: writtenParts(changes),
     // An undo or a redo: the entries as they stood on the text being put back
     noted: notedBy(edit, 'restoreLedger')

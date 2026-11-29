@@ -903,8 +903,10 @@ describe('budget', () => {
     expect(built.budgetTokens).toBe(45);
     expect(built.overBudget).toBe(true);
 
+    // The summaries go before the entries of Jatkuvuuskirja (stage P5): the entries are more exact
     expect(DROP_ORDER).toEqual([
-      'summaries', 'chapterSummary', 'after', 'codexMentioned', 'before', 'codexAlways', 'codexManual', 'names', 'avoid', 'brief', 'style'
+      'summaries', 'chapterSummary', 'ledgerState', 'ledgerOpen', 'after', 'codexMentioned', 'ledger', 'before',
+      'codexAlways', 'codexManual', 'names', 'avoid', 'brief', 'style'
     ]);
   });
 
@@ -1432,7 +1434,7 @@ describe('parts and describeParts', () => {
 
   test('the module exports what the contract lists and nothing that moved elsewhere', () => {
     expect(Object.keys(contextBuilder).sort()).toEqual([
-      'DROP_ORDER', 'LANGUAGE_RULES', 'MENTION_DETECTION', 'MESSAGES', 'TASK_PROFILES', 'UNCALIBRATED_MARGIN',
+      'DROP_ORDER', 'LANGUAGE_RULES', 'LEDGER_PARTS', 'MENTION_DETECTION', 'MESSAGES', 'TASK_PROFILES', 'UNCALIBRATED_MARGIN',
       'buildContext', 'chaptersInOrder', 'describeParts', 'headLines', 'isChapterBlocked', 'normalizeContextFields',
       'readSummary', 'stripTodos', 'tailLines'
     ]);
@@ -1626,5 +1628,307 @@ describe('chapters under a chapter are read by id (the tree helpers of chapterTi
     expect(built.blocked).toBeNull();
     expect(built.messages[0].content).toContain('<valinta>\nLippaassa\n</valinta>');
     expect(buildContext({ task: 'edit', project, chapterId: 'c1b' }).blocked).toBe('noAI');
+  });
+});
+
+// Long-manuscript stage P5: the confirmed entries of Jatkuvuuskirja as parts of a request. `ledger` is what a
+// continuity check is compared with (each line with a short id), `ledgerState` the latest Tila and Fakta entries
+// of the subjects the working text names, `ledgerOpen` the open promises. All three come from the chapters before
+// the one worked on, and a chapter marked "Ei tekoälylle" gives nothing.
+describe('the entries of Jatkuvuuskirja in a request (stage P5)', () => {
+  const { createEntry } = require('../../src/services/story/ledger');
+  const NOW = '2026-11-28T10:00:00.000Z';
+  const entry = (id, kind, subject, subjectId, text, quote, extra = {}) => createEntry(
+    { kind, subject, subjectId, text, quote, from: quote ? 0 : null, to: quote ? quote.length : null, ...extra },
+    { id, source: 'author', status: 'confirmed', now: NOW, ...(extra.meta || {}) }
+  );
+  const CODEX = [
+    { id: 'cx-marketta', type: 'hahmo', name: 'Marketta Lind', aliases: ['Marketta', 'Marketa'], exclude: [], description: 'Pekan täti.', notes: '', state: 'mentioned' },
+    { id: 'cx-pekka', type: 'hahmo', name: 'Pekka Aaltonen', aliases: ['Pekka', 'Peka'], exclude: [], description: 'Kirvesmies.', notes: '', state: 'never' },
+    { id: 'cx-anna', type: 'hahmo', name: 'Anna Virta', aliases: ['Anna'], exclude: [], description: 'Kirjastonhoitaja.', notes: '', state: 'mentioned' }
+  ];
+  const book = (overrides = {}) => ({
+    language: 'fi',
+    codex: CODEX,
+    structure: [
+      {
+        id: 'l1', title: 'Avain', content: 'Ensimmäinen luku.', synopsis: 'Marketta pyytää Pekkaa hakemaan kirjeet.',
+        ledger: [
+          entry('e-age', 'fact', 'Marketta Lind', 'cx-marketta', 'Marketta on 71-vuotias.', 'Hän oli täyttänyt keväällä seitsemänkymmentäyksi'),
+          entry('e-eyes', 'fact', 'Marketta Lind', 'cx-marketta', 'Marketalla on harmaat silmät.', 'harmaat silmät olivat yhtä terävät'),
+          entry('e-day', 'time', 'Pekka Aaltonen', 'cx-pekka', 'Pekka käy Marketan luona tiistaina.', 'tiistaiaamuna'),
+          entry('e-promise', 'promise', 'Pekka Aaltonen', 'cx-pekka', 'Pekka lupaa, ettei lue kirjeitä.', '– En lue niitä, Pekka sanoi.'),
+          entry('e-proposed', 'fact', 'Marketta Lind', 'cx-marketta', 'Ehdotettu, ei vahvistettu.', 'kuistilla', { meta: { source: 'model', status: 'proposed' } }),
+          entry('e-rejected', 'fact', 'Marketta Lind', 'cx-marketta', 'Hylätty kirjaus.', 'keppiinsä', { meta: { status: 'rejected' } })
+        ]
+      },
+      {
+        id: 'l2', title: 'Salainen', content: 'Toinen luku.', noAI: true,
+        ledger: [
+          entry('e-secret', 'fact', 'Marketta Lind', 'cx-marketta', 'SALAINEN KIRJAUS.', 'SALAINEN LAINAUS'),
+          entry('e-secret-promise', 'promise', 'Anna Virta', 'cx-anna', 'SALAINEN LUPAUS.', 'SALAINEN LUPAUSLAINAUS')
+        ]
+      },
+      {
+        id: 'l3', title: 'Kirjasto', content: 'Kolmas luku.',
+        ledger: [
+          entry('e-key', 'state', 'Anna Virta', 'cx-anna', 'Avain on Annan kaulassa.', 'Anna pujotti avaimen kaulaansa'),
+          entry('e-own', 'fact', 'Marketta Lind', 'cx-marketta', 'Marketta asuu Myllytiellä.', ''),
+          entry('e-resolved', 'promise', 'Anna Virta', 'cx-anna', 'Anna lupaa tulla mukaan.', 'Minä tulen mukaan', { resolved: true, resolvedIn: 'l3' }),
+          entry('e-open', 'promise', 'Risto Harju', null, 'Risto lupaa lainata venettä.', 'Saat veneen kahdeksaksi')
+        ]
+      },
+      { id: 'l4', title: 'Paluu', content: 'Marketta katsoi Annaa sinisillä silmillään. Avain oli pöydällä.' },
+      { id: 'l5', title: 'Myöhemmin', content: 'Viides luku.', ledger: [entry('e-later', 'promise', 'Marketta Lind', 'cx-marketta', 'Marketta lupaa kertoa kaiken.', 'Kerron kaiken')] }
+    ],
+    ...overrides
+  });
+  const budget = { promptBudgetChars: 60000, charsPerToken: 3, calibrated: true };
+  const continuity = (extra = {}) => buildContext({
+    task: { id: 'review', role: 'Rooli.', rules: [], instruction: 'Tarkistus: Jatkuvuus', payloadTag: 'teksti', payloadLabel: 'tarkistettava teksti',
+      parts: ['codexAlways', 'codexMentioned', 'summaries', 'ledger', 'ledgerState', 'ledgerOpen'], payload: book().structure[3].content, ...(extra.task || {}) },
+    project: extra.project || book(), chapterId: 'l4', budget, exclude: extra.exclude || []
+  });
+  const part = (built, id) => built.parts.find(item => item.id === id);
+  const userOf = (built) => built.messages[0].content;
+
+  test('the continuity check gets one block: the entries of the named subjects and every Aika entry, a line and an id each', () => {
+    const built = continuity();
+    const text = userOf(built);
+    const blockText = /<jatkuvuuskirja>\n([\s\S]*?)\n<\/jatkuvuuskirja>/.exec(text)[1];
+    expect(blockText.split('\n')).toEqual([
+      'K1 | Luku 1 | Fakta | Marketta Lind | Marketta on 71-vuotias. | ”Hän oli täyttänyt keväällä seitsemänkymmentäyksi”',
+      'K2 | Luku 1 | Fakta | Marketta Lind | Marketalla on harmaat silmät. | ”harmaat silmät olivat yhtä terävät”',
+      'K3 | Luku 1 | Aika | Pekka Aaltonen | Pekka käy Marketan luona tiistaina. | ”tiistaiaamuna”',
+      'K4 | Luku 3 | Tila | Anna Virta | Avain on Annan kaulassa. | ”Anna pujotti avaimen kaulaansa”',
+      // A promise that is marked Lunastettu is an entry of its subject like any other, and says what it is
+      'K5 | Luku 3 | Lupaus (lunastettu) | Anna Virta | Anna lupaa tulla mukaan. | ”Minä tulen mukaan”',
+      // An entry without a quote counts like any confirmed entry
+      'K6 | Luku 3 | Fakta | Marketta Lind | Marketta asuu Myllytiellä. | –',
+      // The open promises the block did not hold yet, the newest first, with ids that go on
+      'K7 | Luku 3 | Lupaus | Risto Harju | Risto lupaa lainata venettä. | ”Saat veneen kahdeksaksi”',
+      'K8 | Luku 1 | Lupaus | Pekka Aaltonen | Pekka lupaa, ettei lue kirjeitä. | ”– En lue niitä, Pekka sanoi.”'
+    ]);
+    // One block for the three parts, before the text that is checked
+    expect(text.match(/<jatkuvuuskirja>/g)).toHaveLength(1);
+    expect(text).not.toContain('<jatkuvuuskirja_tila>');
+    expect(text).not.toContain('<avoimet_lupaukset>');
+    expect(text.indexOf('<jatkuvuuskirja>')).toBeLessThan(text.indexOf('<teksti>'));
+    expect(built.system).not.toContain('K1 |');
+  });
+
+  test('nothing of a chapter marked Ei tekoälylle, of a later chapter, or of an entry that is not confirmed is sent', () => {
+    const built = continuity();
+    const all = built.system + userOf(built);
+    expect(all).not.toContain('SALAINEN');
+    expect(all).not.toContain('Kerron kaiken');
+    expect(all).not.toContain('Ehdotettu, ei vahvistettu');
+    expect(all).not.toContain('Hylätty kirjaus');
+  });
+
+  test('each part is listed with its entries: their short ids, their own ids and chapters, their quotes', () => {
+    const built = continuity();
+    expect(part(built, 'ledger')).toMatchObject({ label: 'Jatkuvuuskirja: aiemmat kirjaukset', where: 'user', state: 'sent', locked: false });
+    expect(part(built, 'ledger').items.map(item => [item.ledger.key, item.ledger.id, item.ledger.chapterId, item.ledger.number])).toEqual([
+      ['K1', 'e-age', 'l1', 1], ['K2', 'e-eyes', 'l1', 1], ['K3', 'e-day', 'l1', 1], ['K4', 'e-key', 'l3', 3], ['K5', 'e-resolved', 'l3', 3],
+      ['K6', 'e-own', 'l3', 3]
+    ]);
+    expect(part(built, 'ledger').items[0].ledger).toMatchObject({ quote: 'Hän oli täyttänyt keväällä seitsemänkymmentäyksi', located: true, title: 'Avain' });
+    // What a finding's note calls the entry in place of its short id
+    expect(part(built, 'ledger').items.map(item => item.ledger.name).slice(0, 4)).toEqual([
+      'Luku 1 · Fakta · Marketta Lind', 'Luku 1 · Fakta · Marketta Lind', 'Luku 1 · Aika · Pekka Aaltonen', 'Luku 3 · Tila · Anna Virta'
+    ]);
+    expect(part(built, 'ledger').items[5].ledger).toMatchObject({ quote: '', located: false });
+    // What the first part carries is not repeated: the state of the named subjects is all there already
+    expect(part(built, 'ledgerState')).toBeUndefined();
+    expect(part(built, 'ledgerOpen')).toMatchObject({ label: 'Jatkuvuuskirja: avoimet lupaukset', state: 'sent' });
+    // A promise marked Lunastettu is not among the open ones
+    expect(part(built, 'ledgerOpen').items.map(item => [item.ledger.key, item.ledger.id])).toEqual([['K7', 'e-open'], ['K8', 'e-promise']]);
+    expect(part(built, 'ledger').text).toBe(part(built, 'ledger').items.map(item => item.text).join('\n'));
+    expect(describeParts(built).line).toContain('Jatkuvuuskirja ' + String(part(built, 'ledger').chars + part(built, 'ledgerOpen').chars).replace(/(\d)(?=(\d{3})+$)/g, `$1${NBSP}`));
+  });
+
+  test('a part the author switched off is not sent, and what it held moves to no other part\'s place by itself', () => {
+    const built = continuity({ exclude: ['ledger'] });
+    expect(part(built, 'ledger')).toMatchObject({ state: 'excluded', text: '' });
+    expect(part(built, 'ledger').fullChars).toBeGreaterThan(0);
+    // The state of the named subjects is then told by its own part: the latest three of each, in reading order
+    expect(part(built, 'ledgerState').items.map(item => item.ledger.id)).toEqual(['e-age', 'e-eyes', 'e-key', 'e-own']);
+    expect(part(built, 'ledgerState').items.map(item => item.ledger.key)).toEqual(['K1', 'K2', 'K3', 'K4']);
+    expect(userOf(built)).not.toContain('tiistaiaamuna');
+
+    const none = continuity({ exclude: ['ledger', 'ledgerState', 'ledgerOpen'] });
+    expect(userOf(none)).not.toContain('<jatkuvuuskirja>');
+    expect(['ledger', 'ledgerState', 'ledgerOpen'].map(id => part(none, id).state)).toEqual(['excluded', 'excluded', 'excluded']);
+  });
+
+  test('writing at the cursor gets the two context parts as blocks of their own, without ids', () => {
+    const project = book();
+    const content = project.structure[3].content;
+    const built = buildContext({ task: 'write', project, chapterId: 'l4', cursor: content.length, budget });
+    const text = userOf(built);
+    expect(text).toContain([
+      '<jatkuvuuskirja_tila>',
+      'Luku 1 | Fakta | Marketta Lind | Marketta on 71-vuotias. | ”Hän oli täyttänyt keväällä seitsemänkymmentäyksi”',
+      'Luku 1 | Fakta | Marketta Lind | Marketalla on harmaat silmät. | ”harmaat silmät olivat yhtä terävät”',
+      'Luku 3 | Tila | Anna Virta | Avain on Annan kaulassa. | ”Anna pujotti avaimen kaulaansa”',
+      'Luku 3 | Fakta | Marketta Lind | Marketta asuu Myllytiellä. | –',
+      '</jatkuvuuskirja_tila>'
+    ].join('\n'));
+    expect(text).toContain([
+      '<avoimet_lupaukset>',
+      'Luku 3 | Lupaus | Risto Harju | Risto lupaa lainata venettä. | ”Saat veneen kahdeksaksi”',
+      'Luku 1 | Lupaus | Pekka Aaltonen | Pekka lupaa, ettei lue kirjeitä. | ”– En lue niitä, Pekka sanoi.”',
+      '</avoimet_lupaukset>'
+    ].join('\n'));
+    expect(text).not.toContain('<jatkuvuuskirja>');
+    expect(text).not.toContain('SALAINEN');
+    // Before the text the new words continue from
+    expect(text.indexOf('<avoimet_lupaukset>')).toBeLessThan(text.indexOf('<edeltava_teksti>'));
+    expect(TASK_PROFILES.write.parts).toEqual(expect.arrayContaining(['ledgerState', 'ledgerOpen']));
+    expect(TASK_PROFILES.write.parts).not.toContain('ledger');
+    expect(part(built, 'ledgerState')).toMatchObject({ label: 'Jatkuvuuskirja: mainittujen tila', state: 'sent' });
+    expect(part(built, 'ledgerState').items[0].ledger.key).toBeNull();
+  });
+
+  // Review of stage P5, C-03: a promise marked Lunastettu in a later chapter was told as resolved to every
+  // request, also about the chapters before that one
+  test('a promise resolved in a later chapter is open in a request about a chapter before it', () => {
+    const project = {
+      language: 'fi',
+      codex: CODEX,
+      structure: [
+        { id: 'c1', title: 'Avain', content: 'Ensimmäinen luku.', ledger: [
+          entry('p-kept', 'promise', 'Pekka', 'cx-pekka', 'Pekka lupaa olla lukematta kirjeitä.', '– En lue niitä.', { resolved: true, resolvedIn: 'c4' }),
+          entry('p-open', 'promise', 'Anna Virta', 'cx-anna', 'Anna lupaa tulla mukaan.', 'Minä tulen mukaan')
+        ] },
+        { id: 'c2', title: 'Kirjasto', content: 'Pekka luki kirjeen. Anna katsoi.' },
+        { id: 'c3', title: 'Saari', content: 'Pekka souti.' },
+        { id: 'c4', title: 'Paluu', content: 'Pekka antoi kirjeet avaamatta.' },
+        { id: 'c5', title: 'Jälkeen', content: 'Pekka nukkui.' }
+      ]
+    };
+    const check = (chapterId) => userOf(buildContext({
+      task: { id: 'review', role: 'Rooli.', rules: [], instruction: 'Tarkistus: Jatkuvuus', payloadTag: 'teksti', payloadLabel: 'tarkistettava teksti',
+        parts: ['codexAlways', 'codexMentioned', 'summaries', 'ledger', 'ledgerState', 'ledgerOpen'], payload: project.structure.find(ch => ch.id === chapterId).content },
+      project, chapterId, budget
+    }));
+    expect(check('c2')).toContain('| Luku 1 | Lupaus | Pekka | Pekka lupaa olla lukematta kirjeitä. |');
+    expect(check('c2')).not.toContain('lunastettu');
+    // In the chapter it is resolved in the promise is still what the text is held against; after it, it is resolved
+    expect(check('c4')).toContain('| Luku 1 | Lupaus | Pekka | Pekka lupaa olla lukematta kirjeitä. |');
+    expect(check('c5')).toContain('| Luku 1 | Lupaus (lunastettu) | Pekka | Pekka lupaa olla lukematta kirjeitä. |');
+
+    const write = (chapterId) => {
+      const content = project.structure.find(ch => ch.id === chapterId).content;
+      return buildContext({ task: 'write', project, chapterId, cursor: content.length, budget });
+    };
+    expect(part(write('c2'), 'ledgerOpen').items.map(item => item.ledger.id)).toEqual(['p-open', 'p-kept']);
+    expect(userOf(write('c2'))).toContain('Luku 1 | Lupaus | Pekka | Pekka lupaa olla lukematta kirjeitä. | ”– En lue niitä.”');
+    expect(part(write('c4'), 'ledgerOpen').items.map(item => item.ledger.id)).toEqual(['p-open', 'p-kept']);
+    expect(part(write('c5'), 'ledgerOpen').items.map(item => item.ledger.id)).toEqual(['p-open']);
+  });
+
+  // Review of stage P5, C-04: an entry whose subject has no Tarinakansio link went to the continuity check and
+  // never to writing at the cursor
+  test('the state of a subject without a Tarinakansio link is sent when the working text names it', () => {
+    const project = {
+      language: 'fi',
+      structure: [
+        { id: 'c1', title: 'Tori', content: 'Ensimmäinen luku.', ledger: [
+          entry('r-state', 'state', 'Risto Harju', null, 'Ristolla on käsi kantositeessä.', 'käsi kantositeessä'),
+          entry('m-state', 'state', 'Maija', null, 'Maija on matkoilla.', 'Maija lähti')
+        ] },
+        { id: 'c2', title: 'Satama', content: 'Risto Harju seisoi torilla. Pekka katsoi.' }
+      ]
+    };
+    const content = project.structure[1].content;
+    const built = buildContext({ task: 'write', project, chapterId: 'c2', cursor: content.length, budget });
+    expect(part(built, 'ledgerState').items.map(item => item.ledger.id)).toEqual(['r-state']);
+    expect(userOf(built)).toContain('<jatkuvuuskirja_tila>\nLuku 1 | Tila | Risto Harju | Ristolla on käsi kantositeessä. | ”käsi kantositeessä”\n</jatkuvuuskirja_tila>');
+    expect(userOf(built)).not.toContain('Maija on matkoilla');
+    // Nothing when the working text does not name him; an inflected name is the name (the rule of mentions)
+    const silent = { ...project, structure: [project.structure[0], { ...project.structure[1], content: 'Pekka huusi. Ei vastausta.' }] };
+    expect(part(buildContext({ task: 'write', project: silent, chapterId: 'c2', cursor: 26, budget }), 'ledgerState')).toBeUndefined();
+    const named = { ...project, structure: [project.structure[0], { ...project.structure[1], content: 'Risto Harjun vene oli poissa.' }] };
+    expect(part(buildContext({ task: 'write', project: named, chapterId: 'c2', cursor: 29, budget }), 'ledgerState').items.map(item => item.ledger.id)).toEqual(['r-state']);
+  });
+
+  test('a subject is named by any of its forms; the state of one the text does not name is left out', () => {
+    const project = book();
+    project.structure[3] = { ...project.structure[3], content: 'Annalle se oli helppoa.' };
+    const built = buildContext({ task: 'write', project, chapterId: 'l4', cursor: 23, budget });
+    expect(part(built, 'ledgerState').items.map(item => item.ledger.id)).toEqual(['e-key']);
+  });
+
+  test('at most three entries of a subject and ten open promises; over a part\'s limit the oldest give way and the part says so', () => {
+    const many = book();
+    many.structure[0] = {
+      ...many.structure[0],
+      ledger: Array.from({ length: 5 }, (_unused, i) => entry(`f${i}`, 'fact', 'Marketta Lind', 'cx-marketta', `Fakta ${i + 1}.`, `lainaus ${i + 1}`))
+        .concat(Array.from({ length: 12 }, (_unused, i) => entry(`p${i}`, 'promise', 'Kylä', null, `Lupaus ${i + 1}.`, `lupauslainaus ${i + 1}`)))
+    };
+    many.structure[2] = { ...many.structure[2], ledger: [] };
+    const content = many.structure[3].content;
+    const built = buildContext({ task: 'write', project: many, chapterId: 'l4', cursor: content.length, budget });
+    expect(part(built, 'ledgerState').items.map(item => item.ledger.id)).toEqual(['f2', 'f3', 'f4']);
+    expect(part(built, 'ledgerOpen').items).toHaveLength(10);
+    expect(part(built, 'ledgerOpen').items[0].ledger.id).toBe('p11');
+
+    const tight = buildContext({ task: { id: 'write', limits: { ledgerState: 60, ledgerOpen: 120 } }, project: many, chapterId: 'l4', cursor: content.length, budget });
+    expect(part(tight, 'ledgerState').items.map(item => item.ledger.id)).toEqual(['f4']);
+    expect(part(tight, 'ledgerState').state).toBe('cut');
+    expect(part(tight, 'ledgerOpen').items.map(item => item.ledger.id)).toEqual(['p11', 'p10']);
+    expect(describeParts(tight).dropped).toContain('Jatkuvuuskirja: mainittujen tila (osa)');
+  });
+
+  test('when the room runs out the summaries go first, then the context parts, and the entries a check is compared with later', () => {
+    const at = (chars) => buildContext({
+      task: { id: 'review', role: 'Rooli.', rules: [], instruction: 'Tarkistus: Jatkuvuus', payloadTag: 'teksti', payloadLabel: 'tarkistettava teksti',
+        parts: ['codexAlways', 'codexMentioned', 'summaries', 'ledger', 'ledgerState', 'ledgerOpen'], payload: book().structure[3].content },
+      project: book(), chapterId: 'l4', budget: { promptBudgetChars: chars, charsPerToken: 3, calibrated: true }
+    });
+    const whole = at(60000);
+    expect(whole.dropped).toEqual([]);
+    // The room shrinks a character at a time: the order in which the parts first give way
+    const order = [];
+    let firstCut = null;
+    for (let chars = whole.totalChars; chars > 0; chars--) {
+      const built = at(chars);
+      if (built.overBudget) break;
+      for (const id of built.dropped) if (!order.includes(id)) order.push(id);
+      if (!firstCut && part(built, 'ledger').state === 'cut') firstCut = built;
+    }
+    expect(order).toEqual(['summaries', 'ledgerOpen', 'codexMentioned', 'ledger']);
+    // The oldest entry of the list gives way first, and the ids of the others stay as they were
+    expect(part(firstCut, 'ledger').items[0].ledger.key).toBe('K2');
+    expect(firstCut.messages[0].content).not.toContain('K1 |');
+    expect(firstCut.messages[0].content).toContain('K2 | Luku 1 | Fakta | Marketta Lind | Marketalla on harmaat silmät.');
+  });
+
+  test('the limit of the check\'s list is the task\'s own: over it the oldest entries are left out and the part says so', () => {
+    const lines = (limit) => part(continuity({ task: { limits: { summaries: 6000, ledger: limit } } }), 'ledger');
+    expect(lines(16000).items).toHaveLength(6);
+    expect(lines(16000).state).toBe('sent');
+    const tight = lines(260);
+    // The newest that fit, in reading order, with ids that start from one
+    expect(tight.items.map(item => [item.ledger.key, item.ledger.id])).toEqual([['K1', 'e-resolved'], ['K2', 'e-own']]);
+    expect(tight.state).toBe('cut');
+    expect(describeParts(continuity({ task: { limits: { summaries: 6000, ledger: 260 } } })).dropped).toContain('Jatkuvuuskirja: aiemmat kirjaukset (osa)');
+  });
+
+  test('a project without entries, an old file and a first chapter add nothing; the task profiles that do not ask get nothing', () => {
+    const plain = book();
+    plain.structure = plain.structure.map(({ ledger, ...chapter }) => chapter);
+    const built = continuity({ project: plain });
+    expect(built.parts.some(item => /^ledger/.test(item.id))).toBe(false);
+    expect(userOf(built)).not.toContain('jatkuvuuskirja');
+    const first = buildContext({ task: 'write', project: book(), chapterId: 'l1', cursor: 0, budget });
+    expect(first.parts.some(item => /^ledger/.test(item.id))).toBe(false);
+    const edit = buildContext({ task: 'edit', project: book(), chapterId: 'l4', selection: { start: 0, end: 8 }, budget });
+    expect(edit.parts.some(item => /^ledger/.test(item.id))).toBe(false);
+    for (const id of ['edit', 'proofread', 'review', 'summary', 'ledger', 'threads', 'custom']) {
+      expect(TASK_PROFILES[id].parts.some(name => /^ledger/.test(name))).toBe(false);
+    }
   });
 });

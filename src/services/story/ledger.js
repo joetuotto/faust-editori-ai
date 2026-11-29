@@ -13,8 +13,14 @@
  * reanchorLedger with the mapped place and the parts the change wrote). An
  * entry whose passage was changed or deleted loses its place, keeps its
  * status and is shown as "Lähde muuttunut", also when the same words stand
- * elsewhere in the chapter: that is another passage. When a change writes
- * the words back (an undo, a paste, the missing letter), so does the place.
+ * elsewhere in the chapter: that is another passage. It remembers where its
+ * passage stood (wasFrom, wasTo: optional, carried through later changes
+ * like a place), and it has a place again only when an undo or a redo puts
+ * its text back, when a change writes at the remembered place and the words
+ * stand there again (the missing letter, a typed word deleted), when one
+ * change writes the whole quote in one piece (a cut and a paste, a passage
+ * moved), or when the author gives it one in Muokkaa. Words completed by
+ * typing somewhere else are never its passage.
  *
  * Who an entry is about is the name as it was written. The link to a
  * Tarinakansio entry (subjectId) comes only from the app's own name matching,
@@ -76,6 +82,8 @@ const asText = (value) => (typeof value === 'string' ? value : '');
 const textOrNull = (value) => (typeof value === 'string' && value !== '' ? value : null);
 const oneLine = (value, max) => asText(value).replace(/\s+/g, ' ').trim().slice(0, max);
 const isRange = (from, to) => Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from;
+// A place in a text that may be empty: where a deleted passage stood
+const isPlace = (from, to) => Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to >= from;
 
 let idCounter = 0;
 function nextId() {
@@ -99,8 +107,12 @@ function shaped(given, base) {
   const quote = asText(given.quote);
   const located = quote !== '' && given.located !== false && isRange(given.from, given.to);
   const resolved = kind === 'promise' && given.resolved === true;
+  // Where the passage of an entry without a place stood (reanchorEntry). Optional: an old file has neither field
+  const { wasFrom, wasTo, ...rest } = base;
+  const was = !located && quote !== '' && isPlace(given.wasFrom, given.wasTo) ? { wasFrom: given.wasFrom, wasTo: given.wasTo } : null;
   return {
-    ...base,
+    ...rest,
+    ...was,
     kind,
     subject: oneLine(given.subject, LEDGER.SUBJECT_MAX_CHARS),
     subjectId: textOrNull(given.subjectId),
@@ -254,15 +266,30 @@ function resolvePromise(ledger, id, chapterId) {
 
 const isFirm = (hit) => !!hit && (hit.method === 'exact' || hit.method === 'normalized');
 
+const remembers = (entry) => 'wasFrom' in entry || 'wasTo' in entry;
+
+// An entry that has its place remembers no other
 function placed(entry, from, to, quote) {
-  if (entry.located === true && entry.from === from && entry.to === to && entry.quote === quote) return entry;
-  return { ...entry, quote, from, to, located: true };
+  if (entry.located === true && entry.from === from && entry.to === to && entry.quote === quote && !remembers(entry)) return entry;
+  const { wasFrom, wasTo, ...rest } = entry;
+  return { ...rest, quote, from, to, located: true };
 }
 
-// Status and the quote stay: the words may come back
-function unplaced(entry) {
-  if (entry.located !== true && entry.from == null && entry.to == null) return entry;
-  return { ...entry, from: null, to: null, located: false };
+/** Where the passage of an entry without a place stood, as the entry remembers it; null when it remembers none. */
+function rememberedPlace(entry) {
+  return isRecord(entry) && entry.located !== true && isPlace(entry.wasFrom, entry.wasTo)
+    ? { from: entry.wasFrom, to: entry.wasTo }
+    : null;
+}
+
+// Status and the quote stay: the words may come back. `was`: where the passage stands in the text now (what
+// is left of it), which the entry remembers; null when nothing is known of it
+function unplaced(entry, was) {
+  const same = entry.located !== true && entry.from == null && entry.to == null
+    && (was ? entry.wasFrom === was.from && entry.wasTo === was.to : !remembers(entry));
+  if (same) return entry;
+  const { wasFrom, wasTo, ...rest } = entry;
+  return { ...rest, from: null, to: null, located: false, ...(was ? { wasFrom: was.from, wasTo: was.to } : null) };
 }
 
 /**
@@ -346,29 +373,57 @@ function firmHits(text, quote, from, to, locate) {
 }
 
 /**
- * The place of an entry after an update of the text, when the mapped place no longer reads its quote. The
- * entry takes only words the update itself wrote (`changed`): its passage moved in one step, or its words
- * came back (an undo, a paste, the last letter typed again). The same words standing elsewhere in the
- * chapter from before are another passage and are never taken: an entry whose own passage was edited
- * loses its place, however many times its words stand in the text. Looked for as written first, then with
- * quotation marks, dashes, spaces and case folded, around the mapped place and the changed parts only.
+ * The place of an entry after an update of the text, when the place it had no longer reads its quote, or when
+ * it had none. The same words standing in the chapter from before are another passage and are never taken,
+ * and neither are words the update only completed somewhere else (the last letter of the quote typed at the
+ * chapter's end). The entry takes a passage that reads its quote, as written or with quotation marks, dashes,
+ * spaces and case folded, only when
+ *  - the update wrote at the entry's own place and the words stand there (`near`: where the update left the
+ *    passage of an entry that had its place, or the place an entry without one remembers, carried through the
+ *    update): a dash changed inside the passage, the missing letter typed back, a typed word deleted again.
+ *    "There" is: sharing text with what is left of the passage, or, when nothing is left of it, beginning at
+ *    the point where it stood. Words that end up beside the place, or after other text typed at it, are not
+ *    there (review of stage P5, C-01); or
+ *  - the update wrote the whole quote in one piece, anywhere: a cut and a paste, a passage moved in one step.
+ * An update that wrote the words in several places gives the place to none of them: which one is the entry's
+ * cannot be told.
+ * @param {string} text the text the update wrote
+ * @param {string} quote
+ * @param {{from: number, to: number}|null} near
+ * @param {{changed?: Array<{from: number, to: number}>, locateQuote?: Function}} deps changed: the parts of
+ *   `text` the update wrote; a deletion is an empty part at its place
+ * @param {boolean} own true when `near` is the place the entry had before this update
  * @returns {{from: number, to: number}|null}
  */
-function broughtPlace(text, quote, hint, deps) {
+function broughtPlace(text, quote, near, deps, own) {
   const parts = Array.isArray(deps.changed) ? deps.changed.filter(isPart) : null;
   const wrote = parts ? (from, to) => parts.some(part => overlap(part.from, part.to, from, to)) : null;
+  // What the update wrote in one piece: parts that touch each other are one piece
+  const pieces = parts ? joined(parts) : [];
+  const inOnePiece = (from, to) => pieces.some(piece => piece.from <= from && to <= piece.to);
+  // At the entry's own place. What is left of the passage (or what was written into it) is a range: the words
+  // share text with it; words that only stand against its edge were typed beside it, not at it. A passage
+  // deleted whole is a point, which stays where the passage stood (reanchorEntry): the words begin there, with
+  // nothing but spaces and marks between (a selection that took the space before the passage with it). Text
+  // typed at that spot first and the words after it are words typed somewhere else.
+  const atOwnPlace = (from, to) => {
+    if (!near) return false;
+    if (near.to > near.from) return from < near.to && to > near.from;
+    return from >= near.from && to > near.from && !WORD.test(text.slice(near.from, from));
+  };
+  const takes = (from, to) => atOwnPlace(from, to) || inOnePiece(from, to);
 
   if (wrote && parts.length > 0) {
     const fresh = placesOf(text, quote).filter(at => wrote(at, at + quote.length));
-    if (fresh.length === 1) return { from: fresh[0], to: fresh[0] + quote.length };
     // The update wrote the words in several places: which one is the entry's cannot be told
     if (fresh.length > 1) return null;
+    if (fresh.length === 1) return takes(fresh[0], fresh[0] + quote.length) ? { from: fresh[0], to: fresh[0] + quote.length } : null;
   }
-  if (typeof deps.locateQuote !== 'function') return null;
+  // Without the parts nothing says what the update wrote: only an entry that had its place is looked for, at that place
+  if (typeof deps.locateQuote !== 'function' || (!wrote && !own)) return null;
 
-  const own = hint && hint.to > hint.from ? hint : null;
   const pad = Math.max(quote.length, LEDGER.WINDOW_CHARS);
-  let scopes = joined((own ? [own] : []).concat(parts || [])
+  let scopes = joined((near ? [near] : []).concat(parts || [])
     .map(range => ({ from: Math.max(0, range.from - pad), to: Math.min(text.length, range.to + pad) })));
   // A change in very many places (Korvaa kaikki): one search over all of them
   if (scopes.length > LEDGER.SCOPES_MAX) scopes = [{ from: scopes[0].from, to: scopes[scopes.length - 1].to }];
@@ -377,11 +432,11 @@ function broughtPlace(text, quote, hint, deps) {
   for (const scope of scopes) hits = hits.concat(firmHits(text, quote, scope.from, scope.to, deps.locateQuote));
   if (wrote) hits = hits.filter(hit => wrote(hit.from, hit.to));
   // A quotation mark, a dash, a space or a capital changed inside the passage: it is still the passage
-  const mine = own ? hits.filter(hit => overlap(hit.from, hit.to, own.from, own.to)) : [];
+  const mine = near ? hits.filter(hit => atOwnPlace(hit.from, hit.to)) : [];
   if (mine.length > 0) {
-    return mine.reduce((best, hit) => (Math.abs(hit.from - own.from) < Math.abs(best.from - own.from) ? hit : best));
+    return mine.reduce((best, hit) => (Math.abs(hit.from - near.from) < Math.abs(best.from - near.from) ? hit : best));
   }
-  return wrote && hits.length === 1 ? hits[0] : null;
+  return wrote && hits.length === 1 && inOnePiece(hits[0].from, hits[0].to) ? hits[0] : null;
 }
 
 // The place of an entry whose stored offsets do not read its quote, when nothing is known of how the text
@@ -406,39 +461,67 @@ function repairedPlace(text, quote, hint, deps) {
 // One entry on the text as it is now. `noted`: the entries by id as they stood on this text before (an undo, a redo)
 function reanchorEntry(text, entry, deps, noted) {
   const quote = asText(entry.quote);
-  if (!quote) return unplaced(entry);
+  // A statement without a quote stands nowhere and remembers no place
+  if (!quote) return unplaced(entry, null);
   const given = deps || {};
   const follows = typeof given.mapRange === 'function';
+  // A place of the text before, where the update left it; outside an update the offsets are those of `text`
+  const carried = (range) => {
+    if (!range) return null;
+    let mapped = follows ? given.mapRange(range.from, range.to) : range;
+    if (!isPart(mapped)) return null;
+    // Nothing is left of the passage: its place is a point, and a point stays where the passage stood. Text
+    // typed there later comes after it (mapRange alone carries the start of a range over text typed at it, so
+    // the point would travel with every letter and always stand at the caret)
+    if (follows && mapped.to === mapped.from && typeof given.mapPoint === 'function') {
+      const point = given.mapPoint(range.from);
+      if (Number.isInteger(point) && point >= 0) mapped = { from: point, to: point };
+    }
+    const from = Math.min(mapped.from, text.length);
+    return { from, to: Math.max(from, Math.min(mapped.to, text.length)) };
+  };
 
-  let hint = isRange(entry.from, entry.to) ? { from: entry.from, to: entry.to } : null;
-  if (hint && follows) {
-    const mapped = given.mapRange(hint.from, hint.to);
-    hint = isPart(mapped) ? { from: mapped.from, to: mapped.to } : null;
-  }
-  if (hint && text.slice(hint.from, hint.to) === quote) return placed(entry, hint.from, hint.to, quote);
+  const had = isRange(entry.from, entry.to);
+  const hint = had ? carried({ from: entry.from, to: entry.to }) : null;
+  if (hint && hint.to > hint.from && text.slice(hint.from, hint.to) === quote) return placed(entry, hint.from, hint.to, quote);
+  // Where the entry's passage stands now: what the update left of it, or the place an entry without one remembers
+  const was = had ? hint : carried(rememberedPlace(entry));
 
   // An undo or a redo puts back a text the entry has stood on: it has the place, and the words, it had there
-  const was = noted ? noted.get(entry.id) : null;
-  if (was && text.slice(was.from, was.to) === was.quote && sameWords(was.quote, quote, given)) {
-    return placed(entry, was.from, was.to, was.quote);
+  const onText = noted ? noted.get(entry.id) : null;
+  if (onText && text.slice(onText.from, onText.to) === onText.quote && sameWords(onText.quote, quote, given)) {
+    return placed(entry, onText.from, onText.to, onText.quote);
   }
 
-  // An update of the text: only what the update wrote. Otherwise an entry that has no place gets none here:
-  // words that stand in the text from before are not its passage (the author gives it one in Muokkaa)
-  const hit = follows ? broughtPlace(text, quote, hint, given) : (hint ? repairedPlace(text, quote, hint, given) : null);
-  return hit ? placed(entry, hit.from, hit.to, text.slice(hit.from, hit.to)) : unplaced(entry);
+  let hit = null;
+  if (follows) {
+    // An update of the text. The remembered place reads the words again: the update wrote them back there.
+    // Otherwise only what the update wrote, at the entry's own place or in one piece (broughtPlace)
+    hit = !had && was && was.to > was.from && text.slice(was.from, was.to) === quote
+      ? was
+      : broughtPlace(text, quote, was, given, had);
+  } else if (hint) {
+    // Stored offsets that do not read the quote, and nothing known of how the text came to be
+    hit = repairedPlace(text, quote, hint, given);
+  }
+  // Otherwise an entry that has no place gets none here: words that stand in the text from before are not its
+  // passage (the author gives it one in Muokkaa)
+  return hit ? placed(entry, hit.from, hit.to, text.slice(hit.from, hit.to)) : unplaced(entry, was);
 }
 
 /**
  * The chapter's entries on a text: every entry whose quote stands at its place has that place, every other
- * one has none (Lähde muuttunut) and keeps its status. An entry without a place gets one only from an
- * update that wrote its words (below) or from the author (editEntry).
+ * one has none (Lähde muuttunut), keeps its status and remembers where its passage stood (wasFrom, wasTo).
+ * An entry without a place gets one only from an undo's or a redo's note, from an update that wrote its
+ * words at the remembered place or in one piece (broughtPlace), or from the author (editEntry).
  * @param {object} chapter its `ledger` is read; nothing is changed in place
  * @param {string} text the chapter's text now
  * @param {{locateQuote?: Function, mapRange?: (from: number, to: number) => {from: number, to: number}|null,
- *   changed?: Array<{from: number, to: number}>, noted?: Array<object>|null}} [deps]
+ *   mapPoint?: (at: number) => number, changed?: Array<{from: number, to: number}>, noted?: Array<object>|null}} [deps]
  *   What the project setter's pass knows of an update of the text (followEdits):
  *   mapRange: where a range of the text before stands in `text`;
+ *   mapPoint: where a point of the text before stands in `text`, text written at the point coming after it
+ *     (the place of a passage deleted whole);
  *   changed: the parts of `text` the update wrote, in its offsets; a deletion is an empty part at its place;
  *   noted: the chapter's entries as they stood on `text` earlier, when an undo or a redo puts that text back.
  *   Without mapRange the stored offsets are taken as offsets of `text`.
@@ -737,11 +820,21 @@ function editEntry(ledger, id, patch, options) {
     }
     if (given.subjectId !== undefined) next.subjectId = given.subjectId;
     // A changed quote is looked for in the whole text, and so is an unchanged one that has lost its place
+    // (nearest to where its passage stood, when the entry remembers that)
     if (typeof given.quote === 'string' && (given.quote.trim() !== asText(entry.quote).trim() || entry.located !== true)) {
-      Object.assign(next, anchorQuoteIn(info.text, given.quote, { near: Number.isInteger(entry.from) ? entry.from : undefined }, info.deps));
+      const changed = given.quote.trim() !== asText(entry.quote).trim();
+      const stood = Number.isInteger(entry.from) ? entry.from : (rememberedPlace(entry) || {}).from;
+      Object.assign(next, anchorQuoteIn(info.text, given.quote, { near: Number.isInteger(stood) ? stood : undefined }, info.deps));
+      // The remembered place was that of the words before: other words do not inherit it
+      if (changed) {
+        delete next.wasFrom;
+        delete next.wasTo;
+      }
     }
-    const out = { ...next, ...shaped(next, {}) };
-    const same = Object.keys(out).every(key => out[key] === entry[key]);
+    // shaped keeps the remembered place only of an entry that has a quote and no place
+    const { wasFrom, wasTo, ...rest } = next;
+    const out = { ...rest, ...shaped(next, {}) };
+    const same = Object.keys(out).length === Object.keys(entry).length && Object.keys(out).every(key => out[key] === entry[key]);
     return same ? entry : out;
   });
 }
@@ -837,21 +930,46 @@ function bookLedger(project, options) {
 }
 
 /**
+ * Is a promise open as far as one chapter knows? A promise marked Lunastettu is resolved in a chapter
+ * (resolvedIn): a request about that chapter or an earlier one still reads it as open, because there it is
+ * still to be kept (a promise broken before it is kept is a contradiction). After that chapter it is resolved,
+ * and so is one whose chapter of resolution is not known or no longer in the book.
+ * @param {Map<string, number>} order chapter id → its place in reading order (numberedChapters)
+ * @param {object} entry
+ * @param {string} chapterId the chapter the request is about
+ */
+function openAt(order, entry, chapterId) {
+  if (!isRecord(entry) || entry.kind !== 'promise') return false;
+  if (entry.resolved !== true) return true;
+  const here = order.get(chapterId);
+  const kept = order.get(entry.resolvedIn);
+  return here !== undefined && kept !== undefined && kept >= here;
+}
+
+const orderOf = (chapters) => new Map(chapters.map((row, index) => [row.id, index]));
+
+/**
  * Avoimet lupaukset: every confirmed promise that is not marked Lunastettu, with its chapter.
  * @param {object} project
- * @param {{newestFirst?: boolean, limit?: number, forModel?: boolean}} [options] forModel leaves out the
- *   chapters marked "Ei tekoälylle": nothing of them goes into a request
- * @returns {Array<{entry: object, chapterId: string, number: number, title: string, label: string}>}
- *   in reading order, or the newest first
+ * @param {{newestFirst?: boolean, limit?: number, forModel?: boolean, before?: string}} [options] forModel leaves
+ *   out the chapters marked "Ei tekoälylle": nothing of them goes into a request. before: a chapter id; only the
+ *   promises given in the chapters before it (a request about a chapter is not told what is promised later in
+ *   the book), and with them the promises marked Lunastettu in that chapter or a later one: as far as that
+ *   chapter knows they are still open (openAt). A chapter that is not in the project has nothing before it.
+ * @returns {Array<{entry: object, chapterId: string, number: number, title: string, label: string, open: true}>}
+ *   in reading order, or the newest first. open: formatEntryLine writes the promise as an open one
  */
 function openPromises(project, options) {
-  const { newestFirst = false, limit = Infinity, forModel = false } = options || {};
+  const { newestFirst = false, limit = Infinity, forModel = false, before } = options || {};
   const rows = [];
-  for (const row of numberedChapters(project)) {
+  const chapters = numberedChapters(project);
+  const order = before === undefined ? null : orderOf(chapters);
+  const until = before === undefined ? chapters.length : chapters.findIndex(row => row.id === before);
+  for (const row of chapters.slice(0, Math.max(0, until))) {
     if (forModel && row.chapter.noAI === true) continue;
     const open = normalizeLedger(row.chapter.ledger)
-      .filter(entry => entry.kind === 'promise' && entry.status === 'confirmed' && !entry.resolved);
-    for (const entry of inOrder(open)) rows.push({ entry, chapterId: row.id, number: row.number, title: row.title, label: chapterLabel(row) });
+      .filter(entry => entry.kind === 'promise' && entry.status === 'confirmed' && (order ? openAt(order, entry, before) : !entry.resolved));
+    for (const entry of inOrder(open)) rows.push({ entry, chapterId: row.id, number: row.number, title: row.title, label: chapterLabel(row), open: true });
   }
   if (newestFirst) rows.reverse();
   return Number.isFinite(limit) && limit >= 0 ? rows.slice(0, limit) : rows;
@@ -873,14 +991,18 @@ function chaptersBefore(project, chapterId) {
 }
 
 // The confirmed entries of the chapters before one, the newest first: the later chapter first, and
-// within a chapter the later passage first
+// within a chapter the later passage first. A promise that is open as far as that chapter knows carries
+// `open: true`, also when it is marked Lunastettu in that chapter or a later one (openAt)
 function confirmedBefore(project, chapterId) {
   const found = [];
   const rows = chaptersBefore(project, chapterId);
+  const order = orderOf(numberedChapters(project));
   for (let i = rows.length - 1; i >= 0; i--) {
     const confirmed = inOrder(normalizeLedger(rows[i].chapter.ledger).filter(entry => entry.status === 'confirmed'));
     for (let k = confirmed.length - 1; k >= 0; k--) {
-      found.push({ entry: confirmed[k], chapterId: rows[i].id, number: rows[i].number, title: rows[i].title });
+      const item = { entry: confirmed[k], chapterId: rows[i].id, number: rows[i].number, title: rows[i].title };
+      if (openAt(order, confirmed[k], chapterId)) item.open = true;
+      found.push(item);
     }
   }
   return found;
@@ -888,27 +1010,92 @@ function confirmedBefore(project, chapterId) {
 
 /**
  * What is known of some subjects before a chapter: their latest confirmed Tila and Fakta entries of
- * the earlier chapters, the newest first, at most three per subject.
+ * the earlier chapters, the newest first, at most three per subject. A subject is one the working text
+ * mentions: a Tarinakansio entry by its id, and a subject without a link (a plain name, which is what an
+ * unmatched subject stays) by its name in the text, as selectForReview chooses it.
  * @param {object} project
  * @param {string} chapterId the chapter being worked on
  * @param {Array<string>|Set<string>} subjectIds Tarinakansio entry ids (the subjects mentioned in the working text)
- * @param {{perSubject?: number}} [options]
+ * @param {{perSubject?: number, text?: string}} [options] text: the working text, by which an entry whose
+ *   subject has no Tarinakansio link is chosen by its name; without it only linked subjects are taken
  * @returns {Array<{entry: object, chapterId: string, number: number, title: string}>}
  */
 function stateBefore(project, chapterId, subjectIds, options) {
   const wanted = new Set(subjectIds || []);
   const perSubject = options && options.perSubject > 0 ? options.perSubject : LEDGER.STATE_PER_SUBJECT;
+  const text = options && typeof options.text === 'string' ? options.text : '';
+  // An unlinked name is looked for in the text once
+  const named = new Map();
+  const mentions = (key, name) => {
+    if (!named.has(key)) named.set(key, nameMentioned(text, name));
+    return named.get(key);
+  };
   const taken = new Map();
   const rows = [];
   for (const item of confirmedBefore(project, chapterId)) {
     const { entry } = item;
-    if ((entry.kind !== 'state' && entry.kind !== 'fact') || !entry.subjectId || !wanted.has(entry.subjectId)) continue;
-    const count = taken.get(entry.subjectId) || 0;
+    if (entry.kind !== 'state' && entry.kind !== 'fact') continue;
+    let subject;
+    if (entry.subjectId) {
+      if (!wanted.has(entry.subjectId)) continue;
+      subject = `id:${entry.subjectId}`;
+    } else {
+      const name = nameKey(entry.subject);
+      if (!name || !text || !mentions(name, entry.subject)) continue;
+      subject = `name:${name}`;
+    }
+    const count = taken.get(subject) || 0;
     if (count >= perSubject) continue;
-    taken.set(entry.subjectId, count + 1);
+    taken.set(subject, count + 1);
     rows.push(item);
   }
   return rows;
+}
+
+/**
+ * How many confirmed entries the chapters before one hold, for a request: a chapter marked "Ei tekoälylle"
+ * counts none. A continuity check with none is the check against summaries alone.
+ */
+function confirmedBeforeCount(project, chapterId) {
+  return confirmedBefore(project, chapterId).length;
+}
+
+/**
+ * An entry of the book by its id and its chapter's, as it is now, with the chapter's number and title: what
+ * a finding that rests on the entry shows of it (findings.js, ref.kind 'ledger'). The entry is read on its
+ * chapter's text, as the panel reads it: one whose quote does not stand at its place has no place (Lähde
+ * muuttunut), also in a file that was written elsewhere.
+ * @param {object} project
+ * @param {string} chapterId
+ * @param {string} entryId
+ * @param {{locateQuote?: Function}} [deps]
+ * @returns {{entry: object, chapterId: string, number: number, title: string, label: string}|null}
+ */
+function findEntry(project, chapterId, entryId, deps) {
+  const row = numberedChapters(project).find(item => item.id === chapterId);
+  if (!row) return null;
+  const stored = normalizeLedger(row.chapter.ledger).filter(item => item.id === entryId);
+  if (stored.length === 0) return null;
+  const [entry] = reanchorLedger({ ledger: stored }, asText(row.chapter.content), deps);
+  return { entry, chapterId: row.id, number: row.number, title: row.title, label: chapterLabel(row) };
+}
+
+/**
+ * Merkitse lunastetuksi: the chapters a promise can be resolved in, and the one offered first. A promise
+ * is resolved in its own chapter or in a later one; the open chapter is offered when it is one of them,
+ * else the promise's own.
+ * @param {object} project
+ * @param {string} promiseChapterId the chapter the promise was given in
+ * @param {string|null} openChapterId the chapter open in the editor
+ * @returns {{options: Array<{id: string, label: string}>, chosen: string|null}}
+ */
+function resolveChoices(project, promiseChapterId, openChapterId) {
+  const chapters = numberedChapters(project);
+  const from = chapters.findIndex(row => row.id === promiseChapterId);
+  const options = (from === -1 ? chapters : chapters.slice(from)).map(row => ({ id: row.id, label: chapterLabel(row) }));
+  const has = (id) => options.some(option => option.id === id);
+  const chosen = has(openChapterId) ? openChapterId : has(promiseChapterId) ? promiseChapterId : (options[0] ? options[0].id : null);
+  return { options, chosen };
 }
 
 // A quote as a model reads it: without the author's [TODO: …] notes and <u> tags, on one line, in a
@@ -925,20 +1112,41 @@ const cell = (value) => asText(value).replace(/\s*\|\s*/g, ' / ').replace(/\s+/g
 /**
  * An entry as one line of a request: tunnus | luku | laji | kuka tai mikä | kirjaus | lainaus.
  * 'K5 | Luku 1 | Fakta | Marketta Lind | Marketta on 71-vuotias. | ”Hän oli täyttänyt keväällä seitsemänkymmentäyksi”'
- * @param {{key?: string, number?: number, entry: object}} item key: the short id of the line (K12)
+ * @param {{key?: string, number?: number, entry: object, open?: boolean}} item key: the short id of the line
+ *   (K12); open: the promise is open as far as the request's chapter knows, whatever its Lunastettu mark (the
+ *   selectors set it: openAt)
  */
 function formatEntryLine(item) {
   const given = isRecord(item) ? item : {};
   const entry = isRecord(given.entry) ? given.entry : {};
   const quote = lineQuote(entry.quote);
+  // A promise the author has marked Lunastettu says so: it is no longer something a later chapter must keep.
+  // In a request about a chapter before the one it was resolved in it is still an open promise
+  const kind = KIND_LABELS[entry.kind] || '';
   const cells = [
     Number.isFinite(given.number) ? `Luku ${given.number}` : null,
-    KIND_LABELS[entry.kind] || '',
+    entry.kind === 'promise' && entry.resolved === true && given.open !== true ? `${kind} (${PROMISE_LABELS.resolved.toLowerCase()})` : kind,
     cell(entry.subject) || '–',
     cell(entry.text),
     quote ? `”${cell(quote)}”` : '–'
   ].filter(part => part !== null);
   return (given.key ? [given.key, ...cells] : cells).join(' | ');
+}
+
+/**
+ * An entry in a few words, for a sentence that speaks of it: its chapter's number, its kind and who or what
+ * it is about ('Luku 2 · Tila · Anna Virta'). A finding's note names an entry so, in place of the short id
+ * the entry had in one request (reviewPass.js nameEntries).
+ * @param {{number?: number, entry: object}} row
+ */
+function entryName(row) {
+  const given = isRecord(row) ? row : {};
+  const entry = isRecord(given.entry) ? given.entry : {};
+  return [
+    Number.isFinite(given.number) ? `Luku ${given.number}` : '',
+    KIND_LABELS[entry.kind] || '',
+    cell(entry.subject)
+  ].filter(Boolean).join(' · ');
 }
 
 const termCache = new Map();
@@ -1016,6 +1224,7 @@ module.exports = {
   resolvePromise,
   anchorQuoteIn,
   reanchorLedger,
+  rememberedPlace,
   linkSubject,
   linkPicked,
   capLedger,
@@ -1030,5 +1239,9 @@ module.exports = {
   openPromises,
   stateBefore,
   selectForReview,
-  formatEntryLine
+  formatEntryLine,
+  entryName,
+  confirmedBeforeCount,
+  findEntry,
+  resolveChoices
 };

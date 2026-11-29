@@ -7,6 +7,24 @@
  * are never used, the format does not even ask for them. An answer that
  * cannot be read is a failed call, never "no findings".
  *
+ * The continuity check compares the text with Tarinakansio, the summaries of
+ * earlier chapters and the confirmed entries of Jatkuvuuskirja (long-manuscript
+ * stage P5). Every entry goes out as one line with a short id (K12). A finding
+ * that names such an id under LÄHDE rests on that entry, and its reference is
+ * built from the entry as it is stored, never from the model's VERTAA text. The
+ * check is sent without reasoning and with one rule more (model trial P0,
+ * results 5.4): with reasoning on, the model did not answer at all on a chapter
+ * that has no contradictions. A second rule was added after the stage's app
+ * review (SAME_RULE: compare a thing only with the same thing). The slower run
+ * with reasoning (check.thorough) is offered apart, for one chapter, without
+ * the two rules and as one request. A row in which the model says itself that
+ * nothing is wrong is not a finding (deniesItself); the rows left out are
+ * counted and kept for the run's line. What is left of a quick run's answer is
+ * asked of the model once more, row by row, before it becomes a card
+ * (confirmTask, fix round 2 of the stage): without reasoning the model writes
+ * its doubts and its mistakes into the rows, and says EI of most of them when
+ * it is asked about each one alone.
+ *
  * Functions of the text modules and of the request layer arrive as arguments,
  * so this file needs nothing but plainView (test/services/reviewPass.test.js).
  * "Raw" is the chapter text as stored, "plain" the text of plainView.
@@ -41,8 +59,18 @@ const REVIEW = Object.freeze({
   MAX_PARSED: 40, // accepted from one answer
   NOTE_MAX_CHARS: 1000, // "Tahallista / huomioi"
   CONTINUITY_SUMMARY_CHARS: 6000,
+  // The lines of Jatkuvuuskirja a continuity check is given (the newest first within this, contextBuilder.js).
+  // The model trial sent 54 entries, about 10 000 characters, and found twice what the summaries gave; the
+  // ledger's own default of 6 000 cut the whole first chapter from a three-chapter test book (45 entries),
+  // and with it the facts a novel sets up first. The builder still cuts the oldest lines when the model's
+  // window has no room for them.
+  CONTINUITY_LEDGER_CHARS: 16000,
   FEEDBACK_SUMMARY_CHARS: 3000,
   CONTEXT_CHARS: 32,
+  // Rows a continuity run left out as denials, kept for the run's line
+  DENIED_SHOWN: 20,
+  // The second look of the quick continuity run answers one short line for each row
+  CONFIRM_ANSWER_TOKENS: 600,
   MIN_QUOTE_CHARS: 2,
   GAP_MAX_CHARS: 600,
   TAIL_MAX_DROP: 3,
@@ -111,14 +139,43 @@ function modelRules(suggest, max = REVIEW.MAX_PER_BATCH) {
   ];
 }
 
-function continuityRules() {
+// The rule the model trial added (P0, results 5.4), word for word: without it the check listed a dozen rows of
+// "no contradiction" on a clean chapter; with it, it answered EI HAVAINTOJA
+const ONCE_RULE = '- Useimmissa kohdissa ristiriitoja ei ole. Käy taustatiedot läpi kerran. Jos ristiriitaa ei löydy, vastaa EI HAVAINTOJA äläkä etsi uudelleen. Älä kirjoita havaintoa kohdasta, joka on taustatietojen kanssa yhtäpitävä.';
+
+// One rule more for the quick run (fix round 1 of stage P5, A-02). On a chapter without contradictions the check
+// against the extracted ledger of the test book gave 3, 4 and 0 false alarms in three runs, and every one of the
+// seven held two different things against each other: Thursday evening's arrival against Tuesday morning's
+// visit, a wall clock against the church clock of another day, a distance against the time a trip took. The
+// rule says what is compared with what; see the stage's fix report for what it changed in the runs after it.
+const SAME_RULE = '- Vertaa vain samaa asiaa samaan. Taustatiedot kertovat aiemmista hetkistä: myöhempi päivä, toinen kellonaika tai uusi tapahtuma ei ole ristiriita. Ristiriita on, kun <teksti> kertoo samasta tapahtumasta, henkilöstä tai esineestä toisin kuin taustatieto.';
+
+/**
+ * The rules of the continuity check, as the model trial ended with them (P0, results section 8), and one rule
+ * added after the stage's app review (SAME_RULE).
+ * @param {{ledger?: boolean, once?: boolean}} [options] ledger false: the book has no confirmed entry before
+ *   the chapter, and the check is the one against Tarinakansio and summaries; once false: without the two added
+ *   rules (the slower run with reasoning, which was measured without them)
+ */
+function continuityRules(options) {
+  const { ledger = true, once = true } = options || {};
+  const background = ledger
+    ? '<tarinakansio>, <tarinakansio_mainitut>, <tarinakansio_lisatyt>, <aiemmat_luvut> ja <jatkuvuuskirja>'
+    : '<tarinakansio>, <tarinakansio_mainitut>, <tarinakansio_lisatyt> ja <aiemmat_luvut>';
   return [
-    '- Etsi vain ristiriitoja: kohdat, joissa <teksti> sanoo jotakin, mikä ei voi olla totta yhtä aikaa taustatietojen kanssa. Taustatietoja ovat <tarinakansio>, <tarinakansio_mainitut>, <tarinakansio_lisatyt> ja <aiemmat_luvut>. Älä kommentoi tyyliä, kieltä tai juonta.',
+    `- Etsi vain ristiriitoja: kohdat, joissa <teksti> sanoo jotakin, mikä ei voi olla totta yhtä aikaa taustatietojen kanssa. Taustatietoja ovat ${background}. Älä kommentoi tyyliä, kieltä tai juonta.`,
+    ...(ledger ? ['- <jatkuvuuskirja> on kirjailijan vahvistamia kirjauksia aiemmista luvuista, yksi rivillään: tunnus | luku | laji | kuka tai mikä | kirjaus | lainaus aiemmasta luvusta.'] : []),
     '- Tieto, jota taustatiedoissa ei mainita, ei ole ristiriita. Älä arvaile.',
+    // SAME_RULE first: the rule of the trial stays the last thing said before the format, as it was measured
+    ...(once ? [SAME_RULE, ONCE_RULE] : []),
     '- Jokainen havainto on neljä riviä täsmälleen tässä muodossa:',
     'LAINAUS: kohta <teksti>-osasta sanasta sanaan, enintään 25 sanaa',
-    'VERTAA: kohta taustatiedoista sanasta sanaan, enintään 25 sanaa',
-    'LÄHDE: mistä taustatiedosta kohta on: merkinnän nimi tai Luku ja sen numero',
+    ledger
+      ? 'VERTAA: kohta taustatiedoista sanasta sanaan, enintään 25 sanaa; kirjauksesta sen lainaus'
+      : 'VERTAA: kohta taustatiedoista sanasta sanaan, enintään 25 sanaa',
+    ledger
+      ? 'LÄHDE: mistä taustatiedosta kohta on: kirjauksen tunnus (esimerkiksi K12), merkinnän nimi tai Luku ja sen numero'
+      : 'LÄHDE: mistä taustatiedosta kohta on: merkinnän nimi tai Luku ja sen numero',
     'HUOMIO: mikä on ristiriidassa, yksi tai kaksi virkettä',
     '- Lainaa molemmat kohdat täsmälleen niin kuin ne on kirjoitettu: samat sanat, sama järjestys, samat välimerkit. Älä lyhennä kolmella pisteellä.',
     '- Jätä tyhjä rivi havaintojen väliin. Älä numeroi, älä käytä lihavointia, älä kirjoita johdantoa tai yhteenvetoa.',
@@ -154,8 +211,10 @@ const isContinuity = (check) => !!check && check.kind === 'continuity';
 const isFeedback = (check) => !!check && check.feedback === true;
 // The reading feedback and Pika-arvio are always about the whole chapter
 const isWholeChapter = (check) => isFeedback(check) || (!!check && check.wholeChapter === true);
-// A check may ask that the model does not reason (Pika-arvio)
+// A check may ask that the model does not reason (Pika-arvio, Jatkuvuus)
 const isQuiet = (check) => !!check && check.thinking === 'off';
+// The slower run of the continuity check, with reasoning (Tarkista perusteellisesti)
+const isThorough = (check) => !!check && check.thorough === true;
 const positiveInt = (value) => (Number.isInteger(value) && value > 0 ? value : null);
 // How many findings one answer may hold: the check's own limit, never over the general one
 const perBatchOf = (check) => {
@@ -168,11 +227,12 @@ const perBatchOf = (check) => {
  * the system text, the batch into <teksti>, the instruction into <ohje>.
  * The prompt is Finnish for every project language; the builder's language
  * rule decides the language of the answer.
- * @param {{check: object, note?: string}} input
+ * @param {{check: object, note?: string, ledger?: boolean}} input ledger: for the continuity check, whether the
+ *   chapters before this one hold confirmed entries of Jatkuvuuskirja (true when left out)
  * @returns {{id: 'review', role: string, rules: string[], instruction: string, payloadTag: 'teksti',
- *   payloadLabel: string, parts: string[], limits?: {summaries: number}, answerTokens: number}}
+ *   payloadLabel: string, parts: string[], limits?: {summaries: number, ledger?: number}, answerTokens: number}}
  */
-function buildReviewTask({ check, note } = {}) {
+function buildReviewTask({ check, note, ledger } = {}) {
   const given = check || {};
   const kept = cleanNote(note);
   let instruction = `Tarkistus: ${asText(given.label)}\n${asText(given.instruction)}`;
@@ -181,13 +241,14 @@ function buildReviewTask({ check, note } = {}) {
   const task = { id: 'review', payloadTag: 'teksti', payloadLabel: 'tarkistettava teksti', instruction };
 
   if (isContinuity(given)) {
-    // Entries added by hand in the "Mitä malli näkee" row arrive through the builder's include
+    // Entries added by hand in the "Mitä malli näkee" row arrive through the builder's include. The three ledger
+    // parts are one block of lines in the request, each line with a short id (contextBuilder.js)
     return {
       ...task,
       role: CONTINUITY_ROLE,
-      rules: continuityRules(),
-      parts: ['codexAlways', 'codexMentioned', 'summaries'],
-      limits: { summaries: REVIEW.CONTINUITY_SUMMARY_CHARS },
+      rules: continuityRules({ ledger: ledger !== false, once: !isThorough(given) }),
+      parts: ['codexAlways', 'codexMentioned', 'summaries', 'ledger', 'ledgerState', 'ledgerOpen'],
+      limits: { summaries: REVIEW.CONTINUITY_SUMMARY_CHARS, ledger: REVIEW.CONTINUITY_LEDGER_CHARS },
       answerTokens: REVIEW.CONTINUITY_ANSWER_TOKENS
     };
   }
@@ -302,6 +363,9 @@ function measureOf(built) {
  * @param {(task: object, measure?: object) => object} input.build the context builder bound to project and chapter
  * @param {object} input.deps needs splitBlocks, proseLines and batchParagraphs
  * @param {string} [input.noAIMessage] the builder's sentence for a protected chapter
+ * @param {boolean} [input.ledger] buildReviewTask's: the chapters before hold confirmed entries
+ * @param {{charsPerToken: number, calibrated: boolean}} [input.measure] a measurement held from an earlier plan
+ *   (Tarkista koko kirja: every chapter of the run is counted by the first chapter's)
  * @returns {{task: object, view: object, batches: Array, maxChars: number, measure: null|object,
  *   blocked: null|{reason: string, message: string}, message: string|null}}
  *   task.answerTokens includes the reasoning reserve (reasoningReserve): every batch is built and sent with it.
@@ -309,9 +373,9 @@ function measureOf(built) {
  *   the builder reports no budget): the run hands it back to the builder with every batch, so a batch that
  *   was cut to fit still fits at its turn (the client's own measurement moves with every answer).
  */
-function planReview({ check, text, range = null, note = '', build, deps, noAIMessage } = {}) {
+function planReview({ check, text, range = null, note = '', build, deps, noAIMessage, ledger, measure } = {}) {
   const view = plainView(text);
-  const base = buildReviewTask({ check, note });
+  const base = buildReviewTask({ check, note, ledger });
   const plan = { task: base, view, batches: [], maxChars: 0, measure: null, blocked: null, message: null };
 
   // The reading feedback and Pika-arvio are always about the whole chapter
@@ -325,7 +389,7 @@ function planReview({ check, text, range = null, note = '', build, deps, noAIMes
   }
 
   // Built once without the text: what is left of the window is the room for it
-  const probe = build({ ...base, payload: '' }) || {};
+  const probe = (measure ? build({ ...base, payload: '' }, measure) : build({ ...base, payload: '' })) || {};
   if (probe.blocked === 'noAI') {
     plan.blocked = { reason: 'noAI', message: noAIMessage || NO_AI_MESSAGE };
     return plan;
@@ -340,7 +404,7 @@ function planReview({ check, text, range = null, note = '', build, deps, noAIMes
   // margin on the reserve, so the plan errs on the small side.
   const reserve = reasoningReserve(probe, check);
   plan.task = { ...base, answerTokens: base.answerTokens + reserve };
-  plan.measure = measureOf(probe);
+  plan.measure = measureOf(probe) || measure || null;
 
   const hasBudget = Number.isFinite(probe.budgetTokens) && probe.budgetTokens > 0
     && Number.isFinite(probe.charsPerToken) && probe.charsPerToken > 0;
@@ -635,13 +699,15 @@ function freeOccurrence(view, quote, hit, batch, taken, deps) {
  * Place the findings of one answer in the chapter. The search never leaves
  * the batch: the model read nothing else. A finding without a place is kept.
  * @param {object} parsed the result of parseFindings
- * @param {{raw: string, view: object, batch: object, sources?: Array}} ctx sources only for the continuity check
+ * @param {{raw: string, view: object, batch: object, sources?: Array, ledger?: Array}} ctx sources (contextSources)
+ *   and ledger (ledgerSources) only for the continuity check
  * @param {object} deps needs locateQuote, and splitSentences for the continuity check
  * @returns {{drafts: Array<object>, unlocated: number, duplicates: number}}
  */
 function anchorFindings(parsed, ctx, deps) {
   const { raw, view, batch } = ctx;
   const continuity = Array.isArray(ctx.sources);
+  const entries = Array.isArray(ctx.ledger) ? ctx.ledger : [];
   const drafts = [];
   const taken = [];
   let unlocated = 0;
@@ -659,13 +725,17 @@ function anchorFindings(parsed, ctx, deps) {
     // Seen: a model wrote the passage of the text under VERTAA and the background under LAINAUS
     if (!hit && continuity && compare) {
       const other = anchorQuote(view.text, compare, scope(), deps);
-      if (other && !other.approx && ctx.sources.some(source => anchorQuote(source.text, quote, {}, deps))) {
+      if (other && !other.approx && [...ctx.sources, ...entries].some(source => anchorQuote(source.text, quote, {}, deps))) {
         [quote, compare] = [compare, quote];
         hit = other;
       }
     }
 
-    const ref = continuity ? anchorReference({ ...finding, quote, compare }, ctx.sources, deps) : null;
+    // An entry of Jatkuvuuskirja named by its id is the source, as it is stored; only otherwise is the second
+    // passage looked for in what was sent
+    const ref = continuity
+      ? ledgerReference(finding, entries) || anchorReference({ ...finding, quote, compare }, ctx.sources, deps)
+      : null;
     const draft = {
       quote,
       modelQuote: null,
@@ -675,7 +745,8 @@ function anchorFindings(parsed, ctx, deps) {
       approx: false,
       before: '',
       after: '',
-      note: finding.note,
+      // The short ids of the request mean nothing outside it: the note names the entries instead
+      note: continuity ? nameEntries(finding.note, entries) : finding.note,
       suggestion: finding.suggestion,
       ref,
       severity: finding.severity == null ? null : finding.severity
@@ -701,8 +772,13 @@ function anchorFindings(parsed, ctx, deps) {
       const free = freeOccurrence(view, quote, hit, batch, (other) => isTaken(other, key), deps);
       if (free) ({ hit, range } = free);
     }
-    // The same passage against the same source twice is one finding
-    if (isTaken(range, key)) {
+    // The same passage against the same source twice is one finding. In a continuity check so is a passage
+    // inside another one against the same known source (seen 29 Nov 2026: four words of a sentence, then the
+    // whole sentence, both against one entry): the first stands
+    const within = (a, b) => a.from <= b.from && b.to <= a.to;
+    const sameAgain = continuity && !!ref && !!ref.id
+      && taken.some(used => used.key === key && (within(used, range) || within(range, used)));
+    if (isTaken(range, key) || sameAgain) {
       duplicates += 1;
       continue;
     }
@@ -787,6 +863,118 @@ function contextSources(built) {
     });
   }
   return sources;
+}
+
+const LEDGER_SOURCE_PARTS = ['ledger', 'ledgerState', 'ledgerOpen'];
+
+/**
+ * The entries of Jatkuvuuskirja a built request carries, each with its short id as the model saw it.
+ * @param {object} built the context builder's result
+ * @returns {Array<{key: string, id: string, chapterId: string, number: number, title: string, label: string,
+ *   name: string, quote: string, located: boolean, text: string}>} key: K12; id and chapterId: the stored entry's;
+ *   label: its chapter as the card names it; name: the entry in a few words (Luku 2 · Tila · Anna Virta);
+ *   quote and located: the entry's own quote and whether it stands in its chapter; text: the line that was sent
+ */
+function ledgerSources(built) {
+  const parts = built && Array.isArray(built.parts) ? built.parts : [];
+  const sources = [];
+  const seen = new Set();
+  for (const id of LEDGER_SOURCE_PARTS) {
+    const part = parts.find(candidate => candidate && candidate.id === id);
+    if (!part || (part.state !== 'sent' && part.state !== 'cut')) continue;
+    for (const item of Array.isArray(part.items) ? part.items : []) {
+      const entry = item && item.ledger;
+      if (!entry || typeof entry.key !== 'string' || !entry.key || typeof entry.id !== 'string' || seen.has(entry.key)) continue;
+      seen.add(entry.key);
+      const title = asText(entry.title).trim();
+      const number = Number.isFinite(entry.number) ? entry.number : null;
+      sources.push({
+        key: entry.key.toUpperCase(),
+        id: entry.id,
+        chapterId: entry.chapterId,
+        number,
+        title,
+        label: number === null ? title : (title ? `Luku ${number}: ${title}` : `Luku ${number}`),
+        // What a note calls the entry in place of its short id: its chapter, kind and subject
+        name: asText(entry.name).trim(),
+        quote: asText(entry.quote),
+        located: entry.located === true,
+        text: asText(item.text)
+      });
+    }
+  }
+  return sources;
+}
+
+// A short id of an entry in a model's LÄHDE line: K12, k12, K 12; several may stand there
+const LEDGER_ID = /(?<![\p{L}\p{N}])K\s?(\d{1,4})(?![\p{L}\p{N}])/giu;
+
+/**
+ * The reference of a continuity finding whose LÄHDE names entries of Jatkuvuuskirja by their short ids. It is
+ * built from the entries as they were sent (the stored quote and chapter), never from the model's VERTAA text:
+ * a model often writes the entry's sentence and its quote together there. The first id is the reference;
+ * further ids, and ids the note names, are listed in `also`. An id that was not sent is not a source.
+ * @param {{source: string|null, note?: string}} finding
+ * @param {Array} entries the result of ledgerSources
+ * @returns {{kind: 'ledger', id: string, chapterId: string, label: string, quote: string, located: boolean,
+ *   also?: Array<{id: string, chapterId: string, label: string, quote: string, located: boolean}>}|null}
+ */
+function ledgerReference(finding, entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (list.length === 0) return null;
+  const found = [];
+  // LÄHDE first; then the ids the note itself names (seen: LÄHDE named one entry and HUOMIO held the finding
+  // against two others, "K15/K16 mukaan …"): they are entries the finding rests on too, and the card shows them
+  for (const named of [asText(finding && finding.source), asText(finding && finding.note)]) {
+    LEDGER_ID.lastIndex = 0;
+    let match;
+    while ((match = LEDGER_ID.exec(named)) !== null) {
+      const key = `K${Number(match[1])}`;
+      const entry = list.find(candidate => candidate.key === key);
+      if (entry && !found.includes(entry)) found.push(entry);
+    }
+  }
+  if (found.length === 0) return null;
+  const shaped = (entry) => ({ id: entry.id, chapterId: entry.chapterId, label: entry.label, quote: entry.quote, located: entry.located });
+  const ref = { kind: 'ledger', ...shaped(found[0]) };
+  if (found.length > 1) ref.also = found.slice(1).map(shaped);
+  return ref;
+}
+
+// The word kirjaus in the case a model's id carries (K23:n → kirjauksen); an id without an ending before one of
+// these words is read in the genitive (K15 mukaan → kirjauksen … mukaan)
+const ENTRY_WORD = Object.freeze({
+  '': 'kirjaus', n: 'kirjauksen', a: 'kirjausta', ta: 'kirjausta', ssa: 'kirjauksessa', sta: 'kirjauksesta',
+  een: 'kirjaukseen', lla: 'kirjauksella', lta: 'kirjaukselta', lle: 'kirjaukselle'
+});
+const NOTE_ID = /(\p{L}+\s+)?(?<![\p{L}\p{N}])K\s?(\d{1,4})(?::(\p{L}{1,3}))?(?![\p{L}\p{N}])(?=((?:\s*(?:[/,]|ja|tai|sekä)\s*K\s?\d{1,4}(?::\p{L}{1,3})?)*\s+(?:mukaan|kanssa|perusteella|mukaisesti|vastaisesti|vastainen|nojalla)(?![\p{L}]))?)/giu;
+
+/**
+ * A note without the short ids of the request. The ids (K12) exist only inside one request and mean nothing to
+ * the author, and a model writes them into HUOMIO all the same ("… ristiriidassa K23:n kanssa"). An id that
+ * was sent is replaced by the word kirjaus and the entry's name ("… ristiriidassa kirjauksen (Luku 2 · Tila ·
+ * Anna) kanssa"); an id that was not sent is left as the model wrote it.
+ * @param {string} note
+ * @param {Array} entries the result of ledgerSources
+ * @returns {string}
+ */
+function nameEntries(note, entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const text = asText(note);
+  if (list.length === 0 || !text) return text;
+  return text.replace(NOTE_ID, (whole, before, digits, ending, genitive, offset) => {
+    const entry = list.find(candidate => candidate.key === `K${Number(digits)}`);
+    if (!entry) return whole;
+    const name = `(${entry.name || entry.label})`;
+    // "Kirjauksen K12 mukaan": the word is there already
+    if (before && /^kirjau/iu.test(before)) return `${before}${name}`;
+    // K1:ssä and K10:ssa are the same case: the vowel follows the number as it is read aloud
+    const known = ending ? ENTRY_WORD[ending.toLowerCase().replace(/ä/g, 'a')] : null;
+    const form = known || (genitive !== undefined ? ENTRY_WORD.n : ENTRY_WORD['']);
+    // The id opened the note or a sentence: so does the word
+    const opens = !before && /(?:^|[.!?]\s*)$/u.test(text.slice(0, offset));
+    return `${before || ''}${opens ? form.charAt(0).toUpperCase() + form.slice(1) : form} ${name}`;
+  });
 }
 
 /**
@@ -928,11 +1116,241 @@ function fixChanges(raw, finding, deps) {
 // The run
 // ---------------------------------------------------------------------------
 
+// Tarkista perusteellisesti ended at its limit without a word
+const THOROUGH_NO_ANSWER = 'Mallin päättely käytti koko vastausrajan, eikä vastausta tullut. Näin käy usein luvussa, jossa ristiriitoja ei ole: tavallinen Tarkista vastaa silloin nopeasti.';
 const OVER_BUDGET_MESSAGE = 'Teksti ei mahdu mallin ikkunaan. Pienennä kontekstia tai suurenna mallin ikkunaa tietopaneelin Tekoäly-välilehdellä.';
 const UNEXPECTED_MESSAGE = 'Tarkistuspyyntö epäonnistui odottamatta.';
 
 // A continuity check with nothing to compare: the run's message, and the panel's before a run
-const nothingToCompare = (folderName) => `Ei vertailtavaa: ${folderName === 'Käsikirjoituksen kansio' ? 'Käsikirjoituksen kansiossa' : 'Tarinakansiossa'} ei ole tähän tekstiin liittyviä kohteita eikä aiemmilla luvuilla ole tiivistelmiä.`;
+const nothingToCompare = (folderName) => `Ei vertailtavaa: ${folderName === 'Käsikirjoituksen kansio' ? 'Käsikirjoituksen kansiossa' : 'Tarinakansiossa'} ei ole tähän tekstiin liittyviä kohteita, eikä aiemmilla luvuilla ole tiivistelmiä tai vahvistettuja kirjauksia.`;
+
+/** True when a built continuity request has something to compare the text with: an entry, a summary or a ledger line. */
+function hasBackground(built) {
+  return contextSources(built).length > 0 || ledgerSources(built).length > 0;
+}
+
+// A finding that denies itself: the model listed a passage and said in its note that nothing is wrong with it
+// (model trial P0: a dozen such rows on a clean chapter). It never becomes a card. Two shapes:
+//  - the note begins with the denial: the three openings of the contract's amendment A1, and their plurals;
+//  - the note ends with it: the model's own conclusion is that there is nothing. Seen in the app with the added
+//    rule (28 and 29 Nov 2026): "… joten maanantai ei ole ristiriidassa.", "Tämä ei ole ristiriita, vaan
+//    tarkennus.", "… Tämä ei kuitenkaan ole suora ristiriita, koska …", "Eri kellot ja eri päivät, ei
+//    ristiriitaa.", "… ei välttämättä ristiriita, joten ei havaintoa.", "… mutta ei suora ristiriita.", "… tämä
+//    on tahallinen juonikäänne, ei ristiriita taustatietojen kanssa.", "Tulkinnanvarainen, ei selvää ristiriitaa."
+// The end rule reads closed forms only (review of stage P5, C-02 and A-01):
+//  - the denial is the last thing the note says. A reason may follow it (koska, sillä, vaan); a condition (jos)
+//    or a "mutta" may not: then the model goes on to say what is wrong after all, or leaves it open;
+//  - between "ei", "ole" and "ristiriita" stand only the hedges and connectives of HEDGE. An adjective of the
+//    model's own ("ei ole pieni ristiriita", "ei ole tulkinnanvarainen ristiriita") makes it an assertion;
+//  - a note that has already said that something is a contradiction (… on ristiriidassa K9:n kanssa. Se ei ole
+//    ristiriidassa K4:n kanssa.) is a finding, whatever it ends with.
+// What is left out is counted and kept for the run's line (result.denied, result.deniedRows): three of the six
+// hedged rows of one run stood on passages that did hold a contradiction, so the author can read them.
+// Fix round 2 of stage P5 (A-01) added the shapes its verifier and its own first run still saw as cards, each as
+// a closed form: the verdict with a clause that says why and no conjunction ("…; ei ristiriitaa, tila on
+// edennyt."), a sentence the model itself calls a Tarkennus after the denial, "ei ole suoraan ristiriidassa sen
+// kanssa, ettei …", "… eikä ristiriitaista", and a note that ends by saying that the two agree ("Ikä täsmää.").
+// The filter is the first line only: what a note says in words of its own is asked of the model once more
+// (confirmTask below), and there the answer is one of two words.
+const DENIAL = /^[\s\p{P}\p{S}]*(?:ei\s+ristiriit(?:aa|oja)|yhtäpitäv|ei\s+havainto(?:a|ja))/iu;
+const HEDGE = '(?:suoraan|suoraa?|suoranaisesti|suoranai(?:nen|sta)|varsinaisesti|varsinai(?:nen|sta)|selvää?|selkeää?|ilmei(?:nen|stä)|todelli(?:nen|sta)|välttämättä|kuitenkaan|siis|siten|silti|sinänsä)';
+const NOT = '(?<![\\p{L}\\p{N}])(?:ei|eivät|eikä|eivätkä)';
+// "… taustatietojen kanssa", "… kirjauksen K3 kanssa": with what; "… sen kanssa, ettei hän ole kävellyt
+// satamaan huhtikuun jälkeen": and the clause that says what that is
+const WITH = '(?:\\s+(?:[^\\s.!?;,]+\\s+){1,3}kanssa(?:,\\s+ett(?:ä|ei|eivät)\\s+[^.!?;]*)?)?';
+const THAT_CLAUSE = /kanssa,\s+ett(?:ä|ei|eivät)\s+([^.!?;]*)$/iu;
+const DENIAL_END = new RegExp(`(?:${NOT}\\s+(?:`
+  + 'havainto(?:a|ja)'
+  + `|(?:${HEDGE}\\s+){0,2}ristiriit(?:aa|oja|a|aista|ainen|aisia)${WITH}`
+  + `|(?:${HEDGE}\\s+){0,2}ole\\s+(?:${HEDGE}\\s+){0,2}ristiriit(?:aa|a|aista|ainen)${WITH}`
+  + `|(?:${HEDGE}\\s+){0,2}ole\\s+(?:${HEDGE}\\s+)?ristiriidassa${WITH}`
+  // "… ristiriitaa ei ole, koska kirjaus kertoo tiistaista ja teksti torstaista."
+  + `)|(?<![\\p{L}\\p{N}])ristiriitaa\\s+ei\\s+(?:${HEDGE}\\s+){0,2}ole)$`, 'iu');
+// A reason after the denial: "…, koska automatka voi tapahtua veneilyn jälkeen", "…, vaan tarkennus"
+const REASON_AFTER = /[,;:]?\s+(?:koska|sillä|vaan)\s+[^.!?]*$/iu;
+const BUT = /(?<![\p{L}])mutta(?![\p{L}])/iu;
+// The note has said that something is a contradiction
+const ASSERTS = /(?<![\p{L}])(?:on|ovat|oli|olivat)\s+(?:\p{L}+\s+){0,2}(?:ristiriidassa|ristiriita)(?![\p{L}])/iu;
+// The bare verdict and after it a clause that says why, without a conjunction: "…; ei ristiriitaa, tila on
+// edennyt." The clause may not turn the verdict (mutta, jos, kuitenkin …) or say that something is a contradiction
+const VERDICT_THEN_WHY = new RegExp(`${NOT}\\s+(?:ristiriit(?:aa|oja)|havainto(?:a|ja))\\s*[,:]\\s+([^.!?;]*)$`, 'iu');
+const TURNS = /(?<![\p{L}])(?:mutta|jos|ellei|elleivät|paitsi|kuitenkin|silti|vaikka)(?![\p{L}])/iu;
+// A sentence the model adds to its verdict under its own word for it: "… ei kuitenkaan ole ristiriita K11:n
+// kanssa. Tarkennus: K11 koskee aiempaa hetkeä, ei tätä kohtausta."
+const ELABORATION = /[.!?;]\s+Tarkennus\s*:\s*/iu;
+// The note ends by saying that the two agree: "Kirjeiden määrä täsmää.", "Tiedot ovat yhtäpitävät."
+const AGREES_END = /(?<![\p{L}])(?:täsmää|täsmäävät|yhtäpitäv(?:ä|ät|iä))$/iu;
+const NEGATION = /(?<![\p{L}])(?:ei|eivät|eikä|eivätkä|en|et|emme|ette)(?![\p{L}])/iu;
+const SENTENCE_BREAK = /[.!?;]\s/u;
+const ONLY = /(?<![\p{L}])(?:vain|ainoastaan|pelkästään)(?![\p{L}])/iu;
+const withoutEndMarks = (text) => text.replace(/[\s\p{P}\p{S}]+$/u, '');
+
+// The note's last word is the model's verdict that nothing is wrong
+function endsInDenial(note) {
+  // The note's end, without the marks that close it
+  let end = withoutEndMarks(note);
+  // "… täsmää.": only when that is all the note says, in one sentence that denies, turns and limits nothing
+  // ("Ikä on eri kuin luvussa 1. Silmien väri täsmää." and "…; vain kuukausi täsmää" are findings)
+  if (AGREES_END.test(end)) return !SENTENCE_BREAK.test(end) && !NEGATION.test(end) && !TURNS.test(end) && !ONLY.test(end) && !ASSERTS.test(end);
+  const why = VERDICT_THEN_WHY.exec(end);
+  if (why && !TURNS.test(why[1]) && !ASSERTS.test(why[1])) return !ASSERTS.test(end.slice(0, why.index));
+  const reason = REASON_AFTER.exec(end);
+  if (reason) {
+    if (BUT.test(reason[0])) return false;
+    end = withoutEndMarks(end.slice(0, reason.index));
+  }
+  const match = DENIAL_END.exec(end);
+  if (!match) return false;
+  // "… ei ole ristiriidassa sen kanssa, että Anna tiesi, mutta päivä on väärä": the clause went on to a finding
+  const clause = THAT_CLAUSE.exec(match[0]);
+  if (clause && TURNS.test(clause[1])) return false;
+  // Only the last sentence concludes: a denial that a later sentence follows is not the conclusion (the end
+  // anchor), and one after an assertion is a finding about something else
+  return !ASSERTS.test(end.slice(0, match.index));
+}
+
+function deniesItself(finding) {
+  const note = asText(finding && finding.note).trim();
+  if (!note) return false;
+  if (DENIAL.test(note)) return true;
+  // What the model adds as a Tarkennus explains the verdict before it, unless it says that something is wrong
+  const more = ELABORATION.exec(note);
+  if (more) {
+    const tail = note.slice(more.index + more[0].length);
+    if (!ASSERTS.test(tail) && !BUT.test(tail) && endsInDenial(note.slice(0, more.index + 1))) return true;
+  }
+  return endsInDenial(note);
+}
+
+// A row that says of itself that it repeats another one (seen 29 Nov 2026: "Toistettu havainto ranteesta.",
+// "… ristiriidassa K23:n kanssa (toistettu havainto).")
+const REPEATS_ITSELF = /(?<![\p{L}])toistettu\s+havainto/iu;
+const repeatsItself = (finding) => REPEATS_ITSELF.test(asText(finding && finding.note));
+
+// ---------------------------------------------------------------------------
+// The second look of the quick continuity run (fix round 2 of stage P5, A-01 and A-02)
+// ---------------------------------------------------------------------------
+
+// Without reasoning the model thinks aloud in the rows of its answer: it lists a passage, holds it against an
+// entry and writes what it came to under HUOMIO, in words of its own. On a chapter without contradictions the
+// test book gave rows like "Ikä täsmää.", "… mikä on odotettua eikä ristiriitaista" and, wrongly but firmly,
+// "Tämä on ristiriita" of a secret the chapter itself tells (29 Nov 2026: 4, 3, 0, 4 false alarms in the review
+// and the verification, twelve rows listed in most runs). A filter of sentence forms cannot keep up with that,
+// and a prompt rule changed how often it happens, not whether. So what the filter leaves is asked of the model
+// once more, in one short request without reasoning: each row with its passage, the earlier entry and the
+// claim, and for an answer a few words of reason and one of two verdicts. Only a plain EI RISTIRIITAA takes a
+// row away; a row without a readable answer stays. A row taken away is counted with the rows that deny
+// themselves and is listed with them (second: true), so the author can still read it. The first request is not
+// changed by this.
+//
+// The wording was tried on recorded rows of the test book and in whole runs (the stage's fix report, round 2,
+// has the rows and the answers). With a long list of what is no contradiction and the bare verdicts RISTIRIITA
+// and EI the model took back five of nine true rows. With the rules below, a reason before the verdict and the
+// same two verdicts it took back fifteen of sixteen false rows and kept eleven of thirteen true ones; one of
+// the two it lost was the book's clearest contradiction, with the answer "Ranne vaihtuu oikeaksi, vaikka
+// aiemmin vasen EI": the bare EI read as "no, these cannot both be true". Hence the verdict is the whole phrase
+// EI RISTIRIITAA and a bare EI decides nothing (parseVerdicts). A rewording of the two middle rules that was
+// tried together with the phrase kept three of eight false rows, so the rules are the ones measured before it.
+const CONFIRM_ROLE = 'Olet kustannustoimittaja. Toinen lukija on merkinnyt käsikirjoituksen kohtaan epäilyjä ristiriidoista, ja sinä ratkaiset, mitkä niistä pitävät.';
+const CONFIRM_RULES = Object.freeze([
+  '- <teksti> on käsikirjoituksen kohta, jota tarkistetaan. <ohje> luettelee epäilyt numeroituina. Jokaisessa on rivit Teksti (lainaus <teksti>-osasta), Aiemmin (mitä kirjan taustatiedoissa tai aiemmassa luvussa sanotaan) ja Väite (miksi ne olisivat ristiriidassa).',
+  '- RISTIRIITA: Teksti ja Aiemmin puhuvat samasta asiasta eivätkä voi molemmat olla totta. Saman ihmisen ikä tai ulkonäkö, saman esineen määrä tai saman tapahtuman päivä on toinen; ihminen on paikassa, jossa hän ei aiemman tiedon mukaan voi sillä hetkellä olla; tai joku puhuu menneestä toisin kuin se on aiemmin kerrottu (sanoo tienneensä, kuulleensa, tehneensä tai sanoneensa jotakin, mikä ei aiemman tiedon mukaan pidä paikkaansa).',
+  '- EI RISTIRIITAA: Teksti ja Aiemmin puhuvat eri asioista (eri tapahtuma, eri päivä, eri kello, toinen matkasta ja toinen ajasta), joten molemmat voivat olla totta; tai <teksti> itse näyttää, että tilanne muuttuu vasta tässä kohtauksessa (asia kerrotaan nyt, esine annetaan nyt, lupaus täytetään nyt); tai Väite itse toteaa, että tiedot täsmäävät tai ettei ristiriitaa ole.',
+  '- Jos et ole varma, vastaa RISTIRIITA: kirjailija ratkaisee itse.',
+  '- Vastaa yksi rivi jokaisesta epäilystä: epäilyn numero, kaksoispiste, perustelu enintään kymmenellä sanalla ja rivin lopuksi joko RISTIRIITA tai EI RISTIRIITAA. Älä kirjoita muuta.'
+]);
+const CONFIRM_FIELD_CHARS = 600;
+const onOneLine = (value) => asText(value).replace(/\s+/g, ' ').trim().slice(0, CONFIRM_FIELD_CHARS);
+
+// What a draft is held against, as lines for the second look: an entry of Jatkuvuuskirja as it was sent, without
+// the short id of the first request; anything else by its name and the passage
+function earlierLines(draft, ledger) {
+  const ref = draft && draft.ref;
+  if (!ref) return [];
+  const entries = Array.isArray(ledger) ? ledger : [];
+  const lines = [];
+  for (const one of [ref, ...(Array.isArray(ref.also) ? ref.also : [])]) {
+    const entry = ref.kind === 'ledger' ? entries.find(candidate => candidate.id === one.id) : null;
+    const text = entry
+      ? asText(entry.text).replace(/^\s*K\s?\d{1,4}\s*\|\s*/iu, '')
+      : [asText(one.label).trim(), asText(one.quote).trim()].filter(Boolean).join(': ');
+    if (onOneLine(text)) lines.push(onOneLine(text));
+  }
+  return lines;
+}
+
+/**
+ * The task of the second look: the rows a quick continuity run would show, for the model to decide one by one.
+ * The batch itself goes along as the payload (the caller adds it), so every passage is read where it stands.
+ * @param {Array<object>} drafts the result of anchorFindings
+ * @param {Array} [ledger] the result of ledgerSources for the request the drafts came from
+ * @returns {{id: 'review', role: string, rules: string[], instruction: string, payloadTag: 'teksti',
+ *   payloadLabel: string, parts: string[], answerTokens: number}}
+ */
+function confirmTask(drafts, ledger) {
+  const list = Array.isArray(drafts) ? drafts : [];
+  const blocks = list.map((draft, index) => {
+    const earlier = earlierLines(draft, ledger);
+    return [
+      String(index + 1),
+      // The passage without the tags and notes of the stored text: they never leave the app
+      `Teksti: ${onOneLine(plainView(asText(draft.quote)).text) || '–'}`,
+      ...(earlier.length > 0 ? earlier.map(line => `Aiemmin: ${line}`) : ['Aiemmin: –']),
+      `Väite: ${onOneLine(draft.note) || '–'}`
+    ].join('\n');
+  });
+  return {
+    id: 'review',
+    role: CONFIRM_ROLE,
+    rules: CONFIRM_RULES.slice(),
+    instruction: ['Ratkaise nämä epäilyt.', ...blocks].join('\n\n'),
+    payloadTag: 'teksti',
+    payloadLabel: 'tarkistettava teksti',
+    parts: [],
+    // A line of a few tokens for each row, and room for a model that reasons although asked not to
+    answerTokens: REVIEW.CONFIRM_ANSWER_TOKENS + REVIEW.QUIET_REASONING_TOKENS
+  };
+}
+
+// A row's number at the start of a line of the answer, and the words a row's answer ends with. Only the whole
+// "EI RISTIRIITAA" takes a row away: a bare "EI" after a reason was seen to mean "no, these cannot both be
+// true" (29 Nov 2026: "Ranne vaihtuu oikeaksi, vaikka aiemmin vasen EI"), so it decides nothing
+const VERDICT_ROW = /^[ \t]*[*_#>-]{0,3}[ \t]*(\d{1,2})[*_]{0,2}[ \t]*[:.)][ \t]*/gmu;
+const VERDICT_WORDS = '(EI\\s+RISTIRIITAA|NO\\s+CONTRADICTION|RISTIRIITA|CONTRADICTION)';
+const VERDICT_LAST = new RegExp(`(?<![\\p{L}])${VERDICT_WORDS}[\\s\\p{P}\\p{S}]*$`, 'iu');
+const VERDICT_CAPITALS = new RegExp(`(?<![\\p{L}])${VERDICT_WORDS}(?![\\p{L}])`, 'gu');
+const isDenial = (words) => /^(?:EI|NO)\s/iu.test(words);
+
+/**
+ * The answer of the second look: for each row 'no' (the model says there is no contradiction), 'yes', or null
+ * when the answer says nothing readable of it. A row's answer runs from its number to the next row's number;
+ * the words it ends with decide, or failing that the last verdict written in capitals. A number answered twice
+ * keeps its first answer.
+ * @param {string} answerText
+ * @param {number} count how many rows were asked
+ * @returns {Array<'yes'|'no'|null>}
+ */
+function parseVerdicts(answerText, count) {
+  const verdicts = Array.from({ length: Math.max(0, count | 0) }, () => null);
+  const text = stripReasoning(asText(answerText).replace(/\r\n?/g, '\n'));
+  const marks = [];
+  VERDICT_ROW.lastIndex = 0;
+  let match;
+  while ((match = VERDICT_ROW.exec(text)) !== null) marks.push({ index: Number(match[1]) - 1, from: match.index, body: match.index + match[0].length });
+  marks.forEach((mark, at) => {
+    if (mark.index < 0 || mark.index >= verdicts.length || verdicts[mark.index] !== null) return;
+    const body = text.slice(mark.body, at + 1 < marks.length ? marks[at + 1].from : text.length);
+    // The row's own line first: what a model adds under its last row (a summary) is not that row's answer
+    const last = VERDICT_LAST.exec(body.split('\n')[0]) || VERDICT_LAST.exec(body);
+    const capitals = last ? null : body.match(VERDICT_CAPITALS);
+    const words = last ? last[1] : capitals ? capitals[capitals.length - 1] : null;
+    if (words) verdicts[mark.index] = isDenial(words) ? 'no' : 'yes';
+  });
+  return verdicts;
+}
+
+// Does this check ask for the second look: the quick continuity run only (never the slower run with reasoning)
+const confirms = (check) => isContinuity(check) && isQuiet(check) && !isThorough(check) && check.confirm === true;
 
 function defaultRunId() {
   const random = Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, '0');
@@ -986,10 +1404,20 @@ function pickAcrossBatches(entries, max) {
  * @param {() => string} [params.makeId]
  * @param {(built: object, folderName?: string) => {dropped: string}} [params.describeParts] the context builder's
  * @param {string} [params.noAIMessage]
+ * @param {boolean} [params.ledger] for the continuity check: the chapters before hold confirmed entries
+ * @param {{charsPerToken: number, calibrated: boolean}} [params.measure] a measurement held from an earlier run
+ *   of the same command (Tarkista koko kirja); the result hands the run's own back as `measure`
  * @returns {{done: Promise<object>, cancel: () => void}}
  *
  * The result: { runId, checkId, outcome: 'ok'|'partial'|'failed'|'stopped'|'blocked', batches, done, failed,
- * drafts, covered, unlocated, duplicates, model, logId, dropped, message }. `done` counts the batches that were
+ * drafts, covered, unlocated, duplicates, denied, deniedRows, withdrawn, basis, model, logId, dropped, message,
+ * measure }. `denied` counts the findings of a continuity check that said of themselves that nothing is wrong and
+ * were left out, and `deniedRows` holds them ({ quote, note }, at most REVIEW.DENIED_SHOWN). The rows the model
+ * took back when it was asked about each one again (check.confirm, confirmTask) are counted in `denied` too, and
+ * by themselves in `withdrawn`; their row has `second: true`. `basis` is null, or for a
+ * continuity run that carried no line of Jatkuvuuskirja 'no-entries' (the chapters before hold no confirmed
+ * entry) or 'no-lines' (they do, and none was sent). `duplicates` counts the rows that repeated another row:
+ * the same passage against the same source, or a row that said so itself. `done` counts the batches that were
  * worked through (answered, failed or skipped); `drafts` have raw offsets valid for params.text; `covered` are
  * the raw ranges of the batches that gave a readable answer; `model` is the id as the request layer reports it.
  * A check with maxPerBatch takes at most that many findings of one answer, and one with maxFindings keeps at
@@ -1020,11 +1448,18 @@ function runReview(params) {
     covered: [],
     unlocated: 0,
     duplicates: 0,
+    denied: 0,
+    deniedRows: [],
+    withdrawn: 0,
+    basis: null,
     model: null,
     logId: null,
     dropped: null,
-    message: null
+    message: null,
+    measure: null
   };
+  // The lines of Jatkuvuuskirja the requests of a continuity run carried
+  let ledgerLines = 0;
 
   const report = (batch) => {
     if (typeof onProgress !== 'function') return;
@@ -1035,6 +1470,37 @@ function runReview(params) {
       // A broken listener must not end the run
     }
   };
+
+  // The second look at the rows of one answer (confirmTask): the drafts the model stands behind, or null when
+  // the run was stopped meanwhile. A request that cannot be built or sent, or an answer that cannot be read,
+  // takes nothing away: the rows stay as the first answer gave them.
+  async function secondLook(plan, batch, drafts, ledger) {
+    const task = { ...confirmTask(drafts, ledger), payload: batch.text };
+    const built = (plan.measure ? build(task, plan.measure) : build(task)) || {};
+    if (built.blocked || built.overBudget) return drafts;
+
+    active = request({
+      system: built.system,
+      messages: built.messages,
+      maxTokens: task.answerTokens,
+      thinking: 'off',
+      temperature: 0,
+      meta: { action: 'review', actionLabel: `Tarkistus: ${check.label} (varmistus)`, instruction: '', chapterId, runId }
+    });
+    const answer = (await active.result) || {};
+    active = null;
+    if (answer.cancelled || cancelled) return null;
+    if (answer.ok === false || answer.refused) return drafts;
+
+    const verdicts = parseVerdicts(answer.text, drafts.length);
+    return drafts.filter((draft, index) => {
+      if (verdicts[index] !== 'no') return true;
+      result.denied += 1;
+      result.withdrawn += 1;
+      if (result.deniedRows.length < REVIEW.DENIED_SHOWN) result.deniedRows.push({ quote: draft.quote, note: draft.note, second: true });
+      return false;
+    });
+  }
 
   // One batch: 'ok' | 'failed' | 'skipped' | 'stopped' | 'fatal'
   async function runBatch(plan, batch) {
@@ -1060,8 +1526,10 @@ function runReview(params) {
     }
 
     const sources = continuity ? contextSources(built) : undefined;
+    const ledger = continuity ? ledgerSources(built) : undefined;
     // Nothing to compare this batch with: no request
-    if (continuity && sources.length === 0) return 'skipped';
+    if (continuity && sources.length === 0 && ledger.length === 0) return 'skipped';
+    if (continuity) ledgerLines += ledger.length;
 
     active = request({
       system: built.system,
@@ -1071,7 +1539,7 @@ function runReview(params) {
       ...(quiet ? { thinking: 'off', temperature: 0 } : {}),
       meta: {
         action: 'review',
-        actionLabel: `Tarkistus: ${check.label}`,
+        actionLabel: isThorough(check) ? `Tarkistus: ${check.label} (perusteellinen)` : `Tarkistus: ${check.label}`,
         // An own check's instruction is the author's text; a built-in one is ours
         instruction: check.builtin ? '' : asText(check.instruction),
         chapterId,
@@ -1089,10 +1557,14 @@ function runReview(params) {
     if (judged.status === 'stopped') return 'stopped';
     if (judged.status === 'failed') {
       const extra = judged.reason === 'unparsed' ? { answer: asText(answer.text).slice(0, REVIEW.ANSWER_SAMPLE_CHARS) } : {};
-      fail(judged.reason, judged.message, extra);
+      // The slower run is known to end this way on a chapter without contradictions (model trial P0, 5.3): it
+      // says so, and does not send the author to raise a limit
+      fail(judged.reason, judged.reason === 'reasoning-exhausted' && isThorough(check) ? THOROUGH_NO_ANSWER : judged.message, extra);
       return judged.fatal ? 'fatal' : 'failed';
     }
 
+    // What the run had counted before this part (a stop during the second look takes the part's share back)
+    const counted = { denied: result.denied, rows: result.deniedRows.length, failed: result.failed.length };
     let findings = parsed.findings;
     if (judged.status === 'truncated') {
       // The last finding of a cut answer was cut mid-way
@@ -1100,7 +1572,41 @@ function runReview(params) {
       fail(judged.reason, judged.message);
     }
 
-    const anchored = anchorFindings({ ...parsed, findings }, { raw: text, view: plan.view, batch, sources }, deps);
+    let repeats = 0;
+    if (continuity) {
+      // A row that says of itself that nothing is wrong is not a finding. It is counted, and kept for the run's
+      // line: the author can read what the model listed and talked itself out of
+      const kept = [];
+      for (const finding of findings) {
+        if (deniesItself(finding)) {
+          result.denied += 1;
+          if (result.deniedRows.length < REVIEW.DENIED_SHOWN) {
+            result.deniedRows.push({ quote: finding.quote, note: nameEntries(finding.note, ledger) });
+          }
+        } else if (repeatsItself(finding)) {
+          // Nor is a row that says it only repeats another one
+          repeats += 1;
+        } else {
+          kept.push(finding);
+        }
+      }
+      findings = kept;
+    }
+
+    const anchored = anchorFindings({ ...parsed, findings }, { raw: text, view: plan.view, batch, sources, ledger }, deps);
+    if (confirms(check) && anchored.drafts.length > 0) {
+      // The rows that are left are asked of the model once more, each by itself
+      const kept = await secondLook(plan, batch, anchored.drafts, ledger);
+      if (kept === null) {
+        // Stopped during the second look: the part was not read to its end, and nothing of it is counted
+        result.denied = counted.denied;
+        result.deniedRows.length = counted.rows;
+        result.failed.length = counted.failed;
+        return 'stopped';
+      }
+      anchored.unlocated = kept.filter(draft => !draft.located).length;
+      anchored.drafts = kept;
+    }
     anchored.drafts.forEach((draft, rank) => {
       // A suggestion nobody asked for is not shown as one
       if (check.suggest !== true) draft.suggestion = null;
@@ -1108,13 +1614,14 @@ function runReview(params) {
       ranked.push({ draft, batch: batch.index, rank });
     });
     result.unlocated += anchored.unlocated;
-    result.duplicates += anchored.duplicates;
+    result.duplicates += anchored.duplicates + repeats;
     result.covered.push(plan.view.rawRange(batch.from, batch.to));
     return 'ok';
   }
 
   async function work() {
-    const plan = planReview({ check, text, range, note, build, deps, noAIMessage });
+    const plan = planReview({ check, text, range, note, build, deps, noAIMessage, ledger: params.ledger, measure: params.measure });
+    result.measure = plan.measure;
     if (plan.blocked) {
       result.outcome = 'blocked';
       result.message = plan.blocked.message;
@@ -1168,6 +1675,12 @@ function runReview(params) {
       result.drafts = pickAcrossBatches(ranked, maxFindings);
       result.unlocated = result.drafts.filter(draft => !draft.located).length;
     }
+
+    // A continuity run that was compared with no entry of Jatkuvuuskirja says so in its record: "Ei havaintoja"
+    // from three short summaries is not what it is from the book's confirmed entries (review of stage P5, A-04).
+    // 'no-entries': the chapters before hold none; 'no-lines': they do, and none went out (none of them is about
+    // anything the text names, or the author left the part out)
+    if (continuity && succeeded > 0 && ledgerLines === 0) result.basis = params.ledger === false ? 'no-entries' : 'no-lines';
 
     // A feedback run in parts says so whatever the outcome: the writer must
     // know that the model did not see the chapter whole.
@@ -1230,6 +1743,13 @@ module.exports = {
   anchorQuote,
   anchorFindings,
   contextSources,
+  ledgerSources,
+  ledgerReference,
+  hasBackground,
+  deniesItself,
+  confirmTask,
+  parseVerdicts,
+  nameEntries,
   resolveSource,
   anchorReference,
   fixChanges,

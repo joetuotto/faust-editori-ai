@@ -3,13 +3,14 @@
  */
 const RP = require('../../src/services/ai/reviewPass');
 const { plainView } = require('../../src/editor/plainView');
-const { BUILTIN_CHECKS } = require('../../src/services/review/reviewChecks');
+const { BUILTIN_CHECKS, thoroughCheck } = require('../../src/services/review/reviewChecks');
 
 const {
   REVIEW, LABELS, NONE_MARKERS, SEVERITY_WORDS,
   buildReviewTask, renderReviewRequest, selectReviewLines, planBatches, planReview,
   parseFindings, judgeBatch, anchorQuote, anchorFindings,
-  contextSources, resolveSource, anchorReference, fixChanges, runReview
+  contextSources, ledgerSources, ledgerReference, hasBackground, deniesItself, confirmTask, parseVerdicts, nameEntries, resolveSource, anchorReference,
+  fixChanges, runReview
 } = RP;
 
 // ---------------------------------------------------------------------------
@@ -907,13 +908,53 @@ describe('the request', () => {
     expect(REVIEW.NOTE_MAX_CHARS).toBe(1000);
   });
 
-  test('buildReviewTask for continuity asks for LAINAUS, VERTAA, LÄHDE, HUOMIO and the entry and summary parts', () => {
+  // The rule the model trial added (P0, results 5.4), word for word
+  const ONCE = '- Useimmissa kohdissa ristiriitoja ei ole. Käy taustatiedot läpi kerran. Jos ristiriitaa ei löydy, vastaa EI HAVAINTOJA äläkä etsi uudelleen. Älä kirjoita havaintoa kohdasta, joka on taustatietojen kanssa yhtäpitävä.';
+  // Fix round 1 of stage P5 (A-02): on a chapter without contradictions the check held different days, clocks and
+  // measures against each other (4, 3 and 0 false alarms in three runs). With this rule before the trial's own:
+  // no card in four runs on the clean chapter, and 4 and 4 of the ten planted contradictions found
+  const SAME = '- Vertaa vain samaa asiaa samaan. Taustatiedot kertovat aiemmista hetkistä: myöhempi päivä, toinen kellonaika tai uusi tapahtuma ei ole ristiriita. Ristiriita on, kun <teksti> kertoo samasta tapahtumasta, henkilöstä tai esineestä toisin kuin taustatieto.';
+
+  test('buildReviewTask for continuity is the prompt the model trial ended with: the ledger, its line format, ids under LÄHDE, one rule more', () => {
     const task = buildReviewTask({ check: check('continuity'), note: '' });
 
     expect(task.role).toBe('Olet kustannustoimittaja. Vertaat käsikirjoituksen kohtaa kirjan taustatietoihin ja raportoit ristiriidat.');
+    // P0 results section 8, "Continuity check against the ledger": every line as written there
+    expect(task.rules).toEqual([
+      '- Etsi vain ristiriitoja: kohdat, joissa <teksti> sanoo jotakin, mikä ei voi olla totta yhtä aikaa taustatietojen kanssa. Taustatietoja ovat <tarinakansio>, <tarinakansio_mainitut>, <tarinakansio_lisatyt>, <aiemmat_luvut> ja <jatkuvuuskirja>. Älä kommentoi tyyliä, kieltä tai juonta.',
+      '- <jatkuvuuskirja> on kirjailijan vahvistamia kirjauksia aiemmista luvuista, yksi rivillään: tunnus | luku | laji | kuka tai mikä | kirjaus | lainaus aiemmasta luvusta.',
+      '- Tieto, jota taustatiedoissa ei mainita, ei ole ristiriita. Älä arvaile.',
+      // The rule of the trial (5.4) stays the last one before the format, as it was measured
+      SAME,
+      ONCE,
+      '- Jokainen havainto on neljä riviä täsmälleen tässä muodossa:',
+      'LAINAUS: kohta <teksti>-osasta sanasta sanaan, enintään 25 sanaa',
+      'VERTAA: kohta taustatiedoista sanasta sanaan, enintään 25 sanaa; kirjauksesta sen lainaus',
+      'LÄHDE: mistä taustatiedosta kohta on: kirjauksen tunnus (esimerkiksi K12), merkinnän nimi tai Luku ja sen numero',
+      'HUOMIO: mikä on ristiriidassa, yksi tai kaksi virkettä',
+      '- Lainaa molemmat kohdat täsmälleen niin kuin ne on kirjoitettu: samat sanat, sama järjestys, samat välimerkit. Älä lyhennä kolmella pisteellä.',
+      '- Jätä tyhjä rivi havaintojen väliin. Älä numeroi, älä käytä lihavointia, älä kirjoita johdantoa tai yhteenvetoa.',
+      '- Jos ristiriitoja ei ole, vastaa vain: EI HAVAINTOJA',
+      '- Enintään 12 havaintoa. Valitse selvimmät.',
+      '- Jos ohjeessa on rivi Tahallista, kirjoittaja kertoo siinä, mikä on tarkoituksellista. Älä huomauta niistä asioista.'
+    ]);
+    // The entries of Jatkuvuuskirja beside the Tarinakansio entries and the summaries
+    expect(task.parts).toEqual(['codexAlways', 'codexMentioned', 'summaries', 'ledger', 'ledgerState', 'ledgerOpen']);
+    // The summaries as before; the ledger's lines get the room the model trial's 54 entries needed, and more
+    expect(task.limits).toEqual({ summaries: 6000, ledger: 16000 });
+    expect(REVIEW.CONTINUITY_LEDGER_CHARS).toBe(16000);
+    expect(task.answerTokens).toBe(2000);
+    expect(task.rules.join('\n')).not.toContain('EHDOTUS');
+    expect(buildReviewTask({ check: check('continuity'), note: '', ledger: true }).rules).toEqual(task.rules);
+  });
+
+  test('a book without confirmed entries gets the summaries variant: the same rules without the ledger, with the added rule', () => {
+    const task = buildReviewTask({ check: check('continuity'), note: '', ledger: false });
     expect(task.rules).toEqual([
       '- Etsi vain ristiriitoja: kohdat, joissa <teksti> sanoo jotakin, mikä ei voi olla totta yhtä aikaa taustatietojen kanssa. Taustatietoja ovat <tarinakansio>, <tarinakansio_mainitut>, <tarinakansio_lisatyt> ja <aiemmat_luvut>. Älä kommentoi tyyliä, kieltä tai juonta.',
       '- Tieto, jota taustatiedoissa ei mainita, ei ole ristiriita. Älä arvaile.',
+      SAME,
+      ONCE,
       '- Jokainen havainto on neljä riviä täsmälleen tässä muodossa:',
       'LAINAUS: kohta <teksti>-osasta sanasta sanaan, enintään 25 sanaa',
       'VERTAA: kohta taustatiedoista sanasta sanaan, enintään 25 sanaa',
@@ -925,10 +966,21 @@ describe('the request', () => {
       '- Enintään 12 havaintoa. Valitse selvimmät.',
       '- Jos ohjeessa on rivi Tahallista, kirjoittaja kertoo siinä, mikä on tarkoituksellista. Älä huomauta niistä asioista.'
     ]);
-    expect(task.parts).toEqual(['codexAlways', 'codexMentioned', 'summaries']);
-    expect(task.limits).toEqual({ summaries: 6000 });
-    expect(task.answerTokens).toBe(2000);
-    expect(task.rules.join('\n')).not.toContain('EHDOTUS');
+    expect(task.rules.join('\n')).not.toContain('jatkuvuuskirja');
+    // The parts are the same: a part without entries adds nothing
+    expect(task.parts).toEqual(['codexAlways', 'codexMentioned', 'summaries', 'ledger', 'ledgerState', 'ledgerOpen']);
+  });
+
+  test('Tarkista perusteellisesti is the same check without the added rule: the wording that was measured with reasoning', () => {
+    const quick = buildReviewTask({ check: check('continuity'), note: '' });
+    const thorough = buildReviewTask({ check: thoroughCheck(check('continuity')), note: '' });
+    // Neither of the two rules that go with the quick run: the slow run was measured without them
+    expect(thorough.rules).toEqual(quick.rules.filter(rule => rule !== ONCE && rule !== SAME));
+    expect(quick.rules).toContain(ONCE);
+    expect(quick.rules.indexOf(SAME)).toBe(quick.rules.indexOf(ONCE) - 1);
+    expect(thorough.instruction).toBe(quick.instruction);
+    expect(thorough.parts).toEqual(quick.parts);
+    expect(buildReviewTask({ check: thoroughCheck(check('continuity')), ledger: false }).rules.join('\n')).not.toContain('jatkuvuuskirja');
   });
 
   test('model checks ask only for the style and brief parts', () => {
@@ -1138,8 +1190,14 @@ describe('what is sent', () => {
     expect(sized('filler', { budgetTokens: 500, charsPerToken: 3, totalChars: 1000 })).toBe(1200);
     expect(sized('filler', { budgetTokens: 100, charsPerToken: 3, totalChars: 5000 })).toBe(1200);
 
-    // Continuity keeps half of the room for the entries the batch mentions
-    expect(sized('continuity', { budgetTokens: 4000, charsPerToken: 3, totalChars: 1000 })).toBe(2480);
+    // Continuity keeps half of the room for the entries the batch mentions. Sent without reasoning (stage P5),
+    // it reserves 1 000 tokens instead of the 10 000 of a reasoning check: (4000 − 1000) × 3 − 1040, halved.
+    // Its slower form with reasoning reserves as before: (4000 − 2000) × 3 − 1040, halved
+    expect(sized('continuity', { budgetTokens: 4000, charsPerToken: 3, totalChars: 1000 })).toBe(3980);
+    expect(planReview({
+      check: thoroughCheck(check('continuity')), text, range: null, note: '', deps,
+      build: () => ({ blocked: null, parts: [], budgetTokens: 4000, charsPerToken: 3, totalChars: 1000 })
+    }).maxChars).toBe(2480);
     expect(sized('continuity', { budgetTokens: 30000, charsPerToken: 3, totalChars: 1000 })).toBe(6000);
     expect(sized('continuity', { budgetTokens: 500, charsPerToken: 3, totalChars: 1000 })).toBe(1200);
 
@@ -1164,7 +1222,9 @@ describe('what is sent', () => {
     // A window of the default size (32 000 tokens, about 25 000 left for the prompt): the whole reserve
     const roomy = { budgetTokens: 25000, charsPerToken: 2.43, totalChars: 1300 };
     expect(plan('filler', roomy).task.answerTokens).toBe(11500);
-    expect(plan('continuity', roomy).task.answerTokens).toBe(12000);
+    // Jatkuvuus asks for no reasoning since stage P5: the small reserve of a quiet check; its slower form the whole one
+    expect(plan('continuity', roomy).task.answerTokens).toBe(3000);
+    expect(planReview({ check: thoroughCheck(check('continuity')), text, range: null, note: '', deps, build: () => ({ blocked: null, parts: [], ...roomy }) }).task.answerTokens).toBe(12000);
     expect(plan('reading-feedback', roomy).task.answerTokens).toBe(12000);
     // and a full batch still fits: (25 000 − 10 000) × 2.43 − 1 300 − 40 is more than 9 000
     expect(plan('filler', roomy).maxChars).toBe(9000);
@@ -2658,25 +2718,27 @@ describe('the run', () => {
       done: 1,
       failed: [],
       drafts: [],
-      message: 'Ei vertailtavaa: Tarinakansiossa ei ole tähän tekstiin liittyviä kohteita eikä aiemmilla luvuilla ole tiivistelmiä.'
+      message: 'Ei vertailtavaa: Tarinakansiossa ei ole tähän tekstiin liittyviä kohteita, eikä aiemmilla luvuilla ole tiivistelmiä tai vahvistettuja kirjauksia.'
     });
 
     const nonfiction = await startRun({
       check: check('continuity'), text: RECORDED_TEXTS.continuity, build: fakeBuild(), request, folderName: 'Käsikirjoituksen kansio'
     }).done;
-    expect(nonfiction.message).toBe('Ei vertailtavaa: Käsikirjoituksen kansiossa ei ole tähän tekstiin liittyviä kohteita eikä aiemmilla luvuilla ole tiivistelmiä.');
+    expect(nonfiction.message).toBe('Ei vertailtavaa: Käsikirjoituksen kansiossa ei ole tähän tekstiin liittyviä kohteita, eikä aiemmilla luvuilla ole tiivistelmiä tai vahvistettuja kirjauksia.');
     expect(request).not.toHaveBeenCalled();
   });
 
   test('continuity with sources sends the batch and places both passages', async () => {
-    const request = fakeRequest([answer(RECORDED[12].text)]);
+    // The second answer is the model's second look at the six rows (confirmTask): it stands behind every one
+    const request = fakeRequest([answer(RECORDED[12].text), answer([1, 2, 3, 4, 5, 6].map(n => `${n}: RISTIRIITA`).join('\n'))]);
     const result = await startRun({
       check: check('continuity'), text: RECORDED_TEXTS.continuity, build: fakeBuild({ parts: builtParts() }), request
     }).done;
 
-    expect(request).toHaveBeenCalledTimes(1);
-    // The answer and the reasoning reserve (final pass T-065; was 2000)
-    expect(request.mock.calls[0][0].maxTokens).toBe(REVIEW.CONTINUITY_ANSWER_TOKENS + REVIEW.REASONING_TOKENS);
+    expect(request).toHaveBeenCalledTimes(2);
+    // The answer and the reserve of a check that asks for no reasoning (stage P5; with reasoning it was 12 000)
+    expect(request.mock.calls[0][0].maxTokens).toBe(REVIEW.CONTINUITY_ANSWER_TOKENS + REVIEW.QUIET_REASONING_TOKENS);
+    expect(request.mock.calls[0][0]).toMatchObject({ thinking: 'off', temperature: 0 });
     expect(result.outcome).toBe('ok');
     expect(result.drafts).toHaveLength(6);
     expect(result.drafts.every(draft => draft.located && draft.ref.located && draft.suggestion === null)).toBe(true);
@@ -3159,6 +3221,773 @@ describe('Pika-arvio: a check without reasoning and with limits (stage P3)', () 
       const plain = fakeBuild(TIGHT);
       await startRun({ check: check('filler'), build: plain, request: fakeRequest(answerByParagraph) }).done;
       expect(plain.mock.calls.every(call => call.length === 1)).toBe(true);
+    });
+  });
+});
+
+// Long-manuscript stage P5: the continuity check against the confirmed entries of Jatkuvuuskirja. Every entry
+// goes out as one line with a short id; a finding that names an id under LÄHDE rests on that entry as it is
+// stored. The answers below are in the shapes the model trial saw (P0, results 5.3).
+describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
+  const continuity = check('continuity');
+  const PALUU = [
+    'Torstai-iltana Pekka istui Marketan keittiössä. Hänen oikea ranteensa oli sidottu Annan huiviin.',
+    '',
+    'Marketta katsoi häntä sinisillä silmillään. – Montako niitä oli?',
+    '',
+    '– Kahdeksantoista kirjettä, Pekka sanoi ja otti avaimen rintataskustaan.'
+  ].join('\n');
+  // The entries as the context builder lists them in a built request (contextBuilder.js, item.ledger)
+  const line = (key, number, title, kind, subject, text, quote, id, extra = {}) => ({
+    key: `ledger:${id}`,
+    label: key,
+    text: `${key} | Luku ${number} | ${kind} | ${subject} | ${text} | ${quote ? `”${quote}”` : '–'}`,
+    ledger: { key, id, chapterId: `l${number}`, number, title, name: `Luku ${number} · ${kind} · ${subject}`, quote: quote || '', located: !!quote, ...extra }
+  });
+  const ENTRIES = [
+    line('K1', 1, 'Avain', 'Fakta', 'Marketta Lind', 'Marketalla on harmaat silmät.', 'harmaat silmät olivat yhtä terävät kuin silloin', 'e-eyes'),
+    line('K2', 3, 'Vene', 'Tapahtuma', 'Pekka Aaltonen', 'Pekka loukkaa vasemman ranteensa.', 'kaatui vasemman kätensä varaan', 'e-wrist'),
+    line('K3', 3, 'Vene', 'Fakta', 'Kirjeet', 'Kirjeitä on 23.', 'Niitä oli kaksikymmentäkolme', 'e-letters'),
+    line('K4', 2, '', 'Tila', 'Anna Virta', 'Avain on Annan kaulassa.', '', 'e-key'),
+    line('K5', 2, 'Kirjasto', 'Lupaus', 'Risto Harju', 'Risto lupaa veneen kahdeksaksi.', 'Saat veneen kahdeksaksi', 'e-boat', { located: false })
+  ];
+  const part = (id, items, state = 'sent') => ({ id, where: 'user', label: id, state, locked: false, text: items.map(item => item.text).join('\n'), items });
+  const ledgerBuilt = (extra = []) => [part('ledger', ENTRIES.slice(0, 4)), part('ledgerOpen', ENTRIES.slice(4)), ...extra];
+  const run = (answerText, params = {}) => startRun({
+    check: continuity, text: PALUU, build: fakeBuild({ parts: ledgerBuilt() }), request: fakeRequest([answer(answerText)]), ...params
+  });
+
+  test('ledgerSources lists the entries of the three parts with their short ids, their own ids and chapters', () => {
+    const sources = ledgerSources({ parts: ledgerBuilt() });
+    expect(sources.map(source => [source.key, source.id, source.chapterId, source.label])).toEqual([
+      ['K1', 'e-eyes', 'l1', 'Luku 1: Avain'], ['K2', 'e-wrist', 'l3', 'Luku 3: Vene'], ['K3', 'e-letters', 'l3', 'Luku 3: Vene'],
+      // A chapter without a title is named by its number
+      ['K4', 'e-key', 'l2', 'Luku 2'], ['K5', 'e-boat', 'l2', 'Luku 2: Kirjasto']
+    ]);
+    expect(sources[0]).toMatchObject({ quote: 'harmaat silmät olivat yhtä terävät kuin silloin', located: true, number: 1, title: 'Avain' });
+    expect(sources[0].text).toBe(ENTRIES[0].text);
+    // An entry without a quote, and one whose quote no longer stands in its chapter, are sources like the others
+    expect(sources[3]).toMatchObject({ quote: '', located: false });
+    expect(sources[4]).toMatchObject({ quote: 'Saat veneen kahdeksaksi', located: false });
+
+    // A part that was dropped or switched off gives nothing; lines without an id (writing at the cursor) are no sources
+    expect(ledgerSources({ parts: [part('ledger', ENTRIES.slice(0, 2), 'excluded'), part('ledgerOpen', ENTRIES.slice(4), 'cut')] }).map(source => source.key)).toEqual(['K5']);
+    const unkeyed = { ...ENTRIES[0], ledger: { ...ENTRIES[0].ledger, key: null } };
+    expect(ledgerSources({ parts: [part('ledgerState', [unkeyed])] })).toEqual([]);
+    expect(ledgerSources(null)).toEqual([]);
+    expect(ledgerSources({ parts: builtParts() })).toEqual([]);
+  });
+
+  test('a request has something to compare with when it carries an entry, a summary or a ledger line', () => {
+    expect(hasBackground({ parts: ledgerBuilt() })).toBe(true);
+    expect(hasBackground({ parts: builtParts() })).toBe(true);
+    expect(hasBackground({ parts: [] })).toBe(false);
+    expect(hasBackground({ parts: [part('ledger', ENTRIES.slice(0, 1), 'dropped')] })).toBe(false);
+  });
+
+  test('ledgerReference reads one id or several from LÄHDE, in the model\'s spellings, and ignores an id that was not sent', () => {
+    const sources = ledgerSources({ parts: ledgerBuilt() });
+    expect(ledgerReference({ source: 'K2' }, sources)).toEqual({
+      kind: 'ledger', id: 'e-wrist', chapterId: 'l3', label: 'Luku 3: Vene', quote: 'kaatui vasemman kätensä varaan', located: true
+    });
+    for (const named of ['k2', 'K 2', 'kirjaus K2', 'K2 (Luku 3)', '**K2**', 'K02', 'Jatkuvuuskirja: K2.']) {
+      expect(ledgerReference({ source: named }, sources)).toMatchObject({ kind: 'ledger', id: 'e-wrist' });
+    }
+    // Several ids: the first is the reference, the others follow; one named twice is one
+    expect(ledgerReference({ source: 'K3 ja K1, K3' }, sources)).toEqual({
+      kind: 'ledger', id: 'e-letters', chapterId: 'l3', label: 'Luku 3: Vene', quote: 'Niitä oli kaksikymmentäkolme', located: true,
+      also: [{ id: 'e-eyes', chapterId: 'l1', label: 'Luku 1: Avain', quote: 'harmaat silmät olivat yhtä terävät kuin silloin', located: true }]
+    });
+    // An id that was not sent, a chapter, a name, a word that only contains the letters: not an entry
+    for (const named of ['K99', 'Luku 3', 'Marketta Lind', 'OK2', 'K2a', 'KK2', '', null]) expect(ledgerReference({ source: named }, sources)).toBeNull();
+    expect(ledgerReference({ source: 'K99 ja K1' }, sources)).toMatchObject({ id: 'e-eyes' });
+    expect(ledgerReference({ source: 'K1' }, [])).toBeNull();
+  });
+
+  test('a finding that names an id rests on the stored entry: its quote and chapter, never the model\'s VERTAA text', async () => {
+    // The model put the entry's sentence and the quote together under VERTAA (seen in two runs of three)
+    const result = await run([
+      'LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'VERTAA: Kirjaus: "Pekka loukkaa vasemman ranteensa." Lainaus: "kaatui vasemman kätensä varaan"',
+      'LÄHDE: K2',
+      'HUOMIO: Luvussa 3 Pekka loukkasi vasemman ranteensa, tässä sidottu on oikea.',
+      '',
+      'LAINAUS: Marketta katsoi häntä sinisillä silmillään.',
+      'VERTAA: harmaat silmät olivat yhtä terävät kuin silloin',
+      'LÄHDE: K1',
+      'HUOMIO: Marketan silmät ovat aiemmin harmaat.',
+      '',
+      'LAINAUS: – Kahdeksantoista kirjettä, Pekka sanoi',
+      'VERTAA: Niitä oli kaksikymmentäkolme',
+      'LÄHDE: K3, K4',
+      'HUOMIO: Kirjeitä oli 23, ja avain oli Annalla.'
+    ].join('\n')).done;
+
+    expect(result.outcome).toBe('ok');
+    expect(result.drafts.map(draft => [draft.located, draft.ref.kind, draft.ref.id])).toEqual([
+      [true, 'ledger', 'e-wrist'], [true, 'ledger', 'e-eyes'], [true, 'ledger', 'e-letters']
+    ]);
+    expect(result.drafts[0].ref).toEqual({ kind: 'ledger', id: 'e-wrist', chapterId: 'l3', label: 'Luku 3: Vene', quote: 'kaatui vasemman kätensä varaan', located: true });
+    expect(result.drafts[0].ref.quote).not.toContain('Kirjaus:');
+    for (const draft of result.drafts) expect(PALUU.slice(draft.from, draft.to)).toBe(draft.quote);
+    // Two ids: the second entry has no quote, and is a source all the same
+    expect(result.drafts[2].ref.also).toEqual([{ id: 'e-key', chapterId: 'l2', label: 'Luku 2', quote: '', located: false }]);
+  });
+
+  test('the request goes without reasoning, at temperature 0, with the small reserve; the thorough run with reasoning and its own name', async () => {
+    const request = fakeRequest([answer('EI HAVAINTOJA')]);
+    const quick = await run('', { request }).done;
+    expect(quick).toMatchObject({ outcome: 'ok', drafts: [], denied: 0 });
+    expect(request.mock.calls[0][0]).toMatchObject({ thinking: 'off', temperature: 0, maxTokens: 3000 });
+    expect(request.mock.calls[0][0].meta.actionLabel).toBe('Tarkistus: Jatkuvuus');
+    expect(request.mock.calls[0][0].system).toContain('Käy taustatiedot läpi kerran.');
+
+    const slow = fakeRequest([answer('EI HAVAINTOJA')]);
+    await run('', { check: thoroughCheck(continuity), request: slow }).done;
+    const sent = slow.mock.calls[0][0];
+    expect(sent).not.toHaveProperty('thinking');
+    expect(sent).not.toHaveProperty('temperature');
+    expect(sent.maxTokens).toBe(REVIEW.CONTINUITY_ANSWER_TOKENS + REVIEW.REASONING_TOKENS);
+    expect(sent.meta.actionLabel).toBe('Tarkistus: Jatkuvuus (perusteellinen)');
+    expect(sent.system).not.toContain('Käy taustatiedot läpi kerran.');
+    expect(sent.system).toContain('<jatkuvuuskirja> on kirjailijan vahvistamia kirjauksia');
+  });
+
+  test('the flag of the book decides the wording: without confirmed entries the rules do not speak of the ledger', async () => {
+    const request = fakeRequest([answer('EI HAVAINTOJA')]);
+    await startRun({ check: continuity, text: PALUU, build: fakeBuild({ parts: builtParts() }), request, ledger: false }).done;
+    expect(request.mock.calls[0][0].system).not.toContain('jatkuvuuskirja');
+    expect(request.mock.calls[0][0].system).toContain('Käy taustatiedot läpi kerran.');
+    const withLedger = fakeRequest([answer('EI HAVAINTOJA')]);
+    await run('', { request: withLedger, ledger: true }).done;
+    expect(withLedger.mock.calls[0][0].system).toContain('kirjauksen tunnus (esimerkiksi K12)');
+  });
+
+  test('a row that says of itself that nothing is wrong never becomes a finding', async () => {
+    const result = await run([
+      'LAINAUS: Torstai-iltana Pekka istui Marketan keittiössä.',
+      'VERTAA: tiistaiaamuna',
+      'LÄHDE: K1',
+      'HUOMIO: Ei ristiriitaa: torstai on tiistain jälkeen.',
+      '',
+      'LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'VERTAA: kaatui vasemman kätensä varaan',
+      'LÄHDE: K2',
+      'HUOMIO: Ranne on eri kuin luvussa 3.',
+      '',
+      'LAINAUS: Marketta katsoi häntä',
+      'LÄHDE: K1',
+      'HUOMIO: Yhtäpitävä taustatietojen kanssa.',
+      '',
+      'LAINAUS: otti avaimen rintataskustaan',
+      'LÄHDE: K4',
+      'HUOMIO: – Ei havaintoa.'
+    ].join('\n')).done;
+    expect(result.outcome).toBe('ok');
+    expect(result.denied).toBe(3);
+    expect(result.drafts.map(draft => draft.note)).toEqual(['Ranne on eri kuin luvussa 3.']);
+
+    // An answer of nothing but such rows is a check that found nothing, not a failure
+    const clean = await run(Array.from({ length: 12 }, (_unused, i) => `LAINAUS: Pekka istui Marketan keittiössä.\nLÄHDE: K${(i % 4) + 1}\nHUOMIO: Ei ristiriitaa.`).join('\n\n')).done;
+    expect(clean).toMatchObject({ outcome: 'ok', drafts: [], denied: 12, failed: [] });
+  });
+
+  test('deniesItself: the three openings of the contract and their plural forms, whatever stands before them', () => {
+    for (const note of ['Ei ristiriitaa.', 'ei ristiriitaa: kaikki täsmää', 'Ei ristiriitoja taustatietojen kanssa.', 'Yhtäpitävä.', 'Yhtäpitävät tiedot.', 'Ei havaintoa.', 'Ei havaintoja.', '– Ei ristiriitaa', '"Ei ristiriitaa"', '  Ei   ristiriitaa']) {
+      expect(deniesItself({ note })).toBe(true);
+    }
+    for (const note of ['Ristiriita: silmät ovat harmaat.', 'Silmien väri ei ole yhtäpitävä luvun 1 kanssa.', 'Tässä ei ristiriitaa pitäisi olla, mutta ranne on eri.', '', null]) {
+      expect(deniesItself({ note })).toBe(false);
+    }
+    expect(deniesItself(null)).toBe(false);
+  });
+
+  test('deniesItself: a note that ends by saying there is no contradiction, as the model wrote it in the app', () => {
+    // Seen with the added rule on the test book (28 Nov 2026): the denial comes last
+    for (const note of [
+      'Aiemman luvun mukaan Risto lupasi veneensä, joten saareen mentiin veneellä, mutta tekstissä Anna ajaa Pekan lava-autoa Myllytielle. Tämä ei kuitenkaan ole suora ristiriita, koska automatka voi tapahtua veneilyn jälkeen.',
+      'Aiemmissa luvuissa ei mainita, minä viikonpäivänä Pekka lähti, joten maanantai ei ole ristiriidassa.',
+      'Teksti sijoittaa saarimatkan torstaiaamuun, kun taas Pekka lupasi palata kirjeiden kanssa torstai-iltana. Tämä ei ole ristiriita, vaan tarkennus.',
+      'Ikä mainitaan molemmissa. Kyse ei siis ole varsinainen ristiriita.',
+      'Päivä on sama, joten kohta ei ole ristiriidassa kirjauksen K3 kanssa',
+      'Kellonajat eivät ole ristiriidassa.'
+    ]) {
+      expect(deniesItself({ note })).toBe(true);
+    }
+    // Seen in the app review of stage P5 (29 Nov 2026, A-01): six of fourteen cards said in their own note that
+    // there is nothing. None began with the contract's openings; each ends with the denial
+    for (const note of [
+      'Risto sanoi lähtevänsä heti Ulkoluodolle, mutta torstai-iltana hänet nähdään työntämässä polkupyörää Myllytiellä; ei välttämättä ristiriita, joten ei havaintoa.',
+      'Eri kellot ja eri päivät, ei ristiriitaa.',
+      'Avain oli aiemmin Pekan rintataskussa, mutta K15/K16 mukaan Anna piti avainta kaulassaan; teksti ei kerro, miten avain palasi Pekalle, mutta ei suora ristiriita.',
+      'Pekka lupasi olla lukematta kirjeitä, mutta myöntää lukeneensa pari päällimmäistä; tämä on tahallinen juonikäänne, ei ristiriita taustatietojen kanssa.',
+      'Matkan kesto ei kerro etäisyyttä kilometreinä; ei ristiriitaa.',
+      'Ei suora ristiriita, mutta kuusi vuotta sitten -maininta ei ole taustatiedoissa; ei havaintoa.'
+    ]) {
+      expect(deniesItself({ note })).toBe(true);
+    }
+    // Seen in the fix round's own runs on the clean chapter (29 Nov 2026): twelve rows that each end in a denial
+    for (const note of [
+      'Marketan mukaan Pekka lähti tiistaina, mutta lupauksen mukaan saareen piti mennä torstaina. Tässä tiistai viittaa lähtöön Myllytieltä, ei saareen — ei selvää ristiriitaa.',
+      'Anna oli luvannut pitää avaimen kaulassaan siihen asti, kun arkku on auki, mutta luovuttaa sen nyt Marketalle. Tulkinnanvarainen, ei selvää ristiriitaa.',
+      'Aiemmin Pekka ajoi itse punaista lava-autoa Myllytielle — ei kuitenkaan suora ristiriita, koska kyse on eri päivästä ja kuljettajasta. Tarkennus: ristiriitaa ei ole, koska kirjaus K1 kertoo tiistaista ja teksti torstaista.',
+      'Aiemmin Pekka ajoi itse punaista lava-autoaan Myllytielle; tässä Anna ajaa samaa autoa. Tämä ei ole ristiriita, koska kyse on eri päivästä — tarkistettu, ei havaintoa.',
+      'Lupaus taskukellosta täyttyy; ei ristiriitaa.',
+      'Ikä täsmää. Ei ristiriitaa.',
+      'Ristiriitaa ei ole.'
+    ]) {
+      expect(deniesItself({ note })).toBe(true);
+    }
+    for (const note of ['Ikä on ristiriidassa K3:n kanssa. Muuta ristiriitaa ei ole.', 'Tässä ristiriitaa ei ole vähäisenä pidettävä.']) {
+      expect(deniesItself({ note })).toBe(false);
+    }
+    // Review of stage P5, C-02: the rule had a free word between "ole" and "ristiriita", read the last sentence
+    // whatever stood before it, and took a condition for a conclusion. The first three are findings; the fourth
+    // leaves the matter open, and the author decides
+    for (const note of [
+      'Kirjauksen K12 mukaan kirjeitä on 23, tekstissä 18. Tämä ei ole pieni ristiriita.',
+      'Tekstissä Marketta on 69, kirjauksessa 71. Tämä ei ole tulkinnanvarainen ristiriita.',
+      'Tieto on ristiriidassa K9:n kanssa. Se ei ole ristiriidassa K4:n kanssa.',
+      'Tämä ei välttämättä ole ristiriita, jos kello on eri.',
+      // More of the same kinds
+      'Ikä on ristiriita luvun 1 kanssa. Silmien väri ei ole ristiriidassa.',
+      'Tämä ei ole ristiriita, koska kello on eri, mutta päivä on väärä.',
+      'Marketta sanoi aiemmin "Niitä kirjeitä sinä et lue", mikä on kielto; nyt hän sanoo, ettei tainnut kieltää. Tämä on ristiriita Marketan oman aiemman lauseen kanssa.',
+      'Toistettu havainto ranteesta.'
+    ]) {
+      expect(deniesItself({ note })).toBe(false);
+    }
+    // A finding that says what is wrong is kept, also when it speaks of a contradiction or hedges
+    for (const note of [
+      'Aiemman luvun mukaan Pekka ei kertonut mökin myynnistä Annalle, mutta tekstissä Anna sanoo Pekan kertoneen siitä jo eilen kirjastossa. Tämä on ristiriita.',
+      'Anna sanoo tienneensä myynnistä jo eilen, mutta jatkuvuuskirjan mukaan hän ei tiennyt siitä mitään.',
+      'Etäisyys ja kesto eivät välttämättä ole ristiriidassa, mutta teksti antaa eri mitan kuin kirjaus.',
+      'Tämä ei ole ristiriidassa luvun 2 kanssa, mutta luvussa 1 silmät ovat harmaat.',
+      // The denial stands in an earlier sentence, and the last one says what is wrong
+      'Viikonpäivä ei ole ristiriidassa. Ikä sen sijaan on: luvussa 1 Marketta on 71.',
+      'Marketta ei ole kävellyt satamaan, joten hän ei ole voinut nähdä venettä.',
+      'Tekstissä kirjeitä on kahdeksantoista, mutta jatkuvuuskirjassa niitä on kaksikymmentäkolme.'
+    ]) {
+      expect(deniesItself({ note })).toBe(false);
+    }
+  });
+
+  test('the rows that were left out are counted and kept for the run\'s line, their ids named', async () => {
+    const result = await run([
+      'LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'LÄHDE: K2',
+      'HUOMIO: Ranne on eri kuin luvussa 3.',
+      '',
+      'LAINAUS: Marketta katsoi häntä sinisillä silmillään.',
+      'LÄHDE: K1',
+      'HUOMIO: Silmien väri mainitaan K1:ssä, mutta valo voi muuttaa sävyä; ei välttämättä ristiriita, joten ei havaintoa.',
+      '',
+      'LAINAUS: otti avaimen rintataskustaan',
+      'LÄHDE: K4',
+      'HUOMIO: Eri päivät, ei ristiriitaa.'
+    ].join('\n')).done;
+    expect(result.drafts.map(draft => draft.note)).toEqual(['Ranne on eri kuin luvussa 3.']);
+    expect(result.denied).toBe(2);
+    expect(result.deniedRows).toEqual([
+      { quote: 'Marketta katsoi häntä sinisillä silmillään.', note: 'Silmien väri mainitaan kirjauksessa (Luku 1 · Fakta · Marketta Lind), mutta valo voi muuttaa sävyä; ei välttämättä ristiriita, joten ei havaintoa.' },
+      { quote: 'otti avaimen rintataskustaan', note: 'Eri päivät, ei ristiriitaa.' }
+    ]);
+    // At most REVIEW.DENIED_SHOWN are kept; all are counted
+    const many = await run(Array.from({ length: REVIEW.DENIED_SHOWN + 5 }, (_unused, i) => `LAINAUS: Pekka istui Marketan keittiössä.\nLÄHDE: K${(i % 4) + 1}\nHUOMIO: Ei ristiriitaa.`).join('\n\n')).done;
+    expect(many.denied).toBe(REVIEW.DENIED_SHOWN + 5);
+    expect(many.deniedRows).toHaveLength(REVIEW.DENIED_SHOWN);
+  });
+
+  // Review of stage P5, A-01: two of fourteen cards only repeated another card
+  test('a row that repeats another one is one finding: the same source and a passage inside the other, or a row that says so itself', async () => {
+    const result = await run([
+      'LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'LÄHDE: K2',
+      'HUOMIO: Teksti sanoo sidotun ranteen olevan oikea, mutta jatkuvuuskirjan mukaan loukkaantunut ranne oli vasen.',
+      '',
+      // Four words of the same sentence against the same entry
+      'LAINAUS: Hänen oikea ranteensa oli',
+      'LÄHDE: K2',
+      'HUOMIO: Ranne on väärä.',
+      '',
+      'LAINAUS: – Kahdeksantoista kirjettä, Pekka sanoi',
+      'LÄHDE: K3',
+      'HUOMIO: Kirjeitä oli kaksikymmentäkolme.',
+      '',
+      // Another passage, and the model says itself that it repeats
+      'LAINAUS: Montako niitä oli?',
+      'LÄHDE: K3',
+      'HUOMIO: Määrä on ristiriidassa K3:n kanssa (toistettu havainto).',
+      '',
+      'LAINAUS: Torstai-iltana Pekka istui Marketan keittiössä.',
+      'LÄHDE: K2',
+      'HUOMIO: Toistettu havainto ranteesta.'
+    ].join('\n')).done;
+    expect(result.drafts.map(draft => [draft.quote, draft.ref.id])).toEqual([
+      ['Hänen oikea ranteensa oli sidottu Annan huiviin.', 'e-wrist'],
+      ['– Kahdeksantoista kirjettä, Pekka sanoi', 'e-letters']
+    ]);
+    expect(result.duplicates).toBe(3);
+    expect(result.denied).toBe(0);
+
+    // The wider passage second: still one finding, the first one
+    const wider = await run([
+      'LAINAUS: Hänen oikea ranteensa oli',
+      'LÄHDE: K2',
+      'HUOMIO: Ranne on väärä.',
+      '',
+      'LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'LÄHDE: K2',
+      'HUOMIO: Sidottu ranne on oikea, kirjauksessa vasen.'
+    ].join('\n')).done;
+    expect(wider.drafts.map(draft => draft.quote)).toEqual(['Hänen oikea ranteensa oli']);
+    expect(wider.duplicates).toBe(1);
+
+    // One passage inside another against different entries is two findings, and so are two passages against one entry
+    const two = await run([
+      'LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'LÄHDE: K2',
+      'HUOMIO: Ranne on väärä.',
+      '',
+      'LAINAUS: sidottu Annan huiviin',
+      'LÄHDE: K4',
+      'HUOMIO: Huivi oli jo käytössä avaimen nauhana.',
+      '',
+      'LAINAUS: otti avaimen rintataskustaan',
+      'LÄHDE: K4',
+      'HUOMIO: Avain oli Annan kaulassa.'
+    ].join('\n')).done;
+    expect(two.drafts).toHaveLength(3);
+    expect(two.duplicates).toBe(0);
+  });
+
+  // Review of stage P5, A-05: the short ids of one request stood in the card's note
+  test('the note of a finding names the entries in place of their short ids, and the entries it names are sources too', async () => {
+    const sources = ledgerSources({ parts: ledgerBuilt() });
+    expect(sources[0].name).toBe('Luku 1 · Fakta · Marketta Lind');
+    expect(nameEntries('Avain oli Pekan taskussa, mutta K4/K5 mukaan Anna piti avainta kaulassaan.', sources))
+      .toBe('Avain oli Pekan taskussa, mutta kirjauksen (Luku 2 · Tila · Anna Virta)/kirjauksen (Luku 2 · Lupaus · Risto Harju) mukaan Anna piti avainta kaulassaan.');
+    expect(nameEntries('Tämä on ristiriidassa K1:n kanssa.', sources)).toBe('Tämä on ristiriidassa kirjauksen (Luku 1 · Fakta · Marketta Lind) kanssa.');
+    expect(nameEntries('Kirjauksen K3 mukaan kirjeitä on 23.', sources)).toBe('Kirjauksen (Luku 3 · Fakta · Kirjeet) mukaan kirjeitä on 23.');
+    expect(nameEntries('K2 kertoo muuta. K3:ssa määrä on toinen.', sources))
+      .toBe('Kirjaus (Luku 3 · Tapahtuma · Pekka Aaltonen) kertoo muuta. Kirjauksessa (Luku 3 · Fakta · Kirjeet) määrä on toinen.');
+    // An id that was not sent, and letters that are no id, stay as the model wrote them
+    expect(nameEntries('K99 on tuntematon, OK2 ei ole tunnus eikä K2a.', sources)).toBe('K99 on tuntematon, OK2 ei ole tunnus eikä K2a.');
+    expect(nameEntries('Ei tunnuksia.', sources)).toBe('Ei tunnuksia.');
+    expect(nameEntries('K1 sanoo toisin.', [])).toBe('K1 sanoo toisin.');
+    expect(nameEntries(null, sources)).toBe('');
+    // An entry listed without a name (an older builder) is called by its chapter
+    expect(nameEntries('K1 sanoo toisin.', [{ ...sources[0], name: '' }])).toBe('Kirjaus (Luku 1: Avain) sanoo toisin.');
+
+    // LÄHDE names one entry, the note holds the passage against another: both are shown on the card
+    const result = await run([
+      'LAINAUS: otti avaimen rintataskustaan',
+      'VERTAA: kaatui vasemman kätensä varaan',
+      'LÄHDE: K2',
+      'HUOMIO: K4 mukaan avain oli Annan kaulassa.'
+    ].join('\n')).done;
+    expect(result.drafts[0].note).toBe('Kirjauksen (Luku 2 · Tila · Anna Virta) mukaan avain oli Annan kaulassa.');
+    expect(result.drafts[0].ref).toMatchObject({ kind: 'ledger', id: 'e-wrist', also: [{ id: 'e-key', chapterId: 'l2', label: 'Luku 2', quote: '', located: false }] });
+    // No id under LÄHDE: the note's id is the source
+    expect(ledgerReference({ source: 'Luku 2', note: 'K4 mukaan avain oli Annan kaulassa.' }, sources)).toMatchObject({ kind: 'ledger', id: 'e-key' });
+    expect(ledgerReference({ source: null, note: 'Ei tunnusta.' }, sources)).toBeNull();
+    // Another check's note is left as it is
+    const other = await startRun({ text: PALUU, build: fakeBuild({ parts: ledgerBuilt() }), request: fakeRequest([answer('LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.\nHUOMIO: K2 on tässä vain kirjain ja numero.')]) }).done;
+    expect(other.drafts[0].note).toBe('K2 on tässä vain kirjain ja numero.');
+  });
+
+  // Review of stage P5, A-04: against summaries alone the planted chapter got "Ei havaintoja" four times, and
+  // nothing said what the chapter had been compared with
+  test('a run that carried no line of Jatkuvuuskirja says so in its result: no entries before, or none sent', async () => {
+    const summariesOnly = await startRun({ check: continuity, text: PALUU, build: fakeBuild({ parts: builtParts() }), request: fakeRequest([answer('EI HAVAINTOJA')]), ledger: false }).done;
+    expect(summariesOnly).toMatchObject({ outcome: 'ok', basis: 'no-entries', denied: 0, deniedRows: [] });
+    // The chapters before hold entries, and none of them went out (none is about anything the text names)
+    const noneSent = await startRun({ check: continuity, text: PALUU, build: fakeBuild({ parts: builtParts() }), request: fakeRequest([answer('EI HAVAINTOJA')]), ledger: true }).done;
+    expect(noneSent.basis).toBe('no-lines');
+    expect((await run('EI HAVAINTOJA').done).basis).toBeNull();
+    // A run that read nothing, and a check of another kind, say nothing of it
+    const failed = await startRun({ check: continuity, text: PALUU, build: fakeBuild({ parts: builtParts() }), request: fakeRequest([answer('', { ok: false, error: { code: 'http', message: 'Yhdyskäytävä ei vastannut (502).' } })]), ledger: false }).done;
+    expect(failed).toMatchObject({ outcome: 'failed', basis: null });
+    expect((await startRun({ text: PALUU, build: fakeBuild(), request: fakeRequest([answer('EI HAVAINTOJA')]) }).done).basis).toBeNull();
+  });
+
+  // Review of stage P5, C-06 and A-03: the slow run is known to end without an answer on a clean chapter
+  test('the thorough run that ends at its limit without an answer says what happened, not how to raise a limit', async () => {
+    const empty = answer('', { truncated: true, sawThinking: true, stopReason: 'max_tokens' });
+    const slow = await run('', { check: thoroughCheck(continuity), request: fakeRequest([empty]) }).done;
+    expect(slow.outcome).toBe('failed');
+    expect(slow.failed[0]).toMatchObject({ reason: 'reasoning-exhausted' });
+    expect(slow.message).toBe('Mallin päättely käytti koko vastausrajan, eikä vastausta tullut. Näin käy usein luvussa, jossa ristiriitoja ei ole: tavallinen Tarkista vastaa silloin nopeasti.');
+    // The quick run and the other checks keep the general sentence
+    const quick = await run('', { request: fakeRequest([empty]) }).done;
+    expect(quick.message).toBe('Mallin päättely käytti koko vastausrajan. Suurenna mallin päättelyvaraa tietopaneelin Tekoäly-välilehdellä.');
+  });
+
+  test('only a continuity check drops such rows: another check\'s note is the author\'s to read', async () => {
+    const request = fakeRequest([answer('LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.\nHUOMIO: Ei havaintoa täytesanoista, mutta virke on pitkä.')]);
+    const result = await startRun({ text: PALUU, build: fakeBuild(), request }).done;
+    expect(result.drafts).toHaveLength(1);
+    expect(result.denied).toBe(0);
+  });
+
+  test('a finding without an id falls back to what was sent: a summary or a Tarinakansio entry, or no source at all', async () => {
+    const both = fakeBuild({ parts: [...builtParts(), ...ledgerBuilt()] });
+    const result = await run([
+      'LAINAUS: Marketta katsoi häntä sinisillä silmillään.',
+      'VERTAA: Siniset silmät.',
+      'LÄHDE: Liisa Koskela',
+      'HUOMIO: Väärä henkilö.',
+      '',
+      'LAINAUS: – Kahdeksantoista kirjettä, Pekka sanoi',
+      'VERTAA: Antti kertoo myyneensä autonsa.',
+      'LÄHDE: Luku 1',
+      'HUOMIO: Tiivistelmän mukaan muuta.',
+      '',
+      'LAINAUS: otti avaimen rintataskustaan',
+      'HUOMIO: Avain oli muualla.'
+    ].join('\n'), { build: both }).done;
+    expect(result.drafts.map(draft => [draft.ref.kind, draft.ref.id, draft.ref.located])).toEqual([
+      ['codex', 'liisa', true], ['summary', 'c1', true], [null, null, false]
+    ]);
+  });
+
+  test('a part that mentions nothing but has ledger lines is sent; one with nothing at all is passed', async () => {
+    let builds = 0;
+    const mixed = fakeBuild(() => {
+      builds += 1;
+      // The probe, then three parts: only the second has anything to be compared with, and that is a ledger line
+      return { ...TIGHT, parts: builds === 3 ? [part('ledgerOpen', ENTRIES.slice(4))] : [] };
+    });
+    const request = fakeRequest([answer('EI HAVAINTOJA')]);
+    const some = await startRun({ check: continuity, build: mixed, request }).done;
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(payloadOf(request.mock.calls[0][0])).toBe(PARAGRAPHS[1]);
+    expect(some).toMatchObject({ outcome: 'ok', batches: 3, done: 3, failed: [] });
+  });
+
+  test('a measurement held from an earlier chapter of the same run is the one every part is built with, the probe too', async () => {
+    const held = { charsPerToken: 2.5, calibrated: true };
+    let calls = 0;
+    const build = fakeBuild((task) => {
+      calls += 1;
+      return { budgetTokens: 400, charsPerToken: 3, budget: { charsPerToken: 3 + calls, calibrated: false }, parts: task.payload ? ledgerBuilt() : [] };
+    });
+    const result = await startRun({ check: continuity, build, request: fakeRequest(() => answer('EI HAVAINTOJA')), measure: held }).done;
+    expect(build.mock.calls.every(call => call[1] === held || (call[1] && call[1].charsPerToken === 4))).toBe(true);
+    expect(build.mock.calls[0][1]).toBe(held);
+    // The run hands on the measurement its own plan was counted with
+    expect(result.measure).toEqual({ charsPerToken: 4, calibrated: false });
+    // Without a held one the run's own is reported for the next chapter
+    const first = await startRun({ check: continuity, build: fakeBuild(() => ({ budgetTokens: 400, charsPerToken: 3, budget: { charsPerToken: 3, calibrated: true }, parts: ledgerBuilt() })), request: fakeRequest(() => answer('EI HAVAINTOJA')) }).done;
+    expect(first.measure).toEqual({ charsPerToken: 3, calibrated: true });
+  });
+
+  test('the model wrote the two passages under each other\'s names: an entry\'s line counts as background for the swap', async () => {
+    const result = await run([
+      'LAINAUS: kaatui vasemman kätensä varaan',
+      'VERTAA: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'LÄHDE: K2',
+      'HUOMIO: Ranne on eri.'
+    ].join('\n')).done;
+    expect(result.drafts[0]).toMatchObject({ located: true, quote: 'Hänen oikea ranteensa oli sidottu Annan huiviin.' });
+    expect(result.drafts[0].ref).toMatchObject({ kind: 'ledger', id: 'e-wrist', quote: 'kaatui vasemman kätensä varaan' });
+  });
+
+  // -------------------------------------------------------------------------
+  // Fix round 2 of stage P5 (A-01, A-02)
+  // -------------------------------------------------------------------------
+
+  test('deniesItself: the shapes the verifier of round 1 and the round\'s own first run still saw as cards', () => {
+    // Verification of round 1 (29 Nov 2026): three rows in two runs of three. The ids are as the model wrote them
+    for (const note of [
+      'Tekstissä pöytä on katettu kahdelle, mutta kolmas kuppi otetaan vasta myöhemmin; tämä ei kuitenkaan ole ristiriita K11:n kanssa. Tarkennus: K11 koskee aiempaa hetkeä, ei tätä kohtausta.',
+      'Tekstissä ranne on nyrjähtänyt ja tukisiteessä, aiemmin turvoksissa ja sidottu huivilla; ei ristiriitaa, tila on edennyt.',
+      'Marketta sanoo, että hänen olisi pitänyt hakea kirjeet itse jo kuusi vuotta sitten, mikä viittaa siihen, ettei hän ole käynyt saaressa kuuteen vuoteen; tämä ei ole suoraan ristiriidassa sen kanssa, ettei hän ole kävellyt satamaan huhtikuun jälkeen.'
+    ]) {
+      expect(deniesItself({ note })).toBe(true);
+    }
+    // The round's own run on the clean chapter: twelve rows, six of them cards before the fix. Five say that
+    // the two agree, in words no rule had: the note ends with "täsmää", or with "eikä ristiriitaista"
+    for (const note of [
+      'Kirjeiden määrä täsmää.',
+      'Ikä täsmää.',
+      'Lupaus täsmää.',
+      'Ruudullinen kangas repussa täsmää.',
+      'Avain siirtyy Annalta Marketalle, mikä on odotettua eikä ristiriitaista.',
+      // The other rows of that answer, which the rule of round 1 took already
+      'Tiistaina Pekka ajoi itse punaista lava-autoaan Myllytielle, mutta tekstin mukaan Anna ajoi sen sinne torstaina. Tämä ei ole ristiriita, koska kyse on eri päivästä.',
+      'Eri kello ja eri hetki (luku 2 vs. luku 4), ei ristiriitaa.',
+      'Matkan pituus merellä ei ole ristiriidassa keston kanssa.',
+      'Lupaus taskukellosta täyttyy, ei ristiriitaa.',
+      // The same forms in the plural, and the contract's own word at the end of a note
+      'Päivät täsmäävät.',
+      'Tiedot ovat yhtäpitävät.'
+    ]) {
+      expect(deniesItself({ note })).toBe(true);
+    }
+    // What the forms must not take: a denial that turns, a note that says what does not agree, a claim after
+    // or before the verdict, and a doubt that is no verdict (the second look decides those)
+    for (const note of [
+      'Tekstissä ei mainita Riston terveisiä Marketalle, vaikka Pekan olisi pitänyt ne välittää. Tämä ei ole suora ristiriita, mutta huomionarvoinen puute.',
+      'Ikä ei täsmää.',
+      'Päivä täsmää, mutta kellonaika ei täsmää.',
+      'Kirjeiden määrä ei kuitenkaan täsmää.',
+      'Ikä on ristiriidassa K3:n kanssa. Silmien väri täsmää.',
+      // "täsmää" closes a note that said something else first, or limits what agrees
+      'Ikä on eri kuin luvussa 1. Silmien väri täsmää.',
+      'Tekstissä ikä on 69, kirjauksessa 71; vain syntymäkuukausi täsmää.',
+      'Tekstissä ikä on 69 ja kirjauksessa 71, vain kuukausi täsmää.',
+      'Silmien väri ei ole yhtäpitävä.',
+      'Tekstissä kirjeitä on 18; ei ristiriitaa, jos osa on jäänyt saareen.',
+      'Tekstissä kirjeitä on 18; ei ristiriitaa, mutta määrä on eri kuin kirjauksessa.',
+      'Määrä ei ole ristiriita K3:n kanssa. Tarkennus: ikä sen sijaan on ristiriidassa K1:n kanssa.',
+      'Määrä ei ole ristiriita K3:n kanssa. Tarkennus: K3 kertoo kirjeistä, mutta ikä on väärä.',
+      'Tämä ei ole ristiriidassa sen kanssa, että Anna tiesi, mutta päivä on väärä.',
+      'Kirjeitä on kahdeksantoista eikä kaksikymmentäkolme.',
+      'Aiemmin Risto katsoi järjestyksessä veneen kylkiä, rannetta ja reppua; tässä katseiden järjestys ja katsoja ovat toiset, mutta kyse on eri henkilöstä ja hetkestä, joten tarkista tulkinta.',
+      'Salaisuus paljastetaan nyt, vaikka sen piti pysyä salassa lokakuuhun asti. Tämä on ristiriita: tekstissä Anna saa tietää myynnistä torstai-iltana, kun taas K22:n mukaan asian piti pysyä salassa lokakuuhun asti.'
+    ]) {
+      expect(deniesItself({ note })).toBe(false);
+    }
+  });
+
+  describe('the second look of the quick run', () => {
+    const THREE = [
+      'LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'VERTAA: kaatui vasemman kätensä varaan',
+      'LÄHDE: K2',
+      'HUOMIO: Sidottu ranne on oikea, K2:n mukaan loukkaantunut ranne oli vasen.',
+      '',
+      'LAINAUS: Torstai-iltana Pekka istui Marketan keittiössä.',
+      'VERTAA: Saat veneen kahdeksaksi',
+      'LÄHDE: K5',
+      'HUOMIO: Pekka on illalla keittiössä, vaikka vene luvattiin kahdeksaksi. Tämä on ristiriita.',
+      '',
+      'LAINAUS: – Kahdeksantoista kirjettä, Pekka sanoi',
+      'VERTAA: Niitä oli kaksikymmentäkolme',
+      'LÄHDE: K3, K4',
+      'HUOMIO: Kirjeitä oli kaksikymmentäkolme.'
+    ].join('\n');
+    const SECOND = '1: sama ranne, eri puoli RISTIRIITA\n2: eri hetki, aamun lupaus ja illan keittiö EI RISTIRIITAA\n3: sama nippu, eri määrä RISTIRIITA';
+    const twice = (second, first = THREE) => fakeRequest([answer(first), typeof second === 'string' ? answer(second) : second]);
+
+    test('the task lists every row with its passage, the entry as it was sent without its short id, and the claim', () => {
+      const sources = ledgerSources({ parts: ledgerBuilt() });
+      const drafts = [
+        // An entry of Jatkuvuuskirja, and a second one the note named; the stored passage has a tag and a note
+        {
+          quote: 'Hänen <u>oikea</u> ranteensa[TODO: tarkista] oli sidottu\nAnnan huiviin.',
+          note: 'Sidottu ranne on oikea, kirjauksen (Luku 3 · Tapahtuma · Pekka Aaltonen) mukaan vasen.',
+          ref: { kind: 'ledger', id: 'e-wrist', chapterId: 'l3', label: 'Luku 3: Vene', quote: 'kaatui vasemman kätensä varaan', located: true, also: [{ id: 'e-key', chapterId: 'l2', label: 'Luku 2', quote: '', located: false }] }
+        },
+        // A summary or a Tarinakansio entry: its name and the passage
+        { quote: 'Marketta katsoi häntä sinisillä silmillään.', note: 'Väärä väri.', ref: { kind: 'codex', id: 'liisa', label: 'Liisa Koskela', quote: 'Siniset silmät.', located: true } },
+        // No source at all, and an entry that is no longer among those sent
+        { quote: 'otti avaimen rintataskustaan', note: '', ref: { kind: null, id: null, label: '', quote: '', located: false } },
+        { quote: 'Montako niitä oli?', note: 'Määrä.', ref: { kind: 'ledger', id: 'gone', chapterId: 'l1', label: 'Luku 1: Avain', quote: 'vanha lainaus', located: false } }
+      ];
+      const task = confirmTask(drafts, sources);
+      expect(task).toMatchObject({ id: 'review', payloadTag: 'teksti', payloadLabel: 'tarkistettava teksti', parts: [] });
+      expect(task.answerTokens).toBe(REVIEW.CONFIRM_ANSWER_TOKENS + REVIEW.QUIET_REASONING_TOKENS);
+      expect(task.role).toContain('kustannustoimittaja');
+      // The two words of the answer, and the rule that a doubt stays with the author
+      expect(task.rules.join('\n')).toContain('rivin lopuksi joko RISTIRIITA tai EI RISTIRIITAA');
+      expect(task.rules.join('\n')).toContain('Jos et ole varma, vastaa RISTIRIITA');
+      // The two middle rules are the ones that were measured on the test book (fix report of stage P5, round 2):
+      // a change of their wording is a change of what the second look takes back
+      expect(task.rules).toHaveLength(5);
+      expect(task.rules[1]).toMatch(/^- RISTIRIITA: Teksti ja Aiemmin puhuvat samasta asiasta eivätkä voi molemmat olla totta\. /);
+      expect(task.rules[1]).toContain('joku puhuu menneestä toisin kuin se on aiemmin kerrottu');
+      expect(task.rules[2]).toMatch(/^- EI RISTIRIITAA: Teksti ja Aiemmin puhuvat eri asioista \(eri tapahtuma, eri päivä, eri kello, toinen matkasta ja toinen ajasta\)/);
+      expect(task.rules[2]).toContain('<teksti> itse näyttää, että tilanne muuttuu vasta tässä kohtauksessa (asia kerrotaan nyt, esine annetaan nyt, lupaus täytetään nyt)');
+      expect(task.instruction).toBe([
+        'Ratkaise nämä epäilyt.',
+        [
+          '1',
+          'Teksti: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+          'Aiemmin: Luku 3 | Tapahtuma | Pekka Aaltonen | Pekka loukkaa vasemman ranteensa. | ”kaatui vasemman kätensä varaan”',
+          'Aiemmin: Luku 2 | Tila | Anna Virta | Avain on Annan kaulassa. | –',
+          'Väite: Sidottu ranne on oikea, kirjauksen (Luku 3 · Tapahtuma · Pekka Aaltonen) mukaan vasen.'
+        ].join('\n'),
+        '2\nTeksti: Marketta katsoi häntä sinisillä silmillään.\nAiemmin: Liisa Koskela: Siniset silmät.\nVäite: Väärä väri.',
+        '3\nTeksti: otti avaimen rintataskustaan\nAiemmin: –\nVäite: –',
+        '4\nTeksti: Montako niitä oli?\nAiemmin: Luku 1: Avain: vanha lainaus\nVäite: Määrä.'
+      ].join('\n\n'));
+      // No short id of the first request, no tag and no note of the stored text
+      expect(task.instruction).not.toMatch(/K\d/);
+      expect(task.instruction).not.toContain('<u>');
+      expect(task.instruction).not.toContain('TODO');
+      expect(confirmTask([], sources).instruction).toBe('Ratkaise nämä epäilyt.');
+      expect(confirmTask(null, null).instruction).toBe('Ratkaise nämä epäilyt.');
+    });
+
+    test('the answer is read row by row: the words a row ends with decide, and only the whole EI RISTIRIITAA takes a row away', () => {
+      expect(parseVerdicts('1: RISTIRIITA\n2: EI RISTIRIITAA\n3: RISTIRIITA', 3)).toEqual(['yes', 'no', 'yes']);
+      // A reason, then the verdict; an ordinary "ei" inside the reason decides nothing
+      expect(parseVerdicts([
+        '1: Ranne vaihtuu oikeaksi, aiemmin vasen RISTIRIITA',
+        '2: Lähtö maanantaina, lupaus torstaista eri asia EI RISTIRIITAA',
+        '5: Anna tietää nyt, aiemmin ei tiennyt RISTIRIITA',
+        '9: Yksi keppi ja kepit voivat tarkoittaa samaa, ei ristiriitaa'
+      ].join('\n'), 9)).toEqual(['yes', 'no', null, null, 'yes', null, null, null, 'no']);
+      // Seen in the app with the two words RISTIRIITA and EI (29 Nov 2026): the reason names the contradiction
+      // and the row ends in a bare EI, "no, these cannot both be true". The row was the book's clearest
+      // contradiction. A bare EI therefore decides nothing, and the row stays
+      expect(parseVerdicts('1: Ranne vaihtuu oikeaksi, vaikka aiemmin vasen EI\n2: EI\n3: ei', 3)).toEqual([null, null, null]);
+      // Other marks and spellings; the verdict in capitals when something follows it
+      expect(parseVerdicts('**1**: ei sama asia – EI RISTIRIITAA.\n2) Ristiriita\n3. RISTIRIITA (päivä on toinen)\n- 4: ei ristiriitaa\n5: EI RISTIRIITAA (eri kello)\n6: ikä eri – **RISTIRIITA**', 6))
+        .toEqual(['no', 'yes', 'yes', 'no', 'no', 'yes']);
+      // A reason on the next line, and a summary under the last row that is not that row's answer
+      expect(parseVerdicts('1:\nikä on eri\nRISTIRIITA\n2: sama määrä RISTIRIITA\n\nYhteensä kaksi kohtaa, muissa ei ristiriitaa', 2)).toEqual(['yes', 'yes']);
+      // Nothing readable, a number that was not asked, a number answered twice (the first stands), reasoning
+      expect(parseVerdicts('1: vaikea sanoa\n7: EI RISTIRIITAA\n2: EI RISTIRIITAA\n2: RISTIRIITA', 3)).toEqual([null, 'no', null]);
+      expect(parseVerdicts('<think>1: EI RISTIRIITAA</think>\n1: RISTIRIITA', 1)).toEqual(['yes']);
+      expect(parseVerdicts('EI HAVAINTOJA', 2)).toEqual([null, null]);
+      expect(parseVerdicts('', 2)).toEqual([null, null]);
+      expect(parseVerdicts(null, 0)).toEqual([]);
+      // An English project
+      expect(parseVerdicts('1: same person, another age CONTRADICTION\n2: different days NO CONTRADICTION\n3: NO', 3)).toEqual(['yes', 'no', null]);
+    });
+
+    test('the rows that are left are asked of the model once more; a row it does not stand behind is no card', async () => {
+      const request = twice(SECOND);
+      const build = fakeBuild({ parts: ledgerBuilt() });
+      const result = await run('', { request, build }).done;
+
+      expect(request).toHaveBeenCalledTimes(2);
+      const [first, second] = request.mock.calls.map(call => call[0]);
+      // The second request: without reasoning, short, under the run's id, and named in the usage log
+      expect(second).toMatchObject({ thinking: 'off', temperature: 0, maxTokens: REVIEW.CONFIRM_ANSWER_TOKENS + REVIEW.QUIET_REASONING_TOKENS });
+      expect(second.meta).toEqual({ action: 'review', actionLabel: 'Tarkistus: Jatkuvuus (varmistus)', instruction: '', chapterId: 'c1', runId: first.meta.runId });
+      // It carries the same text and the three rows, and none of the first request's rules or ids
+      expect(payloadOf(second)).toBe(payloadOf(first));
+      expect(second.system).toContain('Toinen lukija on merkinnyt');
+      expect(second.system).not.toContain('Käy taustatiedot läpi kerran.');
+      const asked = second.messages[0].content;
+      expect(asked).toContain('1\nTeksti: Hänen oikea ranteensa oli sidottu Annan huiviin.\nAiemmin: Luku 3 | Tapahtuma | Pekka Aaltonen | Pekka loukkaa vasemman ranteensa. | ”kaatui vasemman kätensä varaan”\nVäite: Sidottu ranne on oikea, kirjauksen (Luku 3 · Tapahtuma · Pekka Aaltonen) mukaan loukkaantunut ranne oli vasen.');
+      expect(asked).toContain('3\nTeksti: – Kahdeksantoista kirjettä, Pekka sanoi\nAiemmin: Luku 3 | Fakta | Kirjeet | Kirjeitä on 23. | ”Niitä oli kaksikymmentäkolme”\nAiemmin: Luku 2 | Tila | Anna Virta | Avain on Annan kaulassa. | –\nVäite: Kirjeitä oli kaksikymmentäkolme.');
+      expect(asked).not.toMatch(/K\d/);
+      // Built by the same builder as the batch, with no part of the book asked for
+      const confirmBuild = build.mock.calls[build.mock.calls.length - 1][0];
+      expect(confirmBuild).toMatchObject({ id: 'review', parts: [], payload: PALUU });
+
+      expect(result.outcome).toBe('ok');
+      expect(result.drafts.map(draft => draft.ref.id)).toEqual(['e-wrist', 'e-letters']);
+      // The row that was taken back is counted with the rows that deny themselves, and can be read with them
+      expect(result).toMatchObject({ denied: 1, withdrawn: 1, unlocated: 0 });
+      expect(result.deniedRows).toEqual([{
+        quote: 'Torstai-iltana Pekka istui Marketan keittiössä.',
+        note: 'Pekka on illalla keittiössä, vaikka vene luvattiin kahdeksaksi. Tämä on ristiriita.',
+        second: true
+      }]);
+    });
+
+    test('a chapter whose every row is taken back reads as one without findings; the rows of both kinds are counted', async () => {
+      const first = `${THREE}\n\nLAINAUS: Marketta katsoi häntä sinisillä silmillään.\nLÄHDE: K1\nHUOMIO: Eri valo, ei ristiriitaa.`;
+      const result = await run('', { request: twice('1: EI RISTIRIITAA\n2: EI RISTIRIITAA\n3: EI RISTIRIITAA', first) }).done;
+      expect(result).toMatchObject({ outcome: 'ok', drafts: [], denied: 4, withdrawn: 3, failed: [] });
+      expect(result.deniedRows.map(row => row.second === true)).toEqual([false, true, true, true]);
+    });
+
+    test('only a plain EI RISTIRIITAA takes a row away: an answer that cannot be read, fails or is refused leaves the rows as they were', async () => {
+      const kept = async (second) => {
+        const request = twice(second);
+        const result = await run('', { request }).done;
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(result).toMatchObject({ outcome: 'ok', denied: 0, withdrawn: 0, deniedRows: [], failed: [] });
+        expect(result.drafts).toHaveLength(3);
+      };
+      await kept('En osaa sanoa.');
+      await kept('');
+      await kept('1: vaikea sanoa\n2: ehkä\n3: RISTIRIITA');
+      // A bare EI is not the verdict that was asked for
+      await kept('1: EI\n2: EI\n3: EI');
+      await kept(failure('http_502', 'Yhdyskäytävä ei vastannut (502).'));
+      await kept(answer('', { refused: true }));
+      await kept(undefined);
+      // A row the answer leaves out stays; the others are decided
+      const some = await run('', { request: twice('2: EI RISTIRIITAA') }).done;
+      expect(some.drafts.map(draft => draft.ref.id)).toEqual(['e-wrist', 'e-letters']);
+    });
+
+    test('a second request that cannot be built is not sent, and the rows stay', async () => {
+      for (const state of [{ overBudget: true }, { blocked: 'noAI' }]) {
+        const request = twice(SECOND);
+        // The probe and the batch are built as before; the second look's own request is the one that does not fit
+        const build = fakeBuild((task) => ({ parts: ledgerBuilt(), ...(task.role && task.role.includes('Toinen lukija') ? state : null) }));
+        const result = await run('', { request, build }).done;
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({ outcome: 'ok', denied: 0, withdrawn: 0 });
+        expect(result.drafts).toHaveLength(3);
+      }
+    });
+
+    test('nothing is asked when no row is left, when the model found nothing, in the slower run and in a check without the mark', async () => {
+      const none = fakeRequest([answer('EI HAVAINTOJA'), answer(SECOND)]);
+      await run('', { request: none }).done;
+      expect(none).toHaveBeenCalledTimes(1);
+
+      const denied = fakeRequest([answer('LAINAUS: Marketta katsoi häntä\nLÄHDE: K1\nHUOMIO: Ikä täsmää.'), answer('1: RISTIRIITA')]);
+      expect(await run('', { request: denied }).done).toMatchObject({ drafts: [], denied: 1, withdrawn: 0 });
+      expect(denied).toHaveBeenCalledTimes(1);
+
+      const slow = twice(SECOND);
+      const thorough = await run('', { check: thoroughCheck(continuity), request: slow }).done;
+      expect(slow).toHaveBeenCalledTimes(1);
+      expect(thorough.drafts).toHaveLength(3);
+
+      const plain = twice(SECOND);
+      const unmarked = await run('', { check: { ...continuity, confirm: false }, request: plain }).done;
+      expect(plain).toHaveBeenCalledTimes(1);
+      expect(unmarked.drafts).toHaveLength(3);
+
+      // Another kind of check never asks twice
+      const other = fakeRequest([answer('LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.\nHUOMIO: Pitkä virke.'), answer('1: EI RISTIRIITAA')]);
+      expect((await startRun({ text: PALUU, build: fakeBuild(), request: other }).done).drafts).toHaveLength(1);
+      expect(other).toHaveBeenCalledTimes(1);
+    });
+
+    test('Pysäytä during the second look stops the run; the part is not counted as read', async () => {
+      let handle = null;
+      const request = jest.fn((options) => {
+        const index = request.mock.calls.length - 1;
+        // The first answer was cut at its limit and holds a row that denies itself: neither is counted for a
+        // part that was not read to its end
+        if (index === 0) return { result: Promise.resolve(answer(`${THREE}\n\nLAINAUS: Marketta katsoi häntä\nLÄHDE: K1\nHUOMIO: Ikä täsmää.`, { truncated: true })), cancel: jest.fn() };
+        // The second look is open when the author presses Pysäytä
+        let resolve;
+        const result = new Promise((done) => {
+          resolve = done;
+        });
+        setTimeout(() => handle.cancel(), 0);
+        return { result, cancel: jest.fn(() => resolve(answer('', { cancelled: true }))) };
+      });
+      handle = run('', { request });
+      const result = await handle.done;
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ outcome: 'stopped', drafts: [], covered: [], denied: 0, deniedRows: [], withdrawn: 0, failed: [], message: null });
+    });
+
+    test('each part of a long chapter gets its own second look, counted by the run\'s one measurement', async () => {
+      const held = { charsPerToken: 2.5, calibrated: true };
+      const row = (quote) => `LAINAUS: ${quote}\nLÄHDE: K1\nHUOMIO: Silmät olivat harmaat.`;
+      const quotes = ['Hän vain katsoi merta.', 'Aika tuntui pysähtyvän.', 'Åke-setä oli tavallaan hiljaa.'];
+      const request = fakeRequest((options) => {
+        if (options.meta.actionLabel.endsWith('(varmistus)')) return answer(payloadOf(options) === PARAGRAPHS[1] ? '1: eri asia EI RISTIRIITAA' : '1: sama asia RISTIRIITA');
+        return answer(row(quotes[PARAGRAPHS.indexOf(payloadOf(options))]));
+      });
+      const build = fakeBuild(() => ({ ...TIGHT, parts: ledgerBuilt() }));
+      const result = await startRun({ check: continuity, build, request, measure: held }).done;
+      expect(request.mock.calls.map(call => call[0].meta.actionLabel)).toEqual([
+        'Tarkistus: Jatkuvuus', 'Tarkistus: Jatkuvuus (varmistus)', 'Tarkistus: Jatkuvuus', 'Tarkistus: Jatkuvuus (varmistus)',
+        'Tarkistus: Jatkuvuus', 'Tarkistus: Jatkuvuus (varmistus)'
+      ]);
+      // Never two requests open at once
+      expect(request.state.mostOpen).toBe(1);
+      expect(build.mock.calls.every(call => call[1] === held)).toBe(true);
+      expect(result).toMatchObject({ outcome: 'ok', batches: 3, done: 3, denied: 1, withdrawn: 1 });
+      expect(result.drafts.map(draft => draft.quote)).toEqual([quotes[0], quotes[2]]);
+      expect(result.covered).toHaveLength(3);
     });
   });
 });

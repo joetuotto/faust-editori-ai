@@ -72,7 +72,7 @@ describe('the wiring of app.js and FaustEditor.js', () => {
   const editor = read('src/components/FaustEditor.js');
 
   test('there is one project setter, and every update goes through followEdits in it', () => {
-    expect(app).toContain("import { followEdits, mapAnnotationsBetween } from './src/editor/annotationMapping.js';");
+    expect(app).toContain("import { followEdits } from './src/editor/annotationMapping.js';");
     expect(app).toMatch(/const \[project, setProjectState\] = useState\(createDefaultProject\);/);
     // The times of the change are written in the same pass, on what followEdits returned (stampEdits, stage P1)
     expect(app).toMatch(/const setProject = useRef\(\(update, edit\) => setProjectState\(prev =>\s*stampEdits\(prev, followEdits\(prev, typeof update === 'function' \? update\(prev\) : update, edit\), edit\)\)\)\.current;/);
@@ -108,8 +108,9 @@ describe('the wiring of app.js and FaustEditor.js', () => {
     expect(app).toMatch(/onExternalChange: \(\) => \{\s*if \(\(activeChapter\.annotations \|\| \[\]\)\.length > 0\) setEditorDimensions\(dimensions => \(\{ \.\.\.dimensions \}\)\);\s*\},/);
   });
 
-  test('the consistency checker\'s marks are moved onto the text as it is when they arrive', () => {
-    expect(app).toContain('...mapAnnotationsBetween((stale.annotations || []).filter(a => a.type === AI_CONSISTENCY), stale.content, ch.content)');
+  test('the old consistency checker is gone, and with it the one writer that placed marks on a text read earlier (stage P5)', () => {
+    expect(app).not.toContain('mapAnnotationsBetween');
+    expect(app).not.toContain('AI_CONSISTENCY');
   });
 
   // Bookmarks are moved by the same setter (followEdits), so the app only has to read them as they are now

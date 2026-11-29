@@ -7,7 +7,7 @@ const {
   reanchorOne, reanchorAll,
   mergeRun, shiftRanges, applyStatus, removeByCheck, storable, capStored,
   filterForList, countByStatus, highlightItems, findingSeverity,
-  runRecord, normalizeRuns, READ_OUTCOMES, normalizeRead, markRead, describeRun, textFingerprint, modelStats, feedbackGroups
+  runRecord, normalizeRuns, READ_OUTCOMES, normalizeRead, markRead, describeRun, deniedLine, textFingerprint, modelStats, feedbackGroups
 } = require('../../src/services/review/findings');
 
 // Stand-in for locateQuote of another task (src/editor/locateQuote.js): exact,
@@ -906,6 +906,43 @@ describe('run records', () => {
     expect(describeRun(record({ found: 1 })).lines).toEqual([`Tarkistettu ${T2}. 1 havainto.`]);
   });
 
+  // Review of stage P5 (A-01, A-04, C-02): a continuity run said "Ei havaintoja" whatever it had been compared
+  // with, and whatever rows the model had listed and denied
+  test('a continuity run records how many rows the model denied itself and when it had no entry to compare with', () => {
+    const base = { runId: 'r', checkId: 'continuity', outcome: 'ok', batches: 1, failed: [], drafts: [], unlocated: 0 };
+    const info = { at: T2, scope: 'chapter', fingerprint: 'f' };
+    expect(runRecord({ ...base, denied: 3, basis: 'no-entries' }, info)).toMatchObject({ outcome: 'ok', found: 0, denied: 3, basis: 'no-entries' });
+    expect(runRecord({ ...base, denied: 0, basis: 'no-lines' }, info)).toMatchObject({ basis: 'no-lines' });
+    // Nothing of either is stored when there is nothing to say: an old record and a new one read alike
+    const plain = runRecord({ ...base, denied: 0, basis: null }, info);
+    expect(plain).not.toHaveProperty('denied');
+    expect(plain).not.toHaveProperty('basis');
+    expect(runRecord({ ...base, denied: 'x', basis: 'jotain' }, info)).not.toHaveProperty('basis');
+    expect(normalizeRuns({ continuity: runRecord({ ...base, denied: 2, basis: 'no-entries' }, info) }).continuity).toMatchObject({ denied: 2, basis: 'no-entries' });
+
+    expect([deniedLine(0), deniedLine(undefined), deniedLine(1), deniedLine(6)]).toEqual([
+      '', '',
+      'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.',
+      'Malli listasi 6 kohtaa ja totesi niistä itse, ettei ristiriitaa ole. Niitä ei näytetä havaintoina.'
+    ]);
+    expect(describe1({ found: 0, denied: 2, basis: 'no-entries' }).lines).toEqual([
+      'Tarkistettu 16.11.2026 klo 19.02. Ei havaintoja.',
+      'Malli listasi 2 kohtaa ja totesi niistä itse, ettei ristiriitaa ole. Niitä ei näytetä havaintoina.',
+      'Aiemmissa luvuissa ei ole vahvistettuja Jatkuvuuskirjan kirjauksia, joten lukua verrattiin vain Tarinakansioon ja aiempien lukujen tiivistelmiin.'
+    ]);
+    // The folder is named as the project calls it; the other reason has its own sentence
+    expect(describe1({ found: 2, basis: 'no-lines' }, { folderName: 'Käsikirjoituksen kansio' }).lines).toEqual([
+      'Tarkistettu 16.11.2026 klo 19.02. 2 havaintoa.',
+      'Pyynnössä ei ollut Jatkuvuuskirjan kirjauksia, joten lukua verrattiin vain Käsikirjoituksen kansioon ja aiempien lukujen tiivistelmiin.'
+    ]);
+    // A run that was cut short says it too; one that read nothing does not
+    expect(describe1({ outcome: 'partial', failedBatches: 1, denied: 1 }).lines).toHaveLength(2);
+    expect(describe1({ outcome: 'failed', denied: 1, basis: 'no-entries', message: 'Virhe.' }).lines).toEqual(['Tarkistus epäonnistui 16.11.2026 klo 19.02.', 'Virhe.']);
+    expect(describe1({ outcome: 'stopped', denied: 1, basis: 'no-entries' }).lines).toHaveLength(1);
+    // An old record, an odd value
+    expect(describe1({ found: 0, basis: 'jotain', denied: -1 }).lines).toEqual(['Tarkistettu 16.11.2026 klo 19.02. Ei havaintoja.']);
+  });
+
   test('describeRun: partial names failed batches and never says Ei havaintoja', () => {
     const one = describe1({ outcome: 'partial', failedBatches: 1, found: 0, message: 'Yhdyskäytävä ei vastannut (502).' });
     expect(one).toEqual({
@@ -999,5 +1036,65 @@ describe('run records', () => {
     ]);
     expect(modelStats([])).toEqual([]);
     expect(modelStats(undefined)).toEqual([]);
+  });
+});
+
+// Long-manuscript stage P5: a continuity finding can rest on a confirmed entry of Jatkuvuuskirja
+describe('a reference to an entry of Jatkuvuuskirja (stage P5)', () => {
+  const { REF_KINDS, SUMMARY_ONLY, ledgerRefs, onSummaryOnly } = require('../../src/services/review/findings');
+  const ledgerRef = { kind: 'ledger', id: 'k-1', chapterId: 'ch-1', label: 'Luku 1: Avain', quote: 'harmaat silmät olivat yhtä terävät', located: true };
+  const continuity = (ref, extra = {}) => createFinding(
+    { quote: 'sinisillä silmillään', from: 10, to: 30, located: true, note: 'Silmät olivat harmaat.', ref },
+    { checkId: 'continuity', checkLabel: 'Jatkuvuus', kind: 'continuity', now: '2026-11-29T10:00:00.000Z', id: extra.id || 'f-1', ...extra }
+  );
+
+  test('the three kinds of reference; a ledger reference keeps the entry\'s id, chapter, quote and whether it stood in the text', () => {
+    expect(REF_KINDS).toEqual(['codex', 'summary', 'ledger']);
+    const [stored] = normalizeFindings([continuity(ledgerRef)]);
+    expect(stored.ref).toEqual(ledgerRef);
+    // Read back from a file, with fields that are not of the shape left out and missing ones filled
+    const [odd] = normalizeFindings([{ ...continuity(null), ref: { kind: 'ledger', id: 'k-2', chapterId: 5, label: null, quote: 7, located: 'yes', extra: 'x' } }]);
+    expect(odd.ref).toEqual({ kind: 'ledger', id: 'k-2', chapterId: null, label: '', quote: '', located: false });
+    // The older kinds read as before: no chapterId is added to them
+    const [codex] = normalizeFindings([continuity({ kind: 'codex', id: 'liisa', label: 'Liisa Koskela', quote: 'Siniset silmät.', located: true })]);
+    expect(codex.ref).toEqual({ kind: 'codex', id: 'liisa', label: 'Liisa Koskela', quote: 'Siniset silmät.', located: true });
+    expect(normalizeFindings([continuity({ kind: 'wiki', id: 'x' })])[0].ref.kind).toBeNull();
+  });
+
+  test('several entries named by the model: the first is the reference, the others follow it', () => {
+    const also = [{ id: 'k-2', chapterId: 'ch-2', label: 'Luku 2', quote: '', located: false }];
+    const [stored] = normalizeFindings([continuity({ ...ledgerRef, also: [...also, 'roskaa', { chapterId: 'ch-3' }] })]);
+    expect(stored.ref).toEqual({ ...ledgerRef, also });
+    expect(ledgerRefs(stored)).toEqual([
+      { id: 'k-1', chapterId: 'ch-1', label: 'Luku 1: Avain', quote: 'harmaat silmät olivat yhtä terävät', located: true },
+      { id: 'k-2', chapterId: 'ch-2', label: 'Luku 2', quote: '', located: false }
+    ]);
+    expect(ledgerRefs(continuity(ledgerRef))).toHaveLength(1);
+    // A finding that rests on something else, or on nothing, has no entries
+    expect(ledgerRefs(continuity({ kind: 'summary', id: 'c1', label: 'Luku 1', quote: 'x', located: true }))).toEqual([]);
+    expect(ledgerRefs(continuity(null))).toEqual([]);
+    expect(ledgerRefs(null)).toEqual([]);
+  });
+
+  test('Vain tiivistelmän perusteella: a continuity finding that names no source or only a summary', () => {
+    expect(SUMMARY_ONLY.label).toBe('Vain tiivistelmän perusteella');
+    expect(onSummaryOnly(continuity({ kind: 'summary', id: 'c1', label: 'Luku 1: Avain', quote: 'x', located: true }))).toBe(true);
+    expect(onSummaryOnly(continuity({ kind: null, id: null, label: '', quote: 'jotain', located: false }))).toBe(true);
+    expect(onSummaryOnly(continuity(null))).toBe(true);
+    // An entry of Jatkuvuuskirja or of Tarinakansio is a source
+    expect(onSummaryOnly(continuity(ledgerRef))).toBe(false);
+    expect(onSummaryOnly(continuity({ kind: 'codex', id: 'liisa', label: 'Liisa', quote: 'x', located: true }))).toBe(false);
+    // Only a continuity finding is ever marked
+    expect(onSummaryOnly(createFinding({ quote: 'vain', note: 'Täytesana.' }, { checkId: 'filler', checkLabel: 'Täytesanat', kind: 'model' }))).toBe(false);
+    expect(onSummaryOnly(null)).toBe(false);
+  });
+
+  test('a decision sticks by entry: the same passage against the same entry is not reported again, against another entry it is', () => {
+    const decided = { ...continuity(ledgerRef, { id: 'old' }), status: 'invalid', statusAt: '2026-11-29T11:00:00.000Z' };
+    const again = continuity(ledgerRef, { id: 'new-1' });
+    const other = continuity({ ...ledgerRef, id: 'k-9', quote: 'toinen kirjaus' }, { id: 'new-2' });
+    const merged = mergeRun([decided], [again, other], { checkId: 'continuity', ranges: null });
+    expect(merged.findings.map(finding => finding.id)).toEqual(['old', 'new-2']);
+    expect(merged.suppressed).toBe(1);
   });
 });

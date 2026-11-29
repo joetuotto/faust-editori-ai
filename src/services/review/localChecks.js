@@ -1,11 +1,12 @@
 /**
  * The checks that run without a model
  *
- * Avoid words, long sentences and the typography questions are computed from
- * the live text every time it changes: they cost nothing, and a stale list of
- * avoid words is worse than none. No model, no network. The matcher, the
- * sentence splitter and the typography checker of the other modules arrive
- * in `deps` (test/services/localChecks.test.js).
+ * Avoid words, long sentences, the typography questions and the spelling of
+ * names are computed from the live text every time it changes: they cost
+ * nothing, and a stale list of avoid words is worse than none. No model, no
+ * network. The matcher, the sentence splitter, the typography checker and the
+ * naming rule of the other modules arrive in `deps`
+ * (test/services/localChecks.test.js).
  *
  * A finding here is { id, quote, from, to, located: true, approx: false,
  * before, after, note, suggestion: null, ref: null, data } with offsets of
@@ -21,6 +22,10 @@ const LOCAL = Object.freeze({
   MAX_FINDINGS: 500,
   CONTEXT_CHARS: 32
 });
+
+// The folder's entry types that are people: hahmo in a novel, henkilö in a nonfiction book. The same list as
+// PERSON_TYPES of codex.js (a test holds the two together); this file loads nothing but plainView
+const PERSON_TYPES = Object.freeze(['hahmo', 'henkilo']);
 
 // A lone dash is not a word; EU:n and maa-alue are one word each
 const SENTENCE_WORD = /[\p{L}\p{N}][\p{L}\p{N}'’:-]*/gu;
@@ -132,15 +137,35 @@ function typographyQuestionFindings(text, deps, options) {
 }
 
 /**
+ * Nimen kirjoitusasu: the places where a person's name is written in another spelling than the character
+ * list or the folder has it (Katarina for Katariina). The people are the character list and the folder's
+ * persons: hahmo in a novel, henkilö in a nonfiction book. The rule is the naming rule of the old consistency
+ * check (consistencyRules.js nameVariationHits), which decides over the whole book which spellings are
+ * variations; the places listed are those of this text.
+ * @param {string} text
+ * @param {object} project
+ * @param {{nameVariations: (project: object, text: string, chapterId?: *) => Array<{from: number, to: number, text: string, name: string}>}} deps
+ * @param {*} [chapterId] the chapter the text is of
+ */
+function nameVariationFindings(text, project, deps, chapterId) {
+  const value = asText(text);
+  if (!value || !deps || typeof deps.nameVariations !== 'function') return [];
+  return (deps.nameVariations(project, value, chapterId) || []).map(hit => localDraft(
+    'name-variation', value, hit.from, hit.to, `Nimi on muualla kirjoitettu ”${hit.name}”.`, { name: hit.name }
+  ));
+}
+
+/**
  * Run one local check on the live text.
  * @param {string} checkId
  * @param {{text: string, range: {from: number, to: number}|null, project: object, language?: string,
- *   lineStartDash?: 'list'|'dialogue'}} input
- * @param {object} deps matchTerms, splitBlocks, splitSentences, checkTypography?
+ *   lineStartDash?: 'list'|'dialogue', chapterId?: *, projectType?: 'fiction'|'nonfiction'}} input projectType:
+ *   in whose words Nimen kirjoitusasu says that the project has no people yet
+ * @param {object} deps matchTerms, splitBlocks, splitSentences, checkTypography?, nameVariations?
  * @returns {{findings: Array<object>, message: string|null, total: number}}
  */
 function runLocalCheck(checkId, input, deps) {
-  const { text, range = null, project, language = 'fi', lineStartDash = 'dialogue' } = input || {};
+  const { text, range = null, project, language = 'fi', lineStartDash = 'dialogue', chapterId, projectType = 'fiction' } = input || {};
   const value = asText(text);
   const none = (message = null) => ({ findings: [], message, total: 0 });
   if (!value) return none();
@@ -158,6 +183,18 @@ function runLocalCheck(checkId, input, deps) {
     // With a list setting a line-start "- " is a list item and nobody asks
     if (lineStartDash === 'list') return none('Projektin asetuksissa rivin alun viiva on luettelo, joten kysyttävää ei ole.');
     findings = typographyQuestionFindings(value, deps, { language, lineStartDash });
+  } else if (checkId === 'name-variation') {
+    if (!deps || typeof deps.nameVariations !== 'function') return none('Nimien tarkistin ei ole käytettävissä.');
+    // A novel keeps its people as entries of the type hahmo, a nonfiction book as henkilö (codex.js)
+    const people = (project && Array.isArray(project.characters) ? project.characters : [])
+      .concat((project && Array.isArray(project.codex) ? project.codex : []).filter(entry => entry && PERSON_TYPES.includes(entry.type)))
+      .filter(person => person && asText(person.name).trim() !== '');
+    if (people.length === 0) {
+      return none(projectType === 'nonfiction'
+        ? 'Henkilöitä ei ole vielä lisätty, joten nimiä ei voi verrata.'
+        : 'Hahmoja ei ole vielä lisätty, joten nimiä ei voi verrata.');
+    }
+    findings = nameVariationFindings(value, project, deps, chapterId);
   } else {
     return none();
   }
@@ -174,9 +211,11 @@ function runLocalCheck(checkId, input, deps) {
 
 module.exports = {
   LOCAL,
+  PERSON_TYPES,
   avoidWordFindings,
   longSentenceFindings,
   typographyQuestionFindings,
+  nameVariationFindings,
   runLocalCheck,
   sentenceWordCount,
   clampLimit

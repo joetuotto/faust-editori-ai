@@ -12,6 +12,9 @@
  * too: Pika-arvio is one check started from outside the panel (runCheck), and
  * Analysoi luku a set of checks run one after another (runSet). Both answer
  * with a promise of what the run came to, so the caller can show its result.
+ * Since stage P5 the Jatkuvuus check can also be run over the whole book, one
+ * chapter after another (runBook), and for one chapter with reasoning
+ * (runCheck with `thorough`).
  *
  * No DOM and no React. The text modules, the request layer, the context
  * builder and the typography checker are injected; the defaults of
@@ -19,7 +22,7 @@
  * file's tests do not need them (test/services/reviewController.test.js).
  */
 
-const { BUILTIN_CHECKS, QUICK_CHECK_ID } = require('./reviewChecks.js');
+const { BUILTIN_CHECKS, QUICK_CHECK_ID, thoroughCheck } = require('./reviewChecks.js');
 const { runLocalCheck, clampLimit } = require('./localChecks.js');
 const {
   STATUSES, createFinding, normalizeFindings, statusesFor, reanchorOne, reanchorAll, mergeRun, shiftRanges,
@@ -27,13 +30,17 @@ const {
   normalizeRuns, markRead, describeRun, textFingerprint, modelStats, feedbackGroups
 } = require('./findings.js');
 const {
-  REVIEW, planReview, runReview, renderReviewRequest, buildReviewTask, fixChanges, contextSources, nothingToCompare
+  REVIEW, planReview, runReview, renderReviewRequest, buildReviewTask, fixChanges, hasBackground, nothingToCompare
 } = require('../ai/reviewPass.js');
 
 const NOTICES = Object.freeze({
   running: 'Edellinen tarkistus on vielä käynnissä.',
   noSelection: 'Valitse ensin tekstiä tai vaihda laajuudeksi Luku.',
   empty: 'Luvussa ei ole tekstiä.',
+  // Tarkista koko kirja with nothing it could read
+  bookEmpty: 'Kirjassa ei ole tarkistettavaa tekstiä.',
+  bookProtected: 'Kaikki luvut on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.',
+  chapterGone: 'Lukua ei löytynyt.',
   'not-located': 'Ehdotusta ei voi näyttää, koska kohtaa ei löytynyt tekstistä.',
   approximate: 'Sijainti on likimääräinen, joten ehdotusta ei voi näyttää muutoksena. Tee muutos käsin.',
   'text-changed': 'Teksti on muuttunut tarkistuksen jälkeen. Aja tarkistus uudelleen.',
@@ -97,7 +104,9 @@ const freshState = () => ({
   notice: null,
   run: null,
   // The last finished set of checks (Analysoi luku), until the next run starts or the author closes it
-  setResult: null
+  setResult: null,
+  // The last finished run over the whole book (Tarkista koko kirja), until the next run starts or the author closes it
+  bookResult: null
 });
 
 // The request layer's codes (utils/aiRequest.js classifyAIError) for a gateway that cannot be reached, a key
@@ -108,6 +117,9 @@ const NO_SERVICE_CODES = Object.freeze(['unreachable', 'auth', 'model_not_found'
 // Tekoäly pois switch (the request layer's codes), no service to ask, a chapter that was removed or marked
 // Ei tekoälylle
 const SET_ENDING_REASONS = Object.freeze([...REVIEW.FATAL_CODES, ...NO_SERVICE_CODES, 'noAI', 'no-chapter']);
+// The same for a run over the whole book: what one chapter met (it was removed, or marked Ei tekoälylle,
+// while the run was going on) the next chapter does not meet
+const BOOK_ENDING_REASONS = Object.freeze([...REVIEW.FATAL_CODES, ...NO_SERVICE_CODES]);
 
 // The part of a text that one edit changed: the common start and end are left out
 function changedSpan(before, after) {
@@ -126,6 +138,10 @@ function changedSpan(before, after) {
  * @param {Function} [deps.checkTypography] (text, { language, lineStartDash }) → typography findings
  * @param {Function} [deps.normaliseModelText] (modelText, originalText) → string
  * @param {Function} [deps.effectiveLineStartDash] (project) → 'list' | 'dialogue'
+ * @param {Function} [deps.nameVariations] (project, text, chapterId) → the places of the check Nimen kirjoitusasu
+ * @param {{numberedChapters: Function, confirmedBeforeCount: Function}} [deps.ledger] Jatkuvuuskirja's own readers
+ *   (src/services/story/ledger.js): the chapters as the book numbers them, and how many confirmed entries the
+ *   chapters before one hold for a request (a chapter marked "Ei tekoälylle" counts none)
  * @param {{request: Function, modelFor: Function, modelLabel: Function}} deps.ai
  * @param {{build: Function, isBlocked: Function, noAIMessage: string, describeParts?: Function}|null} deps.context
  * @param {(project: object) => 'fiction'|'nonfiction'} deps.projectType
@@ -141,13 +157,17 @@ function createReviewController(deps) {
     matchTerms: given.matchTerms,
     splitBlocks: textDeps.splitBlocks,
     splitSentences: textDeps.splitSentences,
-    checkTypography: given.checkTypography
+    checkTypography: given.checkTypography,
+    nameVariations: given.nameVariations
   };
 
   let env = null;
   let state = freshState();
   // Failed batches of the last run, by chapter and check: kept in memory only
   const details = new Map();
+  // The rows the last continuity run left out because the model said in them itself that nothing is wrong, by
+  // chapter and check: in memory only, so that the author can read them under the run's line
+  const denials = new Map();
   // Finding id → the suggestion group "Näytä ehdotus" opened for it
   const fixes = new Map();
   // In-memory local hit id → the id it was stored under. A second decision
@@ -245,6 +265,8 @@ function createReviewController(deps) {
         text: liveText,
         range: scope === 'selection' ? selection : null,
         project,
+        chapterId,
+        projectType: typeof given.projectType === 'function' ? given.projectType(project) : 'fiction',
         language: languageOf(project),
         lineStartDash: typeof given.effectiveLineStartDash === 'function' ? given.effectiveLineStartDash(project) : 'dialogue'
       }, localDeps);
@@ -271,8 +293,13 @@ function createReviewController(deps) {
         if (entry.answer) row.answer = entry.answer;
         return row;
       });
-      // outcome: a refusal ('blocked') is not shown as a failure that could be tried again
-      lastRun = { ...describeRun(record, { stale, formatTime: given.formatTime }), outcome: record ? record.outcome : null, failed };
+      // outcome: a refusal ('blocked') is not shown as a failure that could be tried again. denied: the rows
+      // the run left out as denials, while this session still has them ({ quote, note })
+      const denied = record ? (denials.get(detailKey(chapterId, check.id)) || []) : [];
+      lastRun = {
+        ...describeRun(record, { stale, formatTime: given.formatTime, folderName: folderOf(project) }),
+        outcome: record ? record.outcome : null, failed, denied
+      };
     }
 
     const run = state.run;
@@ -298,11 +325,18 @@ function createReviewController(deps) {
         batch: run.batches > 0 ? Math.min(run.completed + 1, run.batches) : 0,
         batches: run.batches,
         found: run.found,
+        // The slower run with reasoning (Tarkista perusteellisesti), and when it began: its line counts the minutes
+        thorough: run.check.thorough === true ? true : undefined,
+        startedAt: run.startedAt,
         // A set of checks (Analysoi luku): which of them this is
-        set: run.set ? { label: run.set.label, index: run.set.index + 1, total: run.set.checks.length } : undefined
+        set: run.set ? { label: run.set.label, index: run.set.index + 1, total: run.set.checks.length } : undefined,
+        // A run over the whole book (Tarkista koko kirja): which chapter of those it reads this is
+        book: run.book ? { label: run.book.label, index: run.book.index + 1, total: run.book.queue.length } : undefined
       } : null,
       // The last finished set, on the chapter it was run in
       set: state.setResult && state.setResult.chapterId === chapterId ? state.setResult : null,
+      // The last finished run over the whole book: it speaks of every chapter, so it shows in each
+      book: state.bookResult,
       lastRun,
       localMessage,
       findings,
@@ -479,6 +513,32 @@ function createReviewController(deps) {
   // Model checks: preview, run, stop
   // -------------------------------------------------------------------------
 
+  // For the continuity check: do the chapters before this one hold confirmed entries of Jatkuvuuskirja? With
+  // none the check is the one against Tarinakansio and summaries, and its rules do not speak of entries.
+  // Not known without the ledger's reader: the rules then speak of entries, as they do when there are some.
+  const hasLedger = (check, project, chapterId) => (check && check.kind === 'continuity'
+    && given.ledger && typeof given.ledger.confirmedBeforeCount === 'function'
+    ? given.ledger.confirmedBeforeCount(project, chapterId) > 0
+    : undefined);
+
+  // The chapters of the book in reading order, numbered as the summaries and Jatkuvuuskirja number them. A
+  // folder without text of its own is a heading, not a chapter.
+  const chaptersOf = (project) => {
+    if (given.ledger && typeof given.ledger.numberedChapters === 'function') return given.ledger.numberedChapters(project);
+    const rows = [];
+    const walk = (list) => {
+      for (const item of Array.isArray(list) ? list : []) {
+        if (!isRecord(item)) continue;
+        if (item.type !== 'folder' || asText(item.content).trim() !== '') {
+          rows.push({ chapter: item, id: item.id, number: rows.length + 1, title: asText(item.title).trim() });
+        }
+        walk(item.children);
+      }
+    };
+    walk(project && project.structure);
+    return rows;
+  };
+
   // The context builder bound to one chapter and one text. Without a builder
   // the plain layout is used; a protected chapter is refused either way.
   function builderFor(chapterId, text, options) {
@@ -501,7 +561,8 @@ function createReviewController(deps) {
   /**
    * What a run would send, for the "Mitä malli näkee" row. Sends nothing.
    * @param {{exclude?: string[], include?: string[]}} [options] the row's choices
-   * @returns {{task: object, payload: string, batches: number, blocked: string|null}|null} null for a local check
+   * @returns {{task: object, payload: string, batches: number, blocked: string|null, ledger?: boolean}|null} null
+   *   for a local check; ledger (the continuity check only): do the chapters before hold confirmed entries
    */
   function preview(options) {
     if (!env) return null;
@@ -526,8 +587,9 @@ function createReviewController(deps) {
     if (previewMemo && previewMemo.key.every((value, index) => value === key[index])) return previewMemo.value;
 
     let value;
+    const ledger = hasLedger(check, project, chapterId);
     if (scope === 'selection' && !selection) {
-      value = { task: buildReviewTask({ check, note }), payload: '', batches: 0, blocked: NOTICES.noSelection };
+      value = { task: buildReviewTask({ check, note, ledger }), payload: '', batches: 0, blocked: NOTICES.noSelection };
     } else {
       const build = builderFor(chapterId, text, options);
       const plan = planReview({
@@ -537,7 +599,8 @@ function createReviewController(deps) {
         note,
         build,
         deps: textDeps,
-        noAIMessage: noAIMessage()
+        noAIMessage: noAIMessage(),
+        ledger
       });
       let blocked = plan.blocked ? plan.blocked.message : null;
       // Jatkuvuus skips a part that has nothing to be compared with (runReview); when every part
@@ -546,7 +609,7 @@ function createReviewController(deps) {
       if (!blocked && check.kind === 'continuity' && plan.batches.length > 0) {
         const skipped = (batch) => {
           const built = build({ ...plan.task, payload: batch.text }) || {};
-          return !built.blocked && !built.overBudget && contextSources(built).length === 0;
+          return !built.blocked && !built.overBudget && !hasBackground(built);
         };
         if (plan.batches.every(skipped)) blocked = nothingToCompare(folderOf(project));
       }
@@ -557,6 +620,9 @@ function createReviewController(deps) {
         blocked
       };
     }
+    // Jatkuvuus: false when the chapters before this one hold no confirmed entry of Jatkuvuuskirja, so the check
+    // would be the one against the folder and summaries alone (the panel says so before the run)
+    if (ledger !== undefined) value.ledger = ledger;
     previewMemo = { key, value };
     return value;
   }
@@ -576,7 +642,11 @@ function createReviewController(deps) {
       unlocated: counts.unlocated || 0,
       suppressed: counts.suppressed || 0,
       message: result && result.message ? result.message : null,
-      reasons: failed.map(entry => entry.reason)
+      reasons: failed.map(entry => entry.reason),
+      // The slower run with reasoning says so (Tarkista perusteellisesti)
+      ...(run.check.thorough === true ? { thorough: true } : null),
+      // A continuity run that was compared with no entry of Jatkuvuuskirja ('no-entries' | 'no-lines')
+      ...(result && result.basis ? { basis: result.basis } : null)
     };
   };
 
@@ -586,6 +656,7 @@ function createReviewController(deps) {
     if (run.epoch !== epoch) {
       const dropped = summaryOf(run, result, { outcome: 'dropped' });
       if (run.set) run.set.resolve({ label: run.set.label, chapterId: run.chapterId, outcome: 'dropped', found: 0, rows: [] });
+      if (run.book) run.book.resolve({ label: run.book.label, outcome: 'dropped', found: 0, rows: [], total: run.book.queue.length, leftOut: run.book.leftOut });
       run.resolve(dropped);
       return;
     }
@@ -595,6 +666,10 @@ function createReviewController(deps) {
     const failed = Array.isArray(result.failed) ? result.failed.slice() : [];
     if (failed.length > 0) details.set(detailKey(chapterId, check.id), failed);
     else details.delete(detailKey(chapterId, check.id));
+    const deniedRows = Array.isArray(result.deniedRows) ? result.deniedRows.filter(isRecord) : [];
+    // second: the model took the row back when it was asked about it again (reviewPass.js confirmTask)
+    if (deniedRows.length > 0) denials.set(detailKey(chapterId, check.id), deniedRows.map(row => ({ quote: asText(row.quote), note: asText(row.note), ...(row.second === true ? { second: true } : null) })));
+    else denials.delete(detailKey(chapterId, check.id));
 
     const at = nowIso();
     const model = modelLabelOf(result.model) || null;
@@ -616,6 +691,10 @@ function createReviewController(deps) {
       : [];
     const ids = new Set(base.map(finding => finding.id));
     const wholeChapter = run.scope === 'chapter';
+    // That a run had no entry of Jatkuvuuskirja to compare with (result.basis) is said of a chapter that has
+    // chapters before it: the first chapter of a book has none, and nothing is missing there
+    const firstChapter = chaptersOf(latestProject())[0];
+    const recorded = result.basis && firstChapter && firstChapter.id === chapterId ? { ...result, basis: null } : result;
 
     // The chapter with the run in it, and what of the run reached its list
     const apply = (chapter) => {
@@ -642,7 +721,7 @@ function createReviewController(deps) {
 
       next.reviewRuns = {
         ...normalizeRuns(chapter.reviewRuns),
-        [check.id]: runRecord(result, {
+        [check.id]: runRecord(recorded, {
           at,
           scope: wholeChapter ? 'chapter' : 'selection',
           suppressed,
@@ -668,15 +747,20 @@ function createReviewController(deps) {
     }
     touch(true);
 
-    const summary = summaryOf(run, result, counts);
+    const summary = summaryOf(run, recorded, counts);
     if (run.set) advanceSet(run, summary);
+    if (run.book) {
+      // Every chapter of the run is counted by the measurement the first one was planned with
+      if (!run.book.measure && result.measure) run.book.measure = result.measure;
+      advanceBook(run, summary);
+    }
     run.resolve(summary);
     notify();
   }
 
   // Start one check on a chapter: the same refusals for the panel's Tarkista, Pika-arvio and a set
   function start(check, how) {
-    const { scope = 'chapter', exclude, include, onProgress, set = null } = how || {};
+    const { scope = 'chapter', exclude, include, onProgress, set = null, book = null, measure } = how || {};
     const refuse = (notice) => ({ ok: false, notice, active: null, done: null });
     if (!env || !isRecord(check) || typeof check.id !== 'string' || check.id === '' || check.kind === 'local') return refuse(null);
     if (state.run) return refuse(NOTICES.running);
@@ -706,12 +790,14 @@ function createReviewController(deps) {
       chapterTitle: asText(chapter.title),
       check,
       scope,
+      startedAt: nowIso(),
       text,
       completed: 0,
       batches: 0,
       found: 0,
       handle: null,
       set,
+      book,
       resolve: null
     };
     const done = new Promise((resolve) => {
@@ -721,6 +807,7 @@ function createReviewController(deps) {
     state.notice = null;
     // The lines of an earlier set would speak of runs that this one replaces
     state.setResult = null;
+    if (!book) state.bookResult = null;
     touch();
 
     active.handle = runReview({
@@ -731,13 +818,18 @@ function createReviewController(deps) {
       folderName: folderOf(project),
       build: builderFor(chapterId, text, { exclude, include }),
       // retryOnEmpty: when a reasoning model used the whole limit before its first word, the request
-      // layer sends once more with a doubled limit (CLIENT_CONSTANTS.RETRY_ON_REASONING_EXHAUSTED)
-      request: (request) => given.ai.request({ role: 'analysis', ...request, retryOnEmpty: true }),
+      // layer sends once more with a doubled limit (CLIENT_CONSTANTS.RETRY_ON_REASONING_EXHAUSTED). Not the
+      // slower run of Jatkuvuus (check.thorough): on a chapter without contradictions it is known to end at
+      // its limit without an answer (model trial P0, 5.3), and a second request with twice the limit made
+      // that a wait of a quarter of an hour (review of stage P5: 14 min 41 s, 40 371 output tokens)
+      request: (request) => given.ai.request({ role: 'analysis', ...request, retryOnEmpty: check.thorough !== true }),
       meta: { chapterId },
       deps: textDeps,
       makeId: () => makeId('r'),
       describeParts: given.context && typeof given.context.describeParts === 'function' ? given.context.describeParts : undefined,
       noAIMessage: noAIMessage(),
+      ledger: hasLedger(check, project, chapterId),
+      measure,
       onProgress: (progress) => {
         if (state.run !== active) return;
         active.completed = progress.batch;
@@ -791,16 +883,21 @@ function createReviewController(deps) {
    * toolbar and the menu. The check becomes the panel's selected one, so its progress and its findings
    * are there too. A refusal is not written to the panel: the caller tells it where the command was given.
    * @param {object} check
-   * @param {{exclude?: string[], include?: string[], onProgress?: Function}} [options] onProgress gets
-   *   { batch, batches, found } when the plan is ready and after every part; batch is the part being read
+   * @param {{exclude?: string[], include?: string[], onProgress?: Function, thorough?: boolean, scope?: string}} [options]
+   *   onProgress gets { batch, batches, found } when the plan is ready and after every part; batch is the part
+   *   being read. thorough: the continuity check with reasoning (Tarkista perusteellisesti), on the panel's
+   *   scope (scope 'selection' reads the selection); the picker keeps the check itself.
    * @returns {{ok: boolean, notice: string|null, done: Promise<object>|null}} done resolves, never rejects, with
-   *   { checkId, checkLabel, chapterId, chapterTitle, runId, outcome, found, unlocated, suppressed, message, reasons }.
+   *   { checkId, checkLabel, chapterId, chapterTitle, runId, outcome, found, unlocated, suppressed, message, reasons }
+   *   (and `basis` when a continuity run was compared with no entry of Jatkuvuuskirja).
    *   outcome is the run's ('ok' | 'partial' | 'failed' | 'stopped' | 'blocked') or 'dropped' when another project
    *   opened meanwhile; found counts what reached the chapter's list.
    */
   function runCheck(check, options) {
-    const { exclude, include, onProgress } = options || {};
-    const started = start(check, { scope: 'chapter', exclude, include, onProgress });
+    const { exclude, include, onProgress, thorough = false, scope = 'chapter' } = options || {};
+    const sent = thorough ? thoroughCheck(check) : check;
+    if (!sent) return { ok: false, notice: null, done: null };
+    const started = start(sent, { scope: scope === 'selection' && !wholeOnly(check) ? 'selection' : 'chapter', exclude, include, onProgress });
     if (!started.ok) return { ok: false, notice: started.notice, done: null };
     showCheck(check);
     touch(true);
@@ -889,7 +986,127 @@ function createReviewController(deps) {
     return { ok: true, notice: null, done };
   }
 
-  /** Cancel the running check. Findings of finished batches are kept. A set ends with it. */
+  // The chapters a run over the whole book reads, in reading order, and how many it leaves out
+  function bookPlan(project) {
+    const rows = chaptersOf(project);
+    const leftOut = rows.filter(row => row.chapter.noAI === true).length;
+    const queue = rows
+      .filter(row => row.chapter.noAI !== true && asText(row.chapter.content).trim() !== '')
+      .map(row => ({ chapterId: row.id, number: row.number, title: row.title }));
+    return { queue, leftOut };
+  }
+
+  // The run over the book has ended: its summary for the panel and for whoever started it
+  function endBook(book) {
+    const rows = book.rows.slice();
+    const read = rows.filter(row => row.outcome === 'ok' || row.outcome === 'partial');
+    let outcome = 'ok';
+    if (rows.some(row => row.outcome === 'stopped')) outcome = 'stopped';
+    else if (rows.length > 0 && rows.every(row => row.outcome === 'blocked')) outcome = 'blocked';
+    else if (read.length === 0) outcome = 'failed';
+    else if (rows.length < book.queue.length || rows.some(row => row.outcome === 'failed' || row.outcome === 'partial')) outcome = 'partial';
+
+    const summary = {
+      label: book.label,
+      checkId: book.check.id,
+      at: nowIso(),
+      outcome,
+      found: rows.reduce((sum, row) => sum + row.found, 0),
+      // The chapters the run was to read, and the chapters marked Ei tekoälylle it left out
+      total: book.queue.length,
+      leftOut: book.leftOut,
+      rows
+    };
+    state.bookResult = summary;
+    touch();
+    book.resolve(summary);
+  }
+
+  // One chapter of a run over the book has ended: the next one starts, or the run ends
+  function advanceBook(run, summary) {
+    const book = run.book;
+    const at = book.queue[book.index];
+    // A chapter that was removed while it was read is that chapter's matter, not a stop of the run
+    const gone = run.orphaned === true;
+    book.rows.push({
+      chapterId: at.chapterId, number: at.number, title: at.title,
+      outcome: gone ? 'blocked' : summary.outcome, found: summary.found,
+      message: gone ? NOTICES.chapterGone : summary.message,
+      // The chapter was read without any entry of Jatkuvuuskirja to compare it with: the book's result counts these
+      ...(!gone && summary.basis ? { basis: summary.basis } : null)
+    });
+
+    const ends = (!gone && summary.outcome === 'stopped') || summary.reasons.some(reason => BOOK_ENDING_REASONS.includes(reason));
+    while (!ends && book.index + 1 < book.queue.length) {
+      book.index += 1;
+      const next = book.queue[book.index];
+      const started = start(book.check, { scope: 'chapter', book, chapterId: next.chapterId, measure: book.measure || undefined });
+      if (started.ok) return;
+      // The chapter was emptied, removed or marked Ei tekoälylle since the run began: the next one is tried.
+      // The switch was turned: nothing more can be sent
+      book.rows.push({ chapterId: next.chapterId, number: next.number, title: next.title, outcome: 'blocked', found: 0, message: started.notice || NOTICES.chapterGone });
+      if (env && env.aiOff) break;
+    }
+    endBook(book);
+  }
+
+  /**
+   * Tarkista koko kirja: run one model check (Jatkuvuus) on every chapter of the book, one after another, each
+   * on its whole text. A chapter marked "Ei tekoälylle" is left out and counted; a chapter without text is
+   * passed. Pysäytä ends the whole run, and so does a failure every chapter would meet too. The findings of a
+   * chapter are written to it when its turn ends, so what was read before a stop is kept.
+   * @param {object} check
+   * @param {{label?: string}} [options] label: the command's name
+   * @returns {{ok: boolean, notice: string|null, done: Promise<object>|null, total?: number, leftOut?: number}} done
+   *   resolves, never rejects, with { label, checkId, at, outcome, found, total, leftOut, rows: [{ chapterId, number,
+   *   title, outcome, found, message }] }: a row's outcome is its chapter's run's ('blocked' also for a chapter that
+   *   had nothing to be compared with, or could not be started); the whole is 'ok', 'partial' (a chapter failed,
+   *   was read in part, or was not reached), 'failed' (none was read), 'blocked' (no chapter had anything to be
+   *   compared with), 'stopped' or 'dropped' (another project opened meanwhile).
+   */
+  function runBook(check, options) {
+    const refuse = (notice) => ({ ok: false, notice, done: null });
+    if (!env || !isRecord(check) || typeof check.id !== 'string' || check.kind === 'local') return refuse(null);
+    if (state.run) return refuse(NOTICES.running);
+    if (env.aiOff) return refuse(AI_OFF_SENTENCE);
+
+    const plan = bookPlan(latestProject());
+    if (plan.queue.length === 0) return refuse(plan.leftOut > 0 ? NOTICES.bookProtected : NOTICES.bookEmpty);
+
+    const book = {
+      label: asText(options && options.label), check, queue: plan.queue, leftOut: plan.leftOut, index: -1, rows: [],
+      measure: null, resolve: null
+    };
+    const done = new Promise((resolve) => {
+      book.resolve = resolve;
+    });
+    // The first chapter that can be started begins the run
+    let started = null;
+    while (!started && book.index + 1 < book.queue.length) {
+      book.index += 1;
+      const next = book.queue[book.index];
+      const attempt = start(check, { scope: 'chapter', book, chapterId: next.chapterId });
+      if (attempt.ok) started = attempt;
+      else book.rows.push({ chapterId: next.chapterId, number: next.number, title: next.title, outcome: 'blocked', found: 0, message: attempt.notice || NOTICES.chapterGone });
+    }
+    if (!started) return refuse(book.rows.length > 0 ? book.rows[0].message : NOTICES.bookEmpty);
+
+    showCheck(check);
+    state.filter = { status: 'open', onlyCheck: true };
+    touch(true);
+    notify();
+    return { ok: true, notice: null, done, total: plan.queue.length, leftOut: plan.leftOut };
+  }
+
+  /** Close the lines of the last finished run over the whole book. */
+  function dismissBook() {
+    if (state.bookResult === null) return;
+    state.bookResult = null;
+    touch();
+    notify();
+  }
+
+  /** Cancel the running check. Findings of finished batches are kept. A set, and a run over the book, ends with it. */
   function stop() {
     if (state.run && state.run.handle) state.run.handle.cancel();
   }
@@ -1147,6 +1364,7 @@ function createReviewController(deps) {
           return { ...chapter, findings: storable(removeByCheck(normalizeFindings(chapter.findings), check.id)), reviewRuns: runs };
         });
         details.delete(detailKey(chapterId, check.id));
+        denials.delete(detailKey(chapterId, check.id));
         state.selectedId = null;
         state.selectedBy = null;
         touch(true);
@@ -1181,6 +1399,7 @@ function createReviewController(deps) {
     epoch += 1;
     state = freshState();
     details.clear();
+    denials.clear();
     fixes.clear();
     storedAs.clear();
     viewMemo = null;
@@ -1202,8 +1421,10 @@ function createReviewController(deps) {
     run,
     runCheck,
     runSet,
+    runBook,
     isRunning,
     dismissSet,
+    dismissBook,
     showFindings,
     listFor,
     preview,
@@ -1238,6 +1459,8 @@ function createDefaultReviewController() {
   const { getContextSession } = require('../ai/contextSession.js');
   const { isChapterBlocked, describeParts, MESSAGES } = require('../ai/contextBuilder.js');
   const { projectKind, folderName } = require('../story/codex.js');
+  const { nameVariationHits } = require('../validation/consistencyRules.js');
+  const { numberedChapters, confirmedBeforeCount } = require('../story/ledger.js');
 
   // The avoid list is compiled once per list, not once per key press. The
   // caller hands over a new array each time, so the key is the words.
@@ -1264,6 +1487,8 @@ function createDefaultReviewController() {
     checkTypography,
     normaliseModelText,
     effectiveLineStartDash,
+    nameVariations: nameVariationHits,
+    ledger: { numberedChapters, confirmedBeforeCount },
     // The client is asked for at each use: it is created on its first call
     ai: {
       request: (options) => getAIClient().request(options),

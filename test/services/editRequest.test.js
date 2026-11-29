@@ -193,12 +193,14 @@ describe('writeTask', () => {
       '- Kirjoita yksi kappale, enintään noin 120 sanaa.',
       '- Säilytä aikamuoto, näkökulma, henkilöiden nimet ja tyyli.',
       '- Jos <seuraava_teksti> on annettu, se jatkuu heti uuden tekstin jälkeen. Kirjoita vain se, mikä mahtuu edeltävän ja seuraavan tekstin väliin. Älä toista seuraavaa tekstiä äläkä kerro sen tapahtumia etukäteen.',
+      // The confirmed entries of Jatkuvuuskirja (stage P5): to be kept, not to be told
+      '- Jos <jatkuvuuskirja_tila> tai <avoimet_lupaukset> on annettu, ne ovat kirjailijan vahvistamia tietoja aiemmista luvuista, yksi rivillään: luku | laji | kuka tai mikä | kirjaus | lainaus. Älä kirjoita mitään, mikä on niiden kanssa ristiriidassa. Älä toista niitä tekstissä äläkä lunasta avointa lupausta, ellei suunta pyydä sitä.',
       '- Käytä suomalaisia lainausmerkkejä ” ja ajatusviivaa –. Merkitse vuorosanat samalla tavalla kuin edeltävässä tekstissä.',
       '- Vastaa vain näin: <teksti>uusi teksti</teksti>. Ei selityksiä, ei otsikoita eikä muuta tekstiä tagien ulkopuolella.'
     ]);
-    expect(writeTask({ direction: '' }).rules).toHaveLength(6);
+    expect(writeTask({ direction: '' }).rules).toHaveLength(7);
     const english = writeTask({ direction: '', language: 'en' }).rules;
-    expect(english).toHaveLength(5);
+    expect(english).toHaveLength(6);
     expect(english.some((rule) => rule.includes('lainausmerkkejä'))).toBe(false);
   });
 
@@ -311,6 +313,8 @@ describe('wording', () => {
       '- Kirjoita kaksi tai kolme kappaletta, yhteensä enintään noin 350 sanaa.',
       '- Säilytä aikamuoto, näkökulma, henkilöiden nimet ja tyyli.',
       '- Jos <seuraava_teksti> on annettu, se jatkuu heti uuden tekstin jälkeen. Kirjoita vain se, mikä mahtuu edeltävän ja seuraavan tekstin väliin. Älä toista seuraavaa tekstiä äläkä kerro sen tapahtumia etukäteen.',
+      // The confirmed entries of Jatkuvuuskirja (stage P5): to be kept, not to be told
+      '- Jos <jatkuvuuskirja_tila> tai <avoimet_lupaukset> on annettu, ne ovat kirjailijan vahvistamia tietoja aiemmista luvuista, yksi rivillään: luku | laji | kuka tai mikä | kirjaus | lainaus. Älä kirjoita mitään, mikä on niiden kanssa ristiriidassa. Älä toista niitä tekstissä äläkä lunasta avointa lupausta, ellei suunta pyydä sitä.',
       '- Käytä suomalaisia lainausmerkkejä ” ja ajatusviivaa –. Merkitse vuorosanat samalla tavalla kuin edeltävässä tekstissä.',
       '- Älä keksi lähteitä, lukuja tai sitaatteja. Jos väite tarvitsee lähteen, merkitse kohta näin: [TODO: lähde].',
       '- Vastaa vain näin: <teksti>uusi teksti</teksti>. Ei selityksiä, ei otsikoita eikä muuta tekstiä tagien ulkopuolella.'

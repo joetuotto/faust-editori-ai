@@ -21,6 +21,10 @@
  *     held              null | string: why Poimi kirjaukset waits (another AI command runs)
  *     onExtract(), onStop()          start the extraction of the open chapter; stop the running one
  *
+ * Avoimet lupaukset lists every confirmed promise that is not marked Lunastettu, with its chapter (stage P5).
+ * Merkitse lunastetuksi asks for the chapter where the promise is resolved (the open one is offered first) and
+ * writes it to the entry (resolvePromise); a resolved promise says where, and can be opened again.
+ *
  * A docked panel of the right column, in the slot of Kielen työkalut: app.js mounts it in
  * .faust-aipanel.faust-ledgerpanel and keeps it mounted. The extraction itself runs in the app (it
  * waits for, and holds, the other AI commands), so it goes on while the panel is closed.
@@ -43,7 +47,7 @@ import { folderName, TYPE_LABELS } from '../services/story/codex.js';
 import {
   KINDS, KIND_LABELS, STATUS_LABELS, PROMISE_LABELS, LEDGER, LEDGER_TEXT, entryCount, normalizeLedger, sourceChanged,
   canConfirm, confirm as confirmEntry, reject, confirmAll, editEntry, addEntry, reanchorLedger, linkSubject, linkPicked, groupByKind, countLedger,
-  needsReminder, bookLedger, openPromises
+  needsReminder, bookLedger, openPromises, resolvePromise, resolveChoices, numberedChapters, chapterLabel
 } from '../services/story/ledger.js';
 
 const { createElement: e, Fragment, useState, useEffect, useLayoutEffect, useMemo, useRef } = React;
@@ -78,6 +82,12 @@ const TEXT = {
   emptyBookHint: 'Kirjaukset tehdään luku kerrallaan näkymässä Tämä luku.',
   noPromises: 'Ei avoimia lupauksia.',
   noPromisesHint: 'Tässä näkyvät vahvistetut lupaukset, joita ei ole merkitty lunastetuiksi.',
+  promisesHint: 'Lupaus on asia, joka pitää myöhemmin lunastaa. Kun tarina on lunastanut sen, merkitse se lunastetuksi.',
+  resolve: 'Merkitse lunastetuksi',
+  resolveWhere: 'Missä luvussa lupaus lunastetaan?',
+  resolveTip: 'Merkitse lupaus lunastetuksi ja valitse luku, jossa se lunastetaan.',
+  reopen: 'Merkitse avoimeksi',
+  resolvedIn: (label) => `Lunastettu: ${label}`,
   formNew: 'Uusi kirjaus',
   formEdit: 'Muokkaa kirjausta',
   kind: 'Laji',
@@ -253,6 +263,8 @@ export function LedgerPanel(props) {
   const [view, setView] = useState('chapter');
   const [showRejected, setShowRejected] = useState(false);
   const [form, setForm] = useState(null);
+  // Merkitse lunastetuksi of one promise: { entryId, ownerId, chosen }, while its chapter is being asked
+  const [resolving, setResolving] = useState(null);
   const lastKindRef = useRef('fact');
   const formCountRef = useRef(0);
   const panelRef = useRef(null);
@@ -286,6 +298,11 @@ export function LedgerPanel(props) {
   const promises = useMemo(
     () => (open && view === 'promises' ? openPromises(project) : NONE),
     [open, view, project && project.structure]
+  );
+  // The chapters by id, as the book numbers them: where a resolved promise says it was resolved
+  const chapterNames = useMemo(
+    () => new Map(open ? numberedChapters(project).map(item => [item.id, chapterLabel(item)]) : NONE),
+    [open, project && project.structure]
   );
 
   // ---------------------------------------------------------------------------------------------
@@ -434,6 +451,11 @@ export function LedgerPanel(props) {
       disabled: !canConfirm(entry),
       title: canConfirm(entry) ? undefined : LEDGER_TEXT.cannotConfirm
     });
+    // A confirmed promise is open until the author marks it resolved; a resolved one can be opened again
+    const promise = entry.kind === 'promise' && entry.status === 'confirmed';
+    const asking = promise && resolving && resolving.entryId === entry.id ? resolving : null;
+    const choices = asking ? resolveChoices(project, ownerId, chapterId) : null;
+    const resolvedWhere = promise && entry.resolved && entry.resolvedIn ? chapterNames.get(entry.resolvedIn) : null;
 
     return e('div', { key: entry.id, className: 'faust-ledger__entry', 'data-status': entry.status, 'data-id': entry.id },
       e('div', { className: 'faust-ledger__meta' },
@@ -463,10 +485,42 @@ export function LedgerPanel(props) {
           : e('div', { className: 'faust-ledger__quote' }, `”${quote}”`))
         : e('div', null, e('span', { className: 'faust-chip faust-chip--plain', title: LEDGER_TEXT.noQuoteTip }, LEDGER_TEXT.noQuote)),
       entry.note && e('div', { className: 'faust-meta' }, entry.note),
-      e('div', { className: 'faust-ledger__actions' },
-        statusButton,
-        e('button', { type: 'button', className: 'faust-btn faust-btn--sm faust-ledger__edit', onClick: () => openEdit(entry, ownerId) }, TEXT.edit),
-        entry.status !== 'rejected' && smallButton(TEXT.reject, () => write(ownerId, ledger => reject(ledger, entry.id, now())), { quiet: true })));
+      resolvedWhere && e('div', { className: 'faust-meta' }, TEXT.resolvedIn(resolvedWhere)),
+      asking
+        // Where the promise is resolved: the open chapter first, when the promise was given in it or before it
+        ? e('form', {
+          className: 'faust-ledger__resolve',
+          onSubmit: (ev) => {
+            ev.preventDefault();
+            if (asking.chosen) write(ownerId, ledger => resolvePromise(ledger, entry.id, asking.chosen));
+            setResolving(null);
+          },
+          onKeyDown: (ev) => {
+            if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            setResolving(null);
+          }
+        },
+          e('label', { className: 'faust-field' },
+            e('span', { className: 'faust-field__label' }, TEXT.resolveWhere),
+            e('select', {
+              className: 'faust-select faust-select--sm',
+              autoFocus: true,
+              value: asking.chosen || '',
+              onChange: (ev) => setResolving(current => (current ? { ...current, chosen: ev.target.value } : current))
+            }, choices.options.map(option => e('option', { key: option.id, value: option.id }, option.label)))),
+          e('div', { className: 'faust-ledger__foot' },
+            e('button', { type: 'button', className: 'faust-btn faust-btn--sm faust-btn--quiet', onClick: () => setResolving(null) }, TEXT.cancel),
+            e('button', { type: 'submit', className: 'faust-btn faust-btn--sm faust-btn--primary', disabled: !asking.chosen }, TEXT.resolve)))
+        : e('div', { className: 'faust-ledger__actions' },
+          statusButton,
+          promise && !entry.resolved && smallButton(TEXT.resolve, () => setResolving({
+            entryId: entry.id, ownerId, chosen: resolveChoices(project, ownerId, chapterId).chosen
+          }), { title: TEXT.resolveTip }),
+          promise && entry.resolved && smallButton(TEXT.reopen, () => write(ownerId, ledger => resolvePromise(ledger, entry.id, null)), { quiet: true }),
+          e('button', { type: 'button', className: 'faust-btn faust-btn--sm faust-ledger__edit', onClick: () => openEdit(entry, ownerId) }, TEXT.edit),
+          entry.status !== 'rejected' && smallButton(TEXT.reject, () => write(ownerId, ledger => reject(ledger, entry.id, now())), { quiet: true })));
   };
 
   const grouped = (list, ownerId, ownerTitle) => list.map(group => e('div', { key: group.kind, className: 'faust-ledger__group' },
@@ -569,6 +623,7 @@ export function LedgerPanel(props) {
       return e(Section, null, e(EmptyState, { size: 'compact', title: TEXT.noPromises, hint: TEXT.noPromisesHint }));
     }
     return e(Section, { title: `Avoimet lupaukset (${formatCount(promises.length)})` },
+      e('div', { className: 'faust-field__hint' }, TEXT.promisesHint),
       e('div', { className: 'faust-ledger__entries' }, promises.map(item => e(Fragment, { key: item.entry.id },
         e('div', { className: 'faust-meta faust-ledger__where' }, item.label),
         row(item.entry, item.chapterId, item.title || TEXT.untitled)))));

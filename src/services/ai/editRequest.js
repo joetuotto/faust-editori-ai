@@ -110,7 +110,10 @@ function writeTask({ direction, length, projectKind, language } = {}) {
     '- Jatka täsmälleen siitä, mihin <edeltava_teksti> päättyy. Älä toista aiempaa tekstiä äläkä tiivistä sitä.',
     `- ${size.rule}`,
     '- Säilytä aikamuoto, näkökulma, henkilöiden nimet ja tyyli.',
-    '- Jos <seuraava_teksti> on annettu, se jatkuu heti uuden tekstin jälkeen. Kirjoita vain se, mikä mahtuu edeltävän ja seuraavan tekstin väliin. Älä toista seuraavaa tekstiä äläkä kerro sen tapahtumia etukäteen.'
+    '- Jos <seuraava_teksti> on annettu, se jatkuu heti uuden tekstin jälkeen. Kirjoita vain se, mikä mahtuu edeltävän ja seuraavan tekstin väliin. Älä toista seuraavaa tekstiä äläkä kerro sen tapahtumia etukäteen.',
+    // The confirmed entries of Jatkuvuuskirja (long-manuscript stage P5): what is true of the people, places and
+    // things the text names, and what is promised and not yet resolved. They are there to be kept, not to be told
+    '- Jos <jatkuvuuskirja_tila> tai <avoimet_lupaukset> on annettu, ne ovat kirjailijan vahvistamia tietoja aiemmista luvuista, yksi rivillään: luku | laji | kuka tai mikä | kirjaus | lainaus. Älä kirjoita mitään, mikä on niiden kanssa ristiriidassa. Älä toista niitä tekstissä äläkä lunasta avointa lupausta, ellei suunta pyydä sitä.'
   ];
   if (isFinnish(language)) {
     rules.push('- Käytä suomalaisia lainausmerkkejä ” ja ajatusviivaa –. Merkitse vuorosanat samalla tavalla kuin edeltävässä tekstissä.');

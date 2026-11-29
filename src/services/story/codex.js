@@ -19,6 +19,9 @@ const TYPES = {
   nonfiction: ['termi', 'henkilo', 'lahde']
 };
 
+// The types whose entries are people: a novel's hahmo, a nonfiction book's henkilö
+const PERSON_TYPES = Object.freeze(['hahmo', 'henkilo']);
+
 const TYPE_LABELS = {
   hahmo: 'Hahmo',
   paikka: 'Paikka',
@@ -815,6 +818,7 @@ function findBySource(entries, key) {
 
 module.exports = {
   TYPES,
+  PERSON_TYPES,
   TYPE_LABELS,
   TYPE_PLURALS,
   STATES,

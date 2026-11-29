@@ -1,9 +1,15 @@
 /**
- * Consistency rules: the pattern rules of the consistency checker
+ * The naming rule: a name written in two base spellings
  *
- * Precision before recall: a rule that cannot tell reliably reports nothing,
- * and the checker's model step covers the rest. What each rule takes as a
- * clear case is said at the rule.
+ * What is left of the pattern rules of the old consistency check since the
+ * long-manuscript stage P5. The check itself (Tarkista johdonmukaisuus of the
+ * Projekti tab, ConsistencyChecker.js), its model step and its timeline and
+ * location rules are gone: contradictions are looked for by the Jatkuvuus
+ * check of Tarkistus against the confirmed entries of Jatkuvuuskirja. The
+ * naming rule moved to Tarkistus as the check Nimen kirjoitusasu, which works
+ * without a model (nameVariationHits, run by localChecks.js).
+ *
+ * Precision before recall: a rule that cannot tell reliably reports nothing.
  *
  * One form rule for names: the Tarinakansio matcher (codex.matchPrepared over
  * termMatch). A name or an alias matches from the start of a word and any
@@ -14,24 +20,19 @@
  * stripTodos leaves it, and every reported place is an offset in the real
  * text of the chapter.
  *
- * Pure functions, no DOM (test/services/consistencyRules.test.js). The checker
- * (ConsistencyChecker.js) is a plain script: app.js hands this module to it.
+ * Pure functions, no DOM (test/services/consistencyRules.test.js).
  */
 
 const { compileTerms, findTermMatches, todoRanges } = require('../../editor/termMatch.js');
-const { prepareEntries, matchPrepared } = require('../story/codex.js');
+const { prepareEntries, matchPrepared, PERSON_TYPES } = require('../story/codex.js');
 const { stripTodos } = require('../ai/contextBuilder.js');
-const { splitSentences } = require('../../editor/sentences.js');
+const { flatChapters } = require('../project/chapterTimes.js');
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const recordsOf = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
 const asText = (value) => (typeof value === 'string' ? value : '');
 const fold = (word) => String(word).normalize('NFC').toLocaleLowerCase('fi');
 const letterCount = (word) => (String(word).match(/\p{L}/gu) || []).length;
-const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-// A space inside a line; a statement or a date never runs over a line break
-const GAP = '[ \\u00A0]+';
 
 // ---------------------------------------------------------------------------
 // The text a rule reads
@@ -94,10 +95,9 @@ function readChapter(chapter) {
 // A chapter's name as the app shows it
 const titleOf = (chapter) => asText(chapter && chapter.title).trim() || 'Nimetön luku';
 
-// The chapters with their place in project.structure
+// The chapters that have text, in reading order; a chapter under another chapter is one of them
 function chaptersOf(project) {
-  const structure = project && Array.isArray(project.structure) ? project.structure : [];
-  return structure
+  return flatChapters(project && project.structure)
     .map((chapter, chapterIndex) => ({ chapter, chapterIndex }))
     .filter(({ chapter }) => isRecord(chapter) && asText(chapter.content) !== '');
 }
@@ -140,13 +140,27 @@ function characterEntry(project, character, order = 0) {
 
 const TYPE_PLACE = 'paikka';
 
+// The people of the project: the character list, and the persons of the folder that are not in it (a novel's
+// entries of the type hahmo, a nonfiction book's of the type henkilö)
+function peopleOf(project) {
+  const people = recordsOf(project && project.characters).slice();
+  const named = new Set(people.map(person => fold(nameOf(person))));
+  for (const entry of recordsOf(project && project.codex)) {
+    const name = nameOf(entry);
+    if (!PERSON_TYPES.includes(entry.type) || !name || named.has(fold(name))) continue;
+    named.add(fold(name));
+    people.push(entry);
+  }
+  return people;
+}
+
 /**
  * Every name the project knows, as entries for the matcher: the characters, the Tarinakansio
  * entries and the places. kind is 'character', 'place' or 'entry'.
  */
 function knownEntries(project) {
   const entries = [];
-  recordsOf(project && project.characters).forEach((character, order) => {
+  peopleOf(project).forEach((character, order) => {
     const entry = characterEntry(project, character, order);
     if (entry) entries.push({ ...entry, kind: 'character' });
   });
@@ -166,40 +180,6 @@ function knownEntries(project) {
     if (name) entries.push({ id: `location:${order}`, name, aliases: [], exclude: [], kind: 'place' });
   });
   return entries;
-}
-
-// ---------------------------------------------------------------------------
-// Mentions of a character (what the model step reads)
-// ---------------------------------------------------------------------------
-
-/**
- * The sentences that mention a character, per chapter: the first `limit` of each chapter, cut by
- * the app's sentence rule (a date or an abbreviation does not end a sentence), notes left out.
- * @returns {Array<{ chapterIndex: number, chapterTitle: string, sentences: string[] }>}
- */
-function mentionSentences(project, character, limit = 5) {
-  const entry = characterEntry(project, character);
-  if (!entry) return [];
-  const prepared = prepareEntries([entry]);
-
-  const mentions = [];
-  for (const { chapter, chapterIndex } of chaptersOf(project)) {
-    const { text } = readChapter(chapter);
-    const starts = matchPrepared(text, prepared).matches.map(match => match.start);
-    if (starts.length === 0) continue;
-
-    const sentences = [];
-    let next = 0;
-    for (const sentence of splitSentences(text)) {
-      while (next < starts.length && starts[next] < sentence.from) next++;
-      if (next >= starts.length) break;
-      if (starts[next] >= sentence.to) continue;
-      sentences.push(text.slice(sentence.from, sentence.to));
-      if (sentences.length >= limit) break;
-    }
-    if (sentences.length > 0) mentions.push({ chapterIndex, chapterTitle: titleOf(chapter), sentences });
-  }
-  return mentions;
 }
 
 // ---------------------------------------------------------------------------
@@ -250,45 +230,83 @@ function differsByDoubledLetter(a, b) {
  * One finding per name word. Its characterName is the spelling to keep, as the fix texts and the
  * auto-fix read it. occurrences: the first place of each variation, in the real text.
  */
-function nameFindings(project) {
-  const characters = recordsOf(project && project.characters);
+// The name words a variation is looked for: every word of every person's name, once
+function nameTargets(project) {
   const targets = [];
   const taken = new Set();
-  for (const character of characters) {
+  for (const character of peopleOf(project)) {
     const name = nameOf(character);
     if (letterCount(name) < 3) continue;
     nameWords(name).forEach((word, order) => {
       // Two characters of one family share the word: one finding is enough
       if (taken.has(fold(word))) return;
       taken.add(fold(word));
-      targets.push({ character, word, order, variants: new Map() });
+      targets.push({ character, word, order });
     });
   }
-  if (targets.length === 0) return [];
+  return targets;
+}
 
-  const known = prepareEntries(knownEntries(project));
+// The variations one chapter writes: [{ word (the name word), variant, start, end }] in the read text, the
+// first place of each spelling. A chapter is read once per text and per set of names.
+const variantCache = new WeakMap();
+
+function chapterVariants(project, chapter, targets, known) {
+  const content = asText(chapter.content);
+  const cached = variantCache.get(chapter);
+  if (cached && cached.content === content && cached.known === known) return cached.found;
+
+  const read = readChapter(chapter);
+  const mentions = matchPrepared(read.text, known).matches;
+  const found = [];
+  const seen = new Set();
+  let next = 0;
+  NAME_IN_SENTENCE.lastIndex = 0;
+  let match;
+  while ((match = NAME_IN_SENTENCE.exec(read.text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    while (next < mentions.length && mentions[next].end <= start) next++;
+    if (next < mentions.length && mentions[next].start < end) continue; // a form of a known name
+
+    for (const target of targets) {
+      const key = `${fold(target.word)}\n${match[0]}`;
+      if (seen.has(key) || !differsByDoubledLetter(match[0], target.word)) continue;
+      seen.add(key);
+      found.push({ word: target.word, variant: match[0], start, end });
+    }
+  }
+  variantCache.set(chapter, { content, known, found });
+  return found;
+}
+
+// The matchers of every known name, compiled once per set of names (the three lists of the project)
+let knownFor = null;
+function knownNames(project) {
+  const key = [project && project.characters, project && project.codex, project && project.locations];
+  if (!knownFor || knownFor.key.some((list, index) => list !== key[index])) {
+    knownFor = { key, prepared: prepareEntries(knownEntries(project)), targets: nameTargets(project) };
+  }
+  return knownFor;
+}
+
+function nameFindings(project) {
+  const { prepared: known, targets: names } = knownNames(project);
+  if (names.length === 0) return [];
+  const targets = names.map(target => ({ ...target, variants: new Map() }));
+  const byWord = new Map(targets.map(target => [fold(target.word), target]));
+
   for (const { chapter } of chaptersOf(project)) {
     const read = readChapter(chapter);
-    const mentions = matchPrepared(read.text, known).matches;
-    let next = 0;
-
-    NAME_IN_SENTENCE.lastIndex = 0;
-    let match;
-    while ((match = NAME_IN_SENTENCE.exec(read.text)) !== null) {
-      const start = match.index;
-      const end = start + match[0].length;
-      while (next < mentions.length && mentions[next].end <= start) next++;
-      if (next < mentions.length && mentions[next].start < end) continue; // a form of a known name
-
-      for (const target of targets) {
-        if (target.variants.has(match[0]) || !differsByDoubledLetter(match[0], target.word)) continue;
-        target.variants.set(match[0], {
-          chapterId: chapter.id,
-          chapterTitle: titleOf(chapter),
-          content: match[0],
-          ...read.toReal(start, end)
-        });
-      }
+    for (const hit of chapterVariants(project, chapter, names, known)) {
+      const target = byWord.get(fold(hit.word));
+      if (!target || target.variants.has(hit.variant)) continue;
+      target.variants.set(hit.variant, {
+        chapterId: chapter.id,
+        chapterTitle: titleOf(chapter),
+        content: hit.variant,
+        ...read.toReal(hit.start, hit.end)
+      });
     }
   }
 
@@ -313,6 +331,53 @@ function nameFindings(project) {
     findings.push(finding);
   }
   return findings;
+}
+
+/**
+ * Nimen kirjoitusasu, the check of Tarkistus that works without a model: every place of one text where a
+ * name is written in a spelling that differs from a person's name by one doubled letter. Which spellings are
+ * variations is decided over the whole book (nameFindings: a variation counts when some chapter writes it
+ * in its base form in the middle of a sentence); here each of them is listed where it stands in this text,
+ * with any ending (Katarina, Katarinan, Katarinalle), in the middle of a sentence only: at the start of a
+ * sentence the same letters are as often an ordinary word (Oli for Olli, Tuli for Tuuli).
+ * @param {object} project
+ * @param {string} content the text to list the places of (the open chapter's live text)
+ * @param {*} [chapterId] the chapter the text is of: its stored text is not read for variations, the live one is
+ * @returns {Array<{from: number, to: number, text: string, name: string, variant: string}>} places in `content`,
+ *   in reading order; name: the spelling of the character list or the folder; variant: the base spelling found
+ */
+function nameVariationHits(project, content, chapterId) {
+  const { prepared: known, targets: names } = knownNames(project);
+  const value = asText(content);
+  if (names.length === 0 || !value) return [];
+
+  // The spellings the book uses: of the other chapters as stored, of this one as it is being written
+  const live = { id: chapterId, content: value };
+  const variants = new Map();
+  const collect = (chapter) => {
+    for (const hit of chapterVariants(project, chapter, names, known)) {
+      if (!variants.has(hit.variant)) variants.set(hit.variant, hit.word);
+    }
+  };
+  for (const { chapter } of chaptersOf(project)) {
+    if (chapterId !== undefined && chapter.id === chapterId) continue;
+    collect(chapter);
+  }
+  collect(live);
+  if (variants.size === 0) return [];
+
+  const knownTerms = compileTerms(knownEntries(project).flatMap(entry => [entry.name, ...entry.aliases]));
+  const skip = todoRanges(value);
+  const hits = [];
+  for (const [variant, name] of variants) {
+    for (const hit of findTermMatches(value, compileTerms([variant]), { exclude: knownTerms, skip })) {
+      if (!standsMidSentence(value, hit.start)) continue;
+      hits.push({ from: hit.start, to: hit.end, text: hit.text, name, variant });
+    }
+  }
+  hits.sort((a, b) => a.from - b.from || a.to - b.to);
+  // Two variations that claim the same letters: the first one stands
+  return hits.filter((hit, index) => index === 0 || hit.from >= hits[index - 1].to);
 }
 
 // A word as the form rule reads one: letters, digits, an apostrophe, a colon ending (EU:n)
@@ -401,317 +466,10 @@ function planNameFix(project, finding) {
   return count > 0 ? { safe: true, count, correctName: correct, chapters } : unsafe;
 }
 
-// ---------------------------------------------------------------------------
-// Dates and the timeline
-// ---------------------------------------------------------------------------
-
-const MONTHS = ['tammikuu', 'helmikuu', 'maaliskuu', 'huhtikuu', 'toukokuu', 'kesäkuu',
-  'heinäkuu', 'elokuu', 'syyskuu', 'lokakuu', 'marraskuu', 'joulukuu'];
-
-// A date does not touch a letter or a digit, and is no piece of a longer run of numbers
-// (1.2.3.2020, 978-952-…): not after "digit and separator", not before "separator and digit".
-// A hyphen is a separator only for the form written with hyphens: 1.5.2020-3.5.2020 is two dates.
-const alone = (separators) => [
-  `(?<![\\p{L}\\p{N}])(?<!\\p{N}[${separators}])`,
-  `(?![\\p{L}\\p{N}])(?![${separators}]\\p{N})`
-];
-const [DOTTED_BEFORE, DOTTED_AFTER] = alone('.\\/');
-const [HYPHENED_BEFORE, HYPHENED_AFTER] = alone('.\\/-');
-
-// 1.5.2020 or 1/5/2020 (one separator, the day first), 2020-05-01, 1. toukokuuta 2020
-const DATE_NUMERIC = new RegExp(`${DOTTED_BEFORE}(\\d{1,2})([.\\/])(\\d{1,2})\\2(\\d{4})${DOTTED_AFTER}`, 'gu');
-const DATE_ISO = new RegExp(`${HYPHENED_BEFORE}(\\d{4})-(\\d{2})-(\\d{2})${HYPHENED_AFTER}`, 'gu');
-const DATE_MONTH_NAME = new RegExp(`${DOTTED_BEFORE}(\\d{1,2})\\.?${GAP}(${MONTHS.join('|')})(?:ta)?${GAP}(\\d{4})${DOTTED_AFTER}`, 'giu');
-
-// A day of the calendar in a year written with four digits, or null: 31.2.2020, 12.40.2020 and
-// 45.13.2020 are numbers, not dates
-function calendarDate(year, month, day) {
-  if (year < 1000 || month < 1 || month > 12 || day < 1) return null;
-  const date = new Date(year, month - 1, day);
-  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
-}
-
-function getContextAround(text, position, length = 50) {
-  const start = Math.max(0, position - length);
-  const end = Math.min(text.length, position + length);
-  return (start > 0 ? '...' : '') + text.substring(start, end) + (end < text.length ? '...' : '');
-}
-
-/**
- * The dates of a text, in the order they stand in it.
- * @returns {Array<{ dateText: string, date: Date, position: number, context: string }>}
- */
-function extractDates(text) {
-  const value = asText(text);
-  const dates = [];
-  const collect = (pattern, read) => {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(value)) !== null) {
-      const date = read(match);
-      if (!date) continue;
-      dates.push({ dateText: match[0], date, position: match.index, context: getContextAround(value, match.index, 50) });
-    }
-  };
-
-  collect(DATE_NUMERIC, match => calendarDate(Number(match[4]), Number(match[3]), Number(match[1])));
-  collect(DATE_ISO, match => calendarDate(Number(match[1]), Number(match[2]), Number(match[3])));
-  collect(DATE_MONTH_NAME, match => calendarDate(Number(match[3]), MONTHS.indexOf(match[2].toLowerCase()) + 1, Number(match[1])));
-
-  return dates.sort((a, b) => a.position - b.position);
-}
-
-/**
- * Timeline: a chapter whose latest date is earlier than the latest date of the chapter with
- * dates before it. The latest date stands for the chapter's own time, because a text names
- * earlier days beside its own (a birthday, the date of a letter) far more often than later
- * ones; so a chapter that also names a day after the earlier chapter gives no finding.
- * occurrences: the two dates, each at its place in the real text.
- */
-function timelineFindings(project) {
-  const dated = [];
-  for (const { chapter } of chaptersOf(project)) {
-    const read = readChapter(chapter);
-    const dates = extractDates(read.text);
-    if (dates.length === 0) continue;
-    const latest = dates.reduce((a, b) => (b.date > a.date ? b : a));
-    dated.push({
-      chapter,
-      date: latest.date,
-      dateText: latest.dateText,
-      context: latest.context,
-      place: read.toReal(latest.position, latest.position + latest.dateText.length)
-    });
-  }
-
-  const occurrence = (item) => ({
-    chapterId: item.chapter.id,
-    chapterTitle: titleOf(item.chapter),
-    content: item.dateText,
-    context: item.context,
-    ...item.place
-  });
-
-  const findings = [];
-  for (let index = 1; index < dated.length; index++) {
-    const prev = dated[index - 1];
-    const curr = dated[index];
-    if (!(curr.date < prev.date)) continue;
-    findings.push({
-      id: `timeline-${index}`,
-      type: 'timeline_error',
-      severity: 'critical',
-      category: 'timeline',
-      message: 'Timeline contradiction',
-      description: `${titleOf(curr.chapter)} (${curr.dateText}) tapahtuu ennen ${titleOf(prev.chapter)} (${prev.dateText})`,
-      occurrences: [occurrence(prev), occurrence(curr)],
-      suggestedFix: 'Tarkista aikajana – tapahtumat ovat väärässä järjestyksessä.',
-      autoFixable: false
-    });
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Places
-// ---------------------------------------------------------------------------
-
-// A clear statement of where a character is: the character as the subject at the start of a
-// sentence, one of these verbs, and the place, with nothing after it in the clause. Living
-// somewhere (asuu, asui) is not being there now: "Aino asui Helsingissä." says nothing against
-// "Aino oli Turussa." in the next chapter.
-const BEING = ['on', 'oli'];
-const ARRIVING = ['saapuu', 'saapui', 'tulee', 'tuli', 'menee', 'meni', 'palaa', 'palasi'];
-const BETWEEN = ['jo', 'taas', 'yhä', 'vielä', 'nyt', 'jälleen', 'vihdoin', 'viimein'];
-
-// The local case of the place word. A place the project knows may stand in the inner or the
-// outer case (asemalla, asemalle). A capitalised word the project does not know counts only in
-// the inner case (Helsingissä, Helsinkiin): the outer one is as often a person (Eerolla, Eerolle).
-const AT_KNOWN = /(?:ssa|ssä|lla|llä)$/u;
-const TO_KNOWN = /(?:([aeiouyäö])\1n|seen|siin|h[aeiouyäö]n|lle)$/u;
-const AT_UNKNOWN = /(?:ssa|ssä)$/u;
-const TO_UNKNOWN = /(?:([aeiouyäö])\1n|seen|siin|h[aeiouyäö]n)$/u;
-const CAPITALISED_WORD = /^\p{Lu}\p{Ll}+$/u;
-
-// Words that tell of a move. In the later chapter's title or text, or after the statement in
-// the earlier chapter, they explain a change of place. Stems, found anywhere in a word: one word
-// too many here only costs a finding. The second row: verbs of moving and what one travels by
-// ("Illalla hän nousi junaan ja ajoi yön yli.").
-const TRAVEL_WORDS = ['matka', 'matkust', 'saapu', 'lähtö', 'lähti', 'lähte', 'muutto', 'muutt', 'journey', 'arrival', 'departure',
-  'ajoi', 'ajaa', 'lensi', 'lentä', 'lento', 'kävel', 'siirty', 'palasi', 'paluu', 'juna', 'bussi', 'laiva'];
-
-function hasTravelWords(text) {
-  const value = asText(text).toLowerCase();
-  return TRAVEL_WORDS.some(word => value.includes(word));
-}
-
-// A line of speech: what a person says is a claim, not the narrator's statement
-const SPEECH_LINE = /^[ \t\u00A0]*[–—\-"”“»«]/u;
-
-const quotedText = (alias) => alias.replace(/^["”“»]|["”“»]$/g, '').trim();
-
-// The words a character can be the subject by: the whole name, its words and its aliases, as
-// written. A word that two characters share names neither of them.
-function subjectNames(project, characters) {
-  const lists = characters.map(character => {
-    const name = nameOf(character);
-    if (letterCount(name) < 3) return [];
-    const entry = codexEntryOf(project, name);
-    const aliases = stringsOf(entry && entry.aliases).map(quotedText);
-    return [...new Set([name, ...nameWords(name), ...aliases].filter(word => letterCount(word) >= 3))];
-  });
-
-  const owners = new Map();
-  for (const list of lists) for (const word of list) owners.set(fold(word), (owners.get(fold(word)) || 0) + 1);
-  return lists.map(list => list.filter(word => owners.get(fold(word)) === 1));
-}
-
-function statementPattern(names) {
-  const subject = names.slice().sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
-  const verbs = [...BEING, ...ARRIVING].join('|');
-  return new RegExp(
-    `^(?:${subject})${GAP}(${verbs})(?:${GAP}(?:${BETWEEN.join('|')}))?${GAP}(\\p{L}[^.,;:!?…\\n]*?)[ \\u00A0]*(?=[.,;:!?…]|$)`,
-    'u'
-  );
-}
-
-// The place a statement names, or null when the phrase is no clear place
-function placeOf(phrase, arriving, places, others) {
-  const words = phrase.split(/[ \u00A0]+/);
-  const whole = matchPrepared(phrase, places.prepared).matches.find(match => match.start === 0 && match.end === phrase.length);
-  if (whole) {
-    const local = arriving ? TO_KNOWN : AT_KNOWN;
-    if (!words.some(word => local.test(word))) return null;
-    return { known: true, key: fold(places.names.get(whole.entryId)), word: phrase };
-  }
-
-  if (words.length !== 1 || !CAPITALISED_WORD.test(phrase)) return null;
-  if (!(arriving ? TO_UNKNOWN : AT_UNKNOWN).test(phrase)) return null;
-  if (matchPrepared(phrase, others).matches.length > 0) return null; // a person or a thing the project knows
-  return { known: false, key: fold(phrase), word: phrase };
-}
-
-// Two capitalised words name one place when they start alike: Helsingissä and Helsinkiin are one
-// place in two cases, and nothing here can lemmatise
-const startsAlike = (a, b) => fold(a).slice(0, 3) === fold(b).slice(0, 3);
-
-// Two places are clearly two when the project knows both and they are two of its places, or when
-// both are capitalised words that do not even start alike. A place of the project beside a place
-// name is never clearly another place: the one is as often inside the other (the station of the
-// town), and nothing here knows.
-function clearlyDifferent(a, b) {
-  if (a.known !== b.known) return false;
-  if (a.known) return a.key !== b.key;
-  return !startsAlike(a.word, b.word);
-}
-
-const CAPITALISED_IN_TEXT = /(?<![\p{L}\p{N}])\p{Lu}\p{L}+/gu;
-
-// Does the text name the place, in any form? A place of the project by the form rule, a
-// capitalised word by the test above.
-function namesPlace(text, place, places) {
-  if (place.known) {
-    return matchPrepared(text, places.prepared).matches.some(match => fold(places.names.get(match.entryId)) === place.key);
-  }
-  return (text.match(CAPITALISED_IN_TEXT) || []).some(word => startsAlike(word, place.word));
-}
-
-/**
- * Places: a character who is clearly said to be in one place at the end of a chapter and in
- * another at the start of the next one, with no move told.
- *
- * A place is taken only from a clear statement: the character as subject at the start of a
- * sentence of narration, a verb of being or arriving, and a place the project knows or a
- * capitalised word in a local case, alone in its clause ("Aino oli Helsingissä."). A statement
- * of arriving in the later chapter is itself the move, and travel words keep their exemption.
- * So does the earlier chapter when it names the later place after the statement ("Aino oli
- * Helsingissä. Illalla hän nousi junaan ja ajoi yön yli Turkuun."): the move is told there.
- * occurrences: the two statements, each at its place in the real text.
- */
-function locationFindings(project) {
-  const characters = recordsOf(project && project.characters);
-  if (characters.length === 0) return [];
-
-  const known = knownEntries(project);
-  const placeEntries = known.filter(entry => entry.kind === 'place');
-  const places = {
-    prepared: prepareEntries(placeEntries),
-    names: new Map(placeEntries.map(entry => [entry.id, entry.name]))
-  };
-  const others = prepareEntries(known.filter(entry => entry.kind !== 'place'));
-  const subjects = subjectNames(project, characters);
-  const chapters = chaptersOf(project);
-
-  const findings = [];
-  characters.forEach((character, order) => {
-    if (subjects[order].length === 0) return;
-    const pattern = statementPattern(subjects[order]);
-
-    const located = [];
-    for (const { chapter, chapterIndex } of chapters) {
-      const read = readChapter(chapter);
-      const statements = [];
-      for (const sentence of splitSentences(read.text)) {
-        const lineStart = read.text.lastIndexOf('\n', sentence.from - 1) + 1;
-        if (SPEECH_LINE.test(read.text.slice(lineStart, sentence.from + 1))) continue;
-
-        const match = pattern.exec(read.text.slice(sentence.from, sentence.to));
-        if (!match) continue;
-        const arriving = ARRIVING.includes(match[1]);
-        const place = placeOf(match[2], arriving, places, others);
-        if (!place) continue;
-        statements.push({ ...place, arriving, from: sentence.from, to: sentence.from + match[0].length });
-      }
-      if (statements.length > 0) {
-        located.push({ chapter, chapterIndex, read, first: statements[0], last: statements[statements.length - 1] });
-      }
-    }
-
-    const occurrence = (item, statement) => ({
-      chapterId: item.chapter.id,
-      chapterTitle: titleOf(item.chapter),
-      content: item.read.text.slice(statement.from, statement.to),
-      ...item.read.toReal(statement.from, statement.to)
-    });
-
-    for (let index = 1; index < located.length; index++) {
-      const prev = located[index - 1];
-      const curr = located[index];
-      if (curr.chapterIndex !== prev.chapterIndex + 1) continue;
-
-      const from = prev.last;
-      const to = curr.first;
-      if (to.arriving || !clearlyDifferent(from, to)) continue;
-      const afterStatement = prev.read.text.slice(from.to);
-      if (hasTravelWords(curr.chapter.title) || hasTravelWords(curr.read.text) || hasTravelWords(afterStatement)) continue;
-      if (namesPlace(afterStatement, to, places)) continue;
-
-      const name = nameOf(character);
-      findings.push({
-        id: `location-${character.id}-${index}`,
-        type: 'location_inconsistency',
-        severity: 'medium',
-        category: 'location',
-        characterId: character.id,
-        characterName: name,
-        message: `${name}'s location changes without explanation`,
-        description: `${name}: ${from.word} (${titleOf(prev.chapter)}) → ${to.word} (${titleOf(curr.chapter)})`,
-        occurrences: [occurrence(prev, from), occurrence(curr, to)],
-        suggestedFix: `Lisää kohtaus, jossa ${name} siirtyy paikasta toiseen, tai korjaa sijaintiviittaukset.`,
-        autoFixable: false
-      });
-    }
-  });
-  return findings;
-}
-
 module.exports = {
   readable,
-  mentionSentences,
   differsByDoubledLetter,
   nameFindings,
-  planNameFix,
-  extractDates,
-  timelineFindings,
-  locationFindings
+  nameVariationHits,
+  planNameFix
 };

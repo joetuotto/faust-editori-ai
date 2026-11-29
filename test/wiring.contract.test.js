@@ -54,8 +54,8 @@ const MODULES = {
   'utils/aiContextMenu.js': ['sanitizeContext', 'takeContext', 'buildAiSubmenu'],
   'src/editor/termMatch.js': ['parseTerm', 'parseTermList', 'formatTermList', 'compileTerms', 'findTermMatches', 'todoRanges', 'countTerms'],
   // I-07 adds the section's list (CodexPanel.js draws it)
-  'src/services/story/codex.js': ['TYPES', 'TYPE_LABELS', 'TYPE_PLURALS', 'STATES', 'STATE_LABELS', 'projectKind', 'folderName', 'typesFor', 'createEntry', 'normalizeEntry', 'normalizeCodex', 'updateEntry', 'removeEntry', 'prepareEntries', 'matchPrepared', 'matchEntries', 'countMentions', 'selectForContext', 'formatEntry', 'pendingLegacy', 'migrateLegacy', 'entryFromResearchNote', 'findBySource', 'FILTER_FROM', 'listGroups'],
-  'src/services/ai/contextBuilder.js': ['buildContext', 'describeParts', 'isChapterBlocked', 'chaptersInOrder', 'readSummary', 'normalizeContextFields', 'stripTodos', 'tailLines', 'headLines', 'DROP_ORDER', 'TASK_PROFILES', 'LANGUAGE_RULES', 'UNCALIBRATED_MARGIN', 'MENTION_DETECTION', 'MESSAGES'],
+  'src/services/story/codex.js': ['TYPES', 'PERSON_TYPES', 'TYPE_LABELS', 'TYPE_PLURALS', 'STATES', 'STATE_LABELS', 'projectKind', 'folderName', 'typesFor', 'createEntry', 'normalizeEntry', 'normalizeCodex', 'updateEntry', 'removeEntry', 'prepareEntries', 'matchPrepared', 'matchEntries', 'countMentions', 'selectForContext', 'formatEntry', 'pendingLegacy', 'migrateLegacy', 'entryFromResearchNote', 'findBySource', 'FILTER_FROM', 'listGroups'],
+  'src/services/ai/contextBuilder.js': ['buildContext', 'describeParts', 'isChapterBlocked', 'chaptersInOrder', 'readSummary', 'normalizeContextFields', 'stripTodos', 'tailLines', 'headLines', 'DROP_ORDER', 'LEDGER_PARTS', 'TASK_PROFILES', 'LANGUAGE_RULES', 'UNCALIBRATED_MARGIN', 'MENTION_DETECTION', 'MESSAGES'],
   'src/services/ai/contextSession.js': ['createContextSession', 'getContextSession'],
   'src/editor/termHighlightCore.js': ['createTermHighlightKit'],
   'utils/noAIGuard.js': ['MIN_SEGMENT', 'WINDOW', 'squash', 'protectedChapters', 'buildGuardIndex', 'findProtected', 'collectStrings'],
@@ -71,12 +71,12 @@ const MODULES = {
   'src/editor/plainView.js': ['plainView', 'PLAIN_PATTERNS'],
   // I-08's review fixes add canAddCustomCheck (the 30-check limit of review.customChecks)
   // Long-manuscript stage P3 adds the check Pika-arvio (QUICK_CHECK_ID) and the set of Analysoi luku
-  'src/services/review/reviewChecks.js': ['BUILTIN_CHECKS', 'DEFAULT_CHECK_IDS', 'QUICK_CHECK_ID', 'ANALYSIS_LEFT_OUT', 'GROUP_LABELS', 'CUSTOM_LIMITS', 'checksFor', 'analysisChecks', 'findCheck', 'describeCheck', 'makeCustomCheck', 'validateCustomCheck', 'normalizeCustomChecks', 'canAddCustomCheck'],
+  'src/services/review/reviewChecks.js': ['BUILTIN_CHECKS', 'DEFAULT_CHECK_IDS', 'QUICK_CHECK_ID', 'CONTINUITY_CHECK_ID', 'ANALYSIS_LEFT_OUT', 'THOROUGH_TEXT', 'BOOK_TEXT', 'continuityBasisHint', 'thoroughCheck', 'GROUP_LABELS', 'CUSTOM_LIMITS', 'checksFor', 'analysisChecks', 'findCheck', 'describeCheck', 'makeCustomCheck', 'validateCustomCheck', 'normalizeCustomChecks', 'canAddCustomCheck'],
   // I-08's review fixes add nothingToCompare (the panel's preview says Ei vertailtavaa before a run)
   // Stage P3 adds pickAcrossBatches (a check with a limit for the whole run: Pika-arvio keeps five findings)
-  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare'],
-  'src/services/review/localChecks.js': ['LOCAL', 'avoidWordFindings', 'longSentenceFindings', 'typographyQuestionFindings', 'runLocalCheck', 'sentenceWordCount', 'clampLimit'],
-  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'textFingerprint', 'modelStats', 'feedbackGroups'],
+  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'ledgerSources', 'ledgerReference', 'hasBackground', 'deniesItself', 'nameEntries', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare'],
+  'src/services/review/localChecks.js': ['LOCAL', 'PERSON_TYPES', 'avoidWordFindings', 'longSentenceFindings', 'typographyQuestionFindings', 'nameVariationFindings', 'runLocalCheck', 'sentenceWordCount', 'clampLimit'],
+  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'REF_KINDS', 'SUMMARY_ONLY', 'ledgerRefs', 'onSummaryOnly', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'deniedLine', 'textFingerprint', 'modelStats', 'feedbackGroups'],
   'src/services/review/reviewController.js': ['createReviewController', 'createDefaultReviewController'],
   'src/editor/reviewHighlightsCore.js': ['createReviewHighlightsKit'],
   'utils/importFolder.js': ['CHAPTER_EXTENSIONS', 'naturalCompare', 'fileStem', 'cleanImportTitle', 'pairSynopsisFiles', 'classifyEntries', 'readImportFolder', 'resolveSubfolder'],
@@ -94,7 +94,9 @@ const MODULES = {
   // F1 (25 Nov 2026): margin marks follow edits; the mapper is suggestionModel's (mapRange, planRebase exported for it)
   'src/editor/annotationMapping.js': ['changesFit', 'mapAnnotations', 'mapAnnotationsBetween', 'followEdits'],
   // F2 (25 Nov 2026): the pattern rules of the consistency checker (app.js hands them to the plain script)
-  'src/services/validation/consistencyRules.js': ['readable', 'mentionSentences', 'differsByDoubledLetter', 'nameFindings', 'planNameFix', 'extractDates', 'timelineFindings', 'locationFindings'],
+  // Stage P5 of the long-manuscript program: the old consistency check is gone with its model step, its timeline
+  // rule and its location rule; the naming rule stays and is the check Nimen kirjoitusasu (nameVariationHits)
+  'src/services/validation/consistencyRules.js': ['readable', 'differsByDoubledLetter', 'nameFindings', 'nameVariationHits', 'planNameFix'],
   // F4 (25 Nov 2026): how a mark is drawn (the trimmed range, the gaps at soft wraps, the face of an insertion)
   'src/editor/markDrawing.js': ['trimmedRange', 'softWrapGaps', 'faceAt'],
   'src/editor/wrapGapsCore.js': ['createWrapGapKit', 'GAP_CLASS'],
@@ -110,11 +112,13 @@ const MODULES = {
   // Stage P3: what a chapter shows of its checks outside Tarkistus (an old score as Vanha arvio, else the open
   // findings as a link) and what Analysoi luku and Pika-arvio tell when their run ends
   // Stage P4 adds RUN_NAMES: Poimi kirjaukset waits and is waited for like the four tiles
-  'src/services/review/chapterReview.js': ['REVIEW_TEXT', 'TEMPO_LABELS', 'formatScore', 'findingCount', 'hasQuickRun', 'oldReview', 'openFindingCount', 'wasChecked', 'chapterBadge', 'preferredCheckId', 'SIGIL_NAMES', 'RUN_NAMES', 'waitReason', 'waitNotice', 'sigilTip', 'analysisTip', 'quickTip', 'quickReport', 'quickDoneNotice', 'describeSet', 'analysisReport'],
+  'src/services/review/chapterReview.js': ['REVIEW_TEXT', 'TEMPO_LABELS', 'formatScore', 'findingCount', 'hasQuickRun', 'oldReview', 'openFindingCount', 'wasChecked', 'chapterBadge', 'preferredCheckId', 'SIGIL_NAMES', 'RUN_NAMES', 'waitReason', 'waitNotice', 'sigilTip', 'analysisTip', 'quickTip', 'quickReport', 'quickDoneNotice', 'describeSet', 'analysisReport', 'thoroughReport', 'elapsedWords', 'leftOutSentence', 'describeBook', 'bookReport'],
   // Stage P4: Jatkuvuuskirja. The entries of a chapter (chapter.ledger), their place in the text, their link to
   // Tarinakansio and the lists the panel and the later stages read; and the extraction on the request layer
-  'src/services/story/ledger.js': ['KINDS', 'KIND_LABELS', 'KIND_PLURALS', 'STATUSES', 'STATUS_LABELS', 'PROMISE_LABELS', 'LEDGER', 'LEDGER_TEXT', 'entryCount', 'createEntry', 'normalizeLedger', 'sourceChanged', 'canConfirm', 'confirm', 'reject', 'confirmAll', 'editEntry', 'resolvePromise', 'anchorQuoteIn', 'reanchorLedger', 'linkSubject', 'capLedger', 'addProposals', 'addEntry', 'groupByKind', 'countLedger', 'needsReminder', 'numberedChapters', 'chapterLabel', 'bookLedger', 'openPromises', 'stateBefore', 'selectForReview', 'formatEntryLine'],
-  'src/services/ai/ledgerPass.js': ['LEDGER_PASS', 'LABELS', 'NONE_MARKERS', 'KIND_WORDS', 'LEDGER_ROLE', 'LEDGER_INSTRUCTION', 'LEDGER_PASS_TEXT', 'ledgerRules', 'ledgerTask', 'renderLedgerRequest', 'planLedger', 'readKind', 'parseEntries', 'anchorEntries', 'runLedger', 'runChapterLedger', 'extractionReport']
+  'src/services/story/ledger.js': ['KINDS', 'KIND_LABELS', 'KIND_PLURALS', 'STATUSES', 'STATUS_LABELS', 'PROMISE_LABELS', 'LEDGER', 'LEDGER_TEXT', 'entryCount', 'createEntry', 'normalizeLedger', 'sourceChanged', 'canConfirm', 'confirm', 'reject', 'confirmAll', 'editEntry', 'resolvePromise', 'anchorQuoteIn', 'reanchorLedger', 'rememberedPlace', 'linkSubject', 'capLedger', 'addProposals', 'addEntry', 'groupByKind', 'countLedger', 'needsReminder', 'numberedChapters', 'chapterLabel', 'bookLedger', 'openPromises', 'stateBefore', 'selectForReview', 'formatEntryLine', 'entryName', 'confirmedBeforeCount', 'findEntry', 'resolveChoices'],
+  'src/services/ai/ledgerPass.js': ['LEDGER_PASS', 'LABELS', 'NONE_MARKERS', 'KIND_WORDS', 'LEDGER_ROLE', 'LEDGER_INSTRUCTION', 'LEDGER_PASS_TEXT', 'ledgerRules', 'ledgerTask', 'renderLedgerRequest', 'planLedger', 'readKind', 'parseEntries', 'anchorEntries', 'runLedger', 'runChapterLedger', 'extractionReport'],
+  // Stage P5: Tunnista juonilangat on the request layer. It proposes threads; the author confirms them
+  'src/services/ai/threadPass.js': ['THREADS', 'THREAD_TEXT', 'THREAD_TYPE_LABELS', 'REASONS', 'threadCount', 'proposalCount', 'threadMaterial', 'chapterBlock', 'threadPayload', 'threadRules', 'threadTask', 'planThreads', 'parseThreads', 'mergeProposals', 'judgeAnswer', 'runThreads', 'runBookThreads', 'alreadyThread', 'threadFromProposal', 'chapterWords', 'threadChapters', 'withoutRejected', 'rejectedSentence', 'leftOutSentence', 'threadsReport']
 };
 
 // The editor cores: the factory is called with CodeMirror and must return these names.
@@ -929,6 +933,9 @@ const REVIEW_CONTROLLER_FILES = [
   'src/editor/termMatch.js',
   'src/editor/typography.fi.js',
   'src/services/story/codex.js',
+  // Stage P5: the naming rule of the check Nimen kirjoitusasu, and Jatkuvuuskirja's own readers
+  'src/services/validation/consistencyRules.js',
+  'src/services/story/ledger.js',
   ...CONTEXT_SESSION_FILES
 ];
 

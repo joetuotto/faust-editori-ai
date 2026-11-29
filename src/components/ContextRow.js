@@ -34,7 +34,7 @@ const NUMBERS_TITLE = 'Rivin luvut ovat merkkejä. Alla on arvio kehotteen koost
 const withUnit = (line) => String(line || '').replace(/^Lähetetään: /, 'Lähetetään (merkkiä): ');
 // A part's name standing alone on its row (menu spec B.1): 'tehtävän säännöt' → 'Tehtävän säännöt'
 const alone = (label) => { const text = String(label || ''); return text.charAt(0).toLocaleUpperCase('fi') + text.slice(1); };
-const ORDER_NOTE = 'Jos tila loppuu, osat jätetään pois tässä järjestyksessä: aiempien lukujen tiivistelmät, teksti valinnan jälkeen, mainitut kohteet, teksti ennen valintaa, aina mukana olevat kohteet, käsin lisätyt kohteet, erisnimet, vältettävät sanat, käsikirjoituksen ydin, tyyliohje. Käsiteltävä teksti ja oma ohjeesi lähetetään aina.';
+const ORDER_NOTE = 'Jos tila loppuu, osat jätetään pois tässä järjestyksessä: aiempien lukujen tiivistelmät, Jatkuvuuskirjan mainittujen tila ja avoimet lupaukset, teksti valinnan jälkeen, mainitut kohteet, Jatkuvuuskirjan aiemmat kirjaukset, teksti ennen valintaa, aina mukana olevat kohteet, käsin lisätyt kohteet, erisnimet, vältettävät sanat, käsikirjoituksen ydin, tyyliohje. Käsiteltävä teksti ja oma ohjeesi lähetetään aina.';
 
 const STATE_TEXT = { dropped: 'ei mahtunut', cut: 'osa ei mahtunut', excluded: 'pois' };
 

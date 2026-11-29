@@ -5,7 +5,11 @@
  * characters around it are the anchor; the stored offsets are only a hint, so
  * a finding follows its passage through edits and says so when the passage is
  * gone. A new run replaces the open findings of its check and keeps what the
- * author has decided. Run records (chapter.reviewRuns) say how the last run
+ * author has decided. A continuity finding carries a reference (`ref`) to
+ * what it was compared with: a Tarinakansio entry, a summary, or a confirmed
+ * entry of Jatkuvuuskirja ({ kind: 'ledger', id, chapterId, label, quote,
+ * located }), which the card reads from the entry as it is stored now.
+ * Run records (chapter.reviewRuns) say how the last run
  * of each check ended: a failed run never reads as "no findings". Which
  * checks have ever read the chapter is kept apart (chapter.reviewRead), so
  * that a later failed run or a cleared check does not undo it.
@@ -96,15 +100,54 @@ function createFinding(draft, meta) {
   return finding;
 }
 
+// What a continuity finding can rest on: a Tarinakansio entry, the summary of an earlier chapter, or a
+// confirmed entry of Jatkuvuuskirja (long-manuscript stage P5)
+const REF_KINDS = Object.freeze(['codex', 'summary', 'ledger']);
+
+// One entry of Jatkuvuuskirja as a reference holds it: the entry's id and its chapter's, the chapter's name
+// as it was (Luku 2: Kirjasto), the entry's own quote and whether the quote stood in its chapter
+const ledgerSource = (ref) => ({
+  id: textOrNull(ref.id),
+  chapterId: textOrNull(ref.chapterId),
+  label: asText(ref.label),
+  quote: asText(ref.quote),
+  located: ref.located === true
+});
+
 function normalizeRef(ref) {
   if (!isRecord(ref)) return null;
-  return {
-    kind: ref.kind === 'codex' || ref.kind === 'summary' ? ref.kind : null,
-    id: textOrNull(ref.id),
-    label: asText(ref.label),
-    quote: asText(ref.quote),
-    located: ref.located === true
-  };
+  const kind = REF_KINDS.includes(ref.kind) ? ref.kind : null;
+  if (kind !== 'ledger') {
+    return { kind, id: textOrNull(ref.id), label: asText(ref.label), quote: asText(ref.quote), located: ref.located === true };
+  }
+  // A model may name several entries: the first is the reference, the others follow in `also`
+  const also = (Array.isArray(ref.also) ? ref.also : []).filter(isRecord).map(ledgerSource).filter(item => item.id !== null);
+  return also.length > 0 ? { kind, ...ledgerSource(ref), also } : { kind, ...ledgerSource(ref) };
+}
+
+/**
+ * The entries of Jatkuvuuskirja a finding rests on, the one its model named first at the head.
+ * @returns {Array<{id: string|null, chapterId: string|null, label: string, quote: string, located: boolean}>}
+ *   [] for a finding that rests on something else
+ */
+function ledgerRefs(finding) {
+  const ref = finding && isRecord(finding.ref) ? finding.ref : null;
+  if (!ref || ref.kind !== 'ledger') return [];
+  return [ledgerSource(ref)].concat((Array.isArray(ref.also) ? ref.also : []).filter(isRecord).map(ledgerSource));
+}
+
+// Shown on the card of a continuity finding that names no source, or only the summary of a chapter: a
+// summary is not a reliable source for a detail (the plan's section 2.2)
+const SUMMARY_ONLY = Object.freeze({
+  label: 'Vain tiivistelmän perusteella',
+  hint: 'Havainto ei nojaa Jatkuvuuskirjan kirjaukseen eikä Tarinakansioon. Tiivistelmästä voi puuttua yksityiskohtia: tarkista kohta aiemmasta luvusta.'
+});
+
+/** True for a continuity finding that names no source or only a summary: its card says Vain tiivistelmän perusteella. */
+function onSummaryOnly(finding) {
+  if (!finding || finding.kind !== 'continuity') return false;
+  const ref = isRecord(finding.ref) ? finding.ref : null;
+  return !ref || ref.kind === 'summary' || !REF_KINDS.includes(ref.kind);
 }
 
 /**
@@ -515,18 +558,28 @@ const MAY_MISS = 'Havaintoja voi puuttua.';
 // A record stored before 25 Nov 2026 also ends a cut answer's message with it
 const withoutSentence = (text, sentence) => text.split(sentence).map(part => part.trim()).filter(Boolean).join(' ');
 
+// What a continuity run was compared with when no line of Jatkuvuuskirja went out (reviewPass.js runReview)
+const BASES = Object.freeze(['no-entries', 'no-lines']);
+
 /**
  * The record of a finished run.
  * @param {object} result the run's result
  * @param {{at: string, scope: 'chapter'|'selection', suppressed?: number, fingerprint: string, model?: string|null,
  *   found?: number, unlocated?: number}} extra model: the display name; found and unlocated: what reached the list
+ * @returns {object} with two optional fields of a continuity run (a record stored before 29 Nov 2026 has neither):
+ *   denied: how many rows the model listed and said of itself that nothing is wrong in them; basis: 'no-entries'
+ *   or 'no-lines' when the run was compared with no entry of Jatkuvuuskirja
  */
 function runRecord(result, extra) {
   const run = result || {};
   const info = extra || {};
   const suppressed = count(info.suppressed);
   const drafts = Array.isArray(run.drafts) ? run.drafts.length : 0;
+  const more = {};
+  if (count(run.denied) > 0) more.denied = count(run.denied);
+  if (BASES.includes(run.basis)) more.basis = run.basis;
   return {
+    ...more,
     at: asText(info.at) || new Date().toISOString(),
     model: info.model !== undefined ? textOrNull(info.model) : textOrNull(run.model),
     scope: info.scope === 'selection' ? 'selection' : 'chapter',
@@ -598,14 +651,35 @@ function textFingerprint(text) {
   return `${value.length.toString(36)}-${hash.toString(36)}`;
 }
 
+// A continuity run that had no entry of Jatkuvuuskirja to compare the text with: "Ei havaintoja" then rests on
+// the folder and a few short summaries, and the line says so (review of stage P5, A-04: the planted chapter got
+// Ei havaintoja four times from summaries alone, and five of its ten contradictions from the entries)
+function basisLine(basis, folderName) {
+  const folder = folderName === 'Käsikirjoituksen kansio' ? 'Käsikirjoituksen kansioon' : 'Tarinakansioon';
+  const compared = `lukua verrattiin vain ${folder} ja aiempien lukujen tiivistelmiin`;
+  if (basis === 'no-entries') return `Aiemmissa luvuissa ei ole vahvistettuja Jatkuvuuskirjan kirjauksia, joten ${compared}.`;
+  if (basis === 'no-lines') return `Pyynnössä ei ollut Jatkuvuuskirjan kirjauksia, joten ${compared}.`;
+  return '';
+}
+
+/** How many rows a continuity run left out because the model said in them itself that nothing is wrong; '' for none. */
+function deniedLine(n) {
+  const denied = count(n);
+  if (denied === 0) return '';
+  return denied === 1
+    ? 'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.'
+    : `Malli listasi ${denied} kohtaa ja totesi niistä itse, ettei ristiriitaa ole. Niitä ei näytetä havaintoina.`;
+}
+
 /**
  * The last run of a check in words.
  * @param {object|null} record
- * @param {{stale?: boolean, formatTime?: (iso: string) => string}} [options]
+ * @param {{stale?: boolean, formatTime?: (iso: string) => string, folderName?: string}} [options] folderName:
+ *   'Tarinakansio' or 'Käsikirjoituksen kansio', for the line of a continuity run without entries
  * @returns {{kind: 'none'|'ok'|'warn'|'error', lines: string[]}}
  */
 function describeRun(record, options) {
-  const { stale = false, formatTime = (iso) => asText(iso) } = options || {};
+  const { stale = false, formatTime = (iso) => asText(iso), folderName } = options || {};
   if (!isRecord(record)) return { kind: 'none', lines: ['Tätä tarkistusta ei ole vielä ajettu tässä luvussa.'] };
 
   const time = formatTime(record.at);
@@ -639,6 +713,14 @@ function describeRun(record, options) {
     kind = 'error';
     lines.push(`Tarkistus epäonnistui ${time}.`);
     if (message) lines.push(message);
+  }
+
+  // What the run read: only of a run that read something
+  if (READ_OUTCOMES.includes(record.outcome)) {
+    const denied = deniedLine(record.denied);
+    if (denied) lines.push(denied);
+    const basis = basisLine(record.basis, folderName);
+    if (basis) lines.push(basis);
   }
 
   const suppressed = count(record.suppressed);
@@ -682,6 +764,10 @@ module.exports = {
   FINDINGS,
   createFinding,
   normalizeFindings,
+  REF_KINDS,
+  SUMMARY_ONLY,
+  ledgerRefs,
+  onSummaryOnly,
   statusesFor,
   reanchorOne,
   reanchorAll,
@@ -701,6 +787,7 @@ module.exports = {
   normalizeRead,
   markRead,
   describeRun,
+  deniedLine,
   textFingerprint,
   modelStats,
   feedbackGroups

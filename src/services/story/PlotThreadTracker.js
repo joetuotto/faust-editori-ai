@@ -2,9 +2,13 @@
  * PlotThreadTracker
  *
  * Tracks plot threads across chapters and warns about unresolved threads
- * - Automatically detects threads from content
  * - Tracks when threads are introduced/developed/resolved
  * - Warns about forgotten threads
+ *
+ * It no longer asks a model for threads: Tunnista juonilangat moved to the request layer in the
+ * long-manuscript stage P5 (src/services/ai/threadPass.js), where it proposes threads the author
+ * confirms. The old method of this class sent every chapter's text in one prompt through the old
+ * request path, read the answer as JSON and replaced project.plotThreads with it.
  */
 
 class PlotThreadTracker {
@@ -14,133 +18,6 @@ class PlotThreadTracker {
     // Initialize plot threads if not exists
     if (!this.project.plotThreads) {
       this.project.plotThreads = [];
-    }
-  }
-
-  /**
-   * Auto-detect threads from all content (using AI)
-   * @param {object} electronAPI
-   * @param {{ languageRule?: string, readText?: (text: string) => string }} [options] from app.js, because this
-   *   file is a plain script that cannot import: languageRule is the prompt's last line, the answer language of
-   *   the project (oldPaths.answerLanguageRule); readText prepares a chapter's text for reading (the context
-   *   builder's stripTodos: the author's [TODO: …] notes are never sent as text to read)
-   */
-  async detectThreads(electronAPI, options = {}) {
-    if (!electronAPI) {
-      throw new Error('Electron API not available');
-    }
-    const languageRule = options && typeof options.languageRule === 'string' ? options.languageRule.trim() : '';
-    const readText = options && typeof options.readText === 'function' ? options.readText : (text) => text || '';
-
-    // Build content from all chapters
-    const allContent = (this.project.structure || [])
-      .map((ch, idx) => `[Chapter ${idx + 1}: ${ch.title}]\n${readText(ch.content || '')}`)
-      .join('\n\n---\n\n');
-
-    if (!allContent.trim()) {
-      return { success: true, threads: [] };
-    }
-
-    const prompt = `Analyze this book and identify the main plot threads.
-
-BOOK CONTEXT:
-Title: ${this.project.title}
-Genre: ${this.project.genre}
-
-CONTENT:
-${allContent}
-
-For each plot thread, identify:
-1. Thread name (short, descriptive)
-2. Type (main_plot, subplot, mystery, character_arc)
-3. Which chapter it's introduced
-4. Key developments (chapter numbers)
-5. Whether it's resolved (and in which chapter)
-6. Open questions
-7. Priority (high, medium, low)
-
-Return ONLY valid JSON in this format:
-{
-  "threads": [
-    {
-      "name": "Maria's investigation",
-      "type": "main_plot",
-      "introducedChapter": 1,
-      "developments": [3, 5, 7],
-      "resolvedChapter": 9,
-      "isResolved": true,
-      "openQuestions": ["Who sent the letter?"],
-      "priority": "high"
-    }
-  ]
-}${languageRule ? '\n' + languageRule : ''}`;
-
-    try {
-      // Call AI API based on provider
-      const provider = this.project.ai.provider || 'anthropic';
-      const modelName = this.project.ai.models[provider];
-
-      let result;
-      if (provider === 'anthropic') {
-        result = await electronAPI.claudeAPI({ prompt, model: modelName });
-      } else if (provider === 'openai') {
-        result = await electronAPI.claudeAPI({ prompt, model: modelName });
-      } else if (provider === 'grok') {
-        result = await electronAPI.claudeAPI({ prompt, model: modelName });
-      } else if (provider === 'deepseek') {
-        result = await electronAPI.claudeAPI({ prompt, model: modelName });
-      }
-
-      if (!result.success) {
-        throw new Error(result.error || 'Thread detection failed');
-      }
-
-      // Parse AI response
-      const parsed = JSON.parse(result.data);
-      const threads = parsed.threads || [];
-
-      // Convert to internal format
-      const detectedThreads = threads.map((t, idx) => ({
-        id: `thread-${Date.now()}-${idx}`,
-        name: t.name,
-        description: t.name,
-        type: t.type || 'subplot',
-        status: t.isResolved ? 'resolved' : 'active',
-        priority: t.priority || 'medium',
-        color: this.getThreadColor(idx),
-
-        introduced: {
-          chapterIndex: (t.introducedChapter || 1) - 1,
-          chapterId: this.project.structure[Math.min((t.introducedChapter || 1) - 1, this.project.structure.length - 1)]?.id
-        },
-
-        developments: (t.developments || []).map(chNum => ({
-          chapterIndex: chNum - 1,
-          chapterId: this.project.structure[Math.min(chNum - 1, this.project.structure.length - 1)]?.id,
-          timestamp: new Date().toISOString()
-        })),
-
-        resolved: t.isResolved ? {
-          chapterIndex: (t.resolvedChapter || this.project.structure.length) - 1,
-          chapterId: this.project.structure[Math.min((t.resolvedChapter || this.project.structure.length) - 1, this.project.structure.length - 1)]?.id
-        } : null,
-
-        openQuestions: t.openQuestions || [],
-        lastMentioned: Math.max(t.introducedChapter || 1, ...(t.developments || []), t.resolvedChapter || 0) - 1
-      }));
-
-      return {
-        success: true,
-        threads: detectedThreads
-      };
-
-    } catch (error) {
-      console.error('[PlotThreadTracker] Detection error:', error);
-      return {
-        success: false,
-        error: error.message,
-        threads: []
-      };
     }
   }
 

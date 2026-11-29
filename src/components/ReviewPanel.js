@@ -8,6 +8,12 @@
  *     aiConfig                the reactive AI config (aiSource), so the model line follows a model change
  *     onOpenLanguageTool(mode)    Kielen työkalut ('typography' | 'proofread'); without it the foot is not drawn
  *     onOpenProjectSettings(), onOpenAISettings(), onOpenCodexEntry(id), onSelectChapter(id)
+ *     onReveal(chapterId, from, to, quote)   selects a passage in the manuscript, opening its chapter first: the
+ *                             earlier passage of a continuity finding that rests on an entry of Jatkuvuuskirja
+ *     onRunThorough(choice)   Tarkista perusteellisesti: the Jatkuvuus check with reasoning (the app starts it,
+ *                             so that it waits for and holds the other AI commands); choice: the row's exclude / include
+ *     onRunBook()             Tarkista koko kirja: the Jatkuvuus check chapter by chapter
+ *     held                    { thorough: string|null, book: string|null }: why each of the two waits
  *     onEditCheck(request)    opens the own-check dialog that app.js mounts: { check: StoredCustom | null }
  *     askConfirm              the app's question (Poista tarkistus of a selected own check)
  *
@@ -19,6 +25,10 @@
  * (Lukupalaute) is two groups, Toimii and Huolet, with a severity word on each concern.
  * Analysoi luku of the toolbar runs a set of checks here (long-manuscript stage P3): while it runs the
  * progress line names the check being run, and when it ends its outcome is listed check by check.
+ * The Jatkuvuus check compares the chapter with the confirmed entries of Jatkuvuuskirja (stage P5): the card of
+ * such a finding shows the earlier entry as it is stored now, with its chapter and its own quote, and both
+ * passages can be opened. The check has two more commands here: Tarkista perusteellisesti (with reasoning,
+ * slow) and Tarkista koko kirja (chapter by chapter).
  *
  * Composition: reconcile R-83 and visual foundations entries VF-23 (parts and markup), VF-2 (data-severity
  * and the icon of a card) and VF-49 (run results as callouts, never coloured text). Classes of
@@ -34,10 +44,12 @@ import { AiModelBadge } from './AiModelSettings.js';
 import { ContextRow, useContextPreview } from './ContextRow.js';
 import { useSetting } from './useSetting.js';
 import { saveCustomCheck, DELETE_QUESTION } from './ReviewCheckDialog.js';
-import { checksFor, findCheck, describeCheck, canAddCustomCheck } from '../services/review/reviewChecks.js';
-import { STATUS_LABELS, STATUS_HINTS, statusesFor, findingSeverity } from '../services/review/findings.js';
-import { describeSet } from '../services/review/chapterReview.js';
+import { checksFor, findCheck, describeCheck, canAddCustomCheck, THOROUGH_TEXT, BOOK_TEXT, continuityBasisHint } from '../services/review/reviewChecks.js';
+import { STATUS_LABELS, STATUS_HINTS, statusesFor, findingSeverity, ledgerRefs, onSummaryOnly, SUMMARY_ONLY } from '../services/review/findings.js';
+import { describeSet, describeBook, elapsedWords } from '../services/review/chapterReview.js';
+import { findEntry, sourceChanged, numberedChapters, KIND_LABELS, STATUS_LABELS as ENTRY_STATUS_LABELS, LEDGER_TEXT } from '../services/story/ledger.js';
 import { plainView } from '../editor/plainView.js';
+import { locateQuote } from '../editor/locateQuote.js';
 import { projectKind, folderName } from '../services/story/codex.js';
 import { MESSAGES } from '../services/ai/contextBuilder.js';
 import { getContextSession } from '../services/ai/contextSession.js';
@@ -90,6 +102,15 @@ const TEXT = Object.freeze({
   open: 'Avaa',
   openChapter: 'Avaa luku',
   noCompare: 'vertailukohtaa ei löytynyt taustatiedoista',
+  // A continuity finding that rests on an entry of Jatkuvuuskirja
+  showEarlier: 'Näytä kohta aiemmassa luvussa',
+  entryGone: 'kirjausta ei enää ole',
+  entryGoneTitle: 'Kirjaus, johon havainto nojaa, on poistunut Jatkuvuuskirjasta. Lainaus on tallennettu havainnon mukana.',
+  runningThorough: 'Tarkistetaan perusteellisesti…',
+  // The rows a Jatkuvuus run left out because the model said in them itself that nothing is wrong
+  deniedRows: 'Näytä kohdat, jotka malli listasi ja kumosi itse',
+  // A row the model took back when it was asked about it again (the second look of the quick run)
+  deniedSecond: 'Malli perui tämän, kun siltä kysyttiin kohdasta uudelleen.',
   guide: 'Kielitoimiston ohje',
   noHits: 'Ei osumia',
   noneHere: 'Ei havaintoja tällä rajauksella',
@@ -120,6 +141,9 @@ const SEVERITY_CHIP = {
   medium: { word: 'keskisuuri', role: 'warning' },
   low: { word: 'pieni', role: 'info' }
 };
+
+// An entry a finding rests on is read on its chapter's text, as Jatkuvuuskirja reads it
+const LEDGER_DEPS = { locateQuote };
 
 // A button that acts on the editor keeps the editor's selection and focus
 const keepEditor = (ev) => ev.preventDefault();
@@ -167,7 +191,7 @@ export function ReviewPanel(props) {
   const {
     controller, view, project, text, aiOff,
     aiConfig, onOpenLanguageTool, onOpenProjectSettings, onOpenAISettings, onOpenCodexEntry, onSelectChapter,
-    onEditCheck, askConfirm
+    onEditCheck, askConfirm, onReveal, onRunThorough, onRunBook, held
   } = props;
 
   const [customChecks] = useSetting('review.customChecks', []);
@@ -217,6 +241,16 @@ export function ReviewPanel(props) {
 
   // A draft left in the limit field belongs to the check it was typed for
   useEffect(() => { setLimitDraft(null); }, [view.check.id]);
+
+  // Tarkista perusteellisesti takes minutes: its progress line counts them, once a second
+  const slowSince = running && running.thorough ? running.startedAt || null : null;
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!slowSince) return undefined;
+    const timer = setInterval(() => setTick(tick => tick + 1), 1000);
+    return () => clearInterval(timer);
+  }, [slowSince]);
+  const elapsed = slowSince ? elapsedWords(slowSince) : '';
 
   const startRun = () => controller.run(choice);
 
@@ -358,16 +392,25 @@ export function ReviewPanel(props) {
     icons.stop({ size: 14 }), TEXT.stop);
   // A set of checks (Analysoi luku) shows its progress whatever the picker has selected: it was not started here
   const runningSet = running && running.set ? running.set : null;
-  if (running && runningHere && (!isLocal || runningSet)) {
-    const step = running.batches > 0 ? ` osa ${running.batch}/${running.batches}` : '';
-    const found = running.found > 0 ? ` · ${count(running.found, 'havainto')}` : '';
-    const what = runningSet
-      ? `${runningSet.label} ${formatCount(runningSet.index)}/${formatCount(runningSet.total)}: ${running.checkLabel}…`
-      : 'Tarkistetaan…';
+  // A run over the whole book (Tarkista koko kirja) shows its progress in every chapter: it reads them all in turn
+  const runningBook = running && running.book ? running.book : null;
+  const isContinuity = check.kind === 'continuity';
+  if (running && (runningHere || runningBook) && (!isLocal || runningSet || runningBook)) {
+    const step = running.batches > 1 || (!runningBook && running.batches > 0) ? ` osa ${running.batch}/${running.batches}` : '';
+    const found = running.found > 0 && !runningBook ? ` · ${count(running.found, 'havainto')}` : '';
+    const what = runningBook
+      ? `${runningBook.label}: Luku ${formatCount(runningBook.index)}/${formatCount(runningBook.total)}…`
+      : runningSet
+        ? `${runningSet.label} ${formatCount(runningSet.index)}/${formatCount(runningSet.total)}: ${running.checkLabel}…`
+        : running.thorough ? TEXT.runningThorough : 'Tarkistetaan…';
     action = e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }, 'aria-live': 'polite' },
       e('div', { className: 'faust-meta', style: { display: 'flex', alignItems: 'center', gap: 'var(--sp-2)' } },
         e('span', { className: 'faust-spinner faust-spinner--sm', 'aria-hidden': 'true' }),
-        `${what}${step}${found}`),
+        // The time is outside the live region's sentence: it changes every second (aria-hidden)
+        e('span', null, `${what}${step}${found}`, elapsed && e('span', { 'aria-hidden': 'true', className: 'faust-num' }, ` · ${elapsed}`))),
+      // The chapter being read now, by name
+      runningBook && running.chapterTitle && e('div', { className: 'faust-meta' }, `Luku ”${running.chapterTitle}”`),
+      running.thorough && e('div', { className: 'faust-field__hint' }, THOROUGH_TEXT.hint),
       e(Progress, { indeterminate: true, label: 'Tarkistus' }),
       stopButton);
   } else if (isLocal) {
@@ -375,7 +418,8 @@ export function ReviewPanel(props) {
   } else {
     if (running) {
       action = e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
-        e('div', { className: 'faust-meta' }, `Tarkistus on käynnissä luvussa ”${running.chapterTitle}”.`),
+        e('div', { className: 'faust-meta' }, `Tarkistus on käynnissä luvussa ”${running.chapterTitle}”`,
+          elapsed && e('span', { 'aria-hidden': 'true', className: 'faust-num' }, ` (${elapsed})`), '.'),
         stopButton);
     } else {
       let reason = null;
@@ -396,15 +440,47 @@ export function ReviewPanel(props) {
         // end in the same sentence
         reason = 'Valitse ensin malli';
       }
+      // Jatkuvuus has two more ways to run (stage P5). They are started by the app, which makes them wait for
+      // the other AI commands and hold those while they run; each says why it cannot start (menu spec B.8)
+      const waits = held || {};
+      const noModel = preview.built && preview.built.model === '' ? 'Valitse ensin malli' : null;
+      const thoroughReason = reason || waits.thorough || null;
+      const bookReason = waits.book || noModel;
+      const more = isContinuity && e(React.Fragment, null,
+        onRunThorough && e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-1)' } },
+          withReason(thoroughReason, e('button', {
+            type: 'button',
+            className: 'faust-btn faust-btn--block',
+            title: thoroughReason || THOROUGH_TEXT.tip,
+            disabled: !!thoroughReason,
+            onMouseDown: keepEditor,
+            onClick: () => onRunThorough(choice)
+          }, THOROUGH_TEXT.label)),
+          e('div', { className: 'faust-field__hint' }, THOROUGH_TEXT.hint)),
+        onRunBook && withReason(bookReason, e('button', {
+          type: 'button',
+          className: 'faust-btn faust-btn--block',
+          title: bookReason || BOOK_TEXT.tip,
+          disabled: !!bookReason,
+          onClick: () => onRunBook()
+        }, BOOK_TEXT.label)));
+      // Jatkuvuus without entries to compare with says so before the run: its "Ei havaintoja" is then not what
+      // it is against Jatkuvuuskirja. Not in the first chapter, which has no chapter before it
+      const chapters = isContinuity && plan && plan.ledger === false && !reason ? numberedChapters(project) : [];
+      const basisHint = chapters.length > 0 && chapters[0].id !== view.chapterId
+        ? e(Callout, { role: 'hint' }, continuityBasisHint(folder))
+        : null;
       action = e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
         callout,
+        basisHint,
         withReason(reason, e('button', {
           type: 'button',
           className: 'faust-btn faust-btn--primary faust-btn--block',
           disabled: !!reason,
           onMouseDown: keepEditor,
           onClick: startRun
-        }, icons.star8({ size: 14 }), TEXT.run)));
+        }, icons.star8({ size: 14 }), TEXT.run)),
+        more);
     }
   }
 
@@ -419,6 +495,24 @@ export function ReviewPanel(props) {
       title: set.title,
       actions: e('button', { type: 'button', className: 'faust-btn faust-btn--quiet faust-btn--sm', onClick: () => controller.dismissSet() }, TEXT.close)
     }, set.lines.map((line, index) => e('div', { key: index }, line))));
+  }
+  // The last run over the whole book, chapter by chapter, until the next run or Sulje. A chapter that got
+  // findings is a link to them
+  if (view.book && !running) {
+    const book = describeBook(view.book);
+    const rows = Array.isArray(view.book.rows) ? view.book.rows : [];
+    result.push(e(Callout, {
+      key: 'book',
+      role: book.kind === 'error' ? 'error' : book.kind === 'warn' ? 'warning' : 'success',
+      title: book.title,
+      actions: e('button', { type: 'button', className: 'faust-btn faust-btn--quiet faust-btn--sm', onClick: () => controller.dismissBook() }, TEXT.close)
+    }, book.lines.map((line, index) => {
+      const row = rows[index];
+      const open = row && row.found > 0 && row.chapterId !== view.chapterId && onSelectChapter;
+      return e('div', { key: index }, open
+        ? e('button', { type: 'button', className: 'faust-link', title: TEXT.openChapter, onClick: () => onSelectChapter(row.chapterId) }, line)
+        : line);
+    })));
   }
   const last = view.lastRun;
   if (last && !runningHere) {
@@ -436,6 +530,16 @@ export function ReviewPanel(props) {
     else if (last.kind === 'error') result.push(e(Callout, { key: 'run', role: 'error', actions: retry || null }, lines));
     else if (last.kind === 'warn') result.push(e(Callout, { key: 'run', role: 'warning', actions: retry || null }, lines));
     else result.push(e('div', { key: 'run', className: 'faust-meta' }, lines));
+    // What the model listed and said of itself that nothing is wrong: not findings, but the author can read them
+    if (last.denied && last.denied.length > 0) {
+      result.push(e('details', { key: 'denied', className: 'faust-disclosure' },
+        e('summary', null, icons.chevronRight({ size: 14 }), TEXT.deniedRows),
+        e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)', marginTop: 'var(--sp-1)' } },
+          last.denied.map((row, index) => e('div', { key: index, className: 'faust-meta is-selectable' },
+            e('div', null, shownQuote(row.quote) ? `”${shownQuote(row.quote)}”` : TEXT.noQuote),
+            e('div', null, row.note),
+            row.second && e('div', null, TEXT.deniedSecond))))));
+    }
     if (last.failed && last.failed.length > 0) {
       result.push(e('details', { key: 'failed', className: 'faust-disclosure' },
         e('summary', null, icons.chevronRight({ size: 14 }), TEXT.errors),
@@ -503,6 +607,14 @@ export function ReviewPanel(props) {
     const lead = feedback && grouped === true;
     const noteClass = 'faust-finding__note' + (active ? '' : ' faust-clamp-3');
 
+    // The entries of Jatkuvuuskirja the finding rests on, each as it is stored now: its chapter, what it says
+    // and its own quote, so that the author sees what the earlier text really says (model trial P0, 5.5)
+    const entries = ledgerRefs(finding).map((source) => {
+      const live = source.id && source.chapterId ? findEntry(project, source.chapterId, source.id, LEDGER_DEPS) : null;
+      return { source, live };
+    });
+    const summaryOnly = onSummaryOnly(finding);
+
     let openRef = null;
     if (ref && ref.id && ref.kind === 'codex' && onOpenCodexEntry) {
       const where = folder === 'Käsikirjoituksen kansio' ? 'Käsikirjoituksen kansiossa' : 'Tarinakansiossa';
@@ -537,14 +649,48 @@ export function ReviewPanel(props) {
       !lead && finding.kind !== 'local' && finding.model ? e('span', { className: 'faust-finding__where' }, finding.model) : null,
       feedback && !lead && finding.note ? e('span', { className: noteClass }, finding.note) : null,
       e('span', { className: 'faust-finding__quote' }, quote ? `”${quote}”` : TEXT.noQuote),
-      (!finding.located || finding.approx || severity) && e('span', { className: 'faust-finding__badges' },
+      (!finding.located || finding.approx || severity || summaryOnly) && e('span', { className: 'faust-finding__badges' },
         !finding.located && e('span', { className: 'faust-chip faust-chip--plain', title: TEXT.unlocatedTitle }, TEXT.unlocated),
         finding.located && finding.approx && e('span', { className: 'faust-chip faust-chip--plain', title: TEXT.approxTitle }, TEXT.approx),
+        // No entry of Jatkuvuuskirja and no Tarinakansio entry stands behind the finding
+        summaryOnly && e('span', { className: 'faust-chip faust-chip--plain', title: SUMMARY_ONLY.hint }, SUMMARY_ONLY.label),
         severity && e('span', { className: `faust-chip faust-chip--dot faust-chip--${severity.role}` }, severity.word)),
       active && finding.note && !feedback && e('span', { className: 'faust-finding__note' }, finding.note),
       active && finding.suggestion && !isFeedbackFinding(finding) && e('span', { className: 'faust-finding__note' }, `${TEXT.suggestion} ${finding.suggestion}`),
-      active && ref && e('span', { className: 'faust-finding__note' }, `Vertaa: ${ref.label}`),
-      active && ref && (ref.located
+      // The earlier passage: the entry's chapter, its kind and subject, what it says, and its own quote. The quote
+      // opens the passage in the manuscript; an entry whose quote no longer stands there, or that has none, says
+      // so and opens its chapter instead
+      active && entries.map(({ source, live }, index) => {
+        const entry = live ? live.entry : null;
+        const where = live ? live.label : source.label;
+        const quote = shownQuote(entry ? entry.quote : source.quote);
+        const changed = entry ? sourceChanged(entry) : false;
+        const canShow = !!entry && entry.located === true && typeof onReveal === 'function';
+        const head = [where, entry ? KIND_LABELS[entry.kind] : null, entry ? entry.subject : null].filter(Boolean).join(' · ');
+        return e('span', { key: source.id || index, className: 'faust-finding__ref', onClick: stop },
+          e('span', { className: 'faust-finding__where' }, `Vertaa: ${head}`),
+          entry && e('span', { className: 'faust-finding__note' }, entry.text),
+          quote
+            ? (canShow
+              ? e('button', {
+                type: 'button',
+                className: 'faust-finding__quote faust-finding__quote--open',
+                title: TEXT.showEarlier,
+                onClick: () => onReveal(live.chapterId, entry.from, entry.to, entry.quote)
+              }, `”${quote}”`)
+              : e('span', { className: 'faust-finding__quote' }, `”${quote}”`))
+            : null,
+          (changed || !quote || !entry || (entry && entry.status !== 'confirmed')) && e('span', { className: 'faust-finding__badges' },
+            changed && e('span', { className: 'faust-chip faust-chip--warning', title: LEDGER_TEXT.changedTip }, LEDGER_TEXT.changed),
+            entry && !entry.quote && e('span', { className: 'faust-chip faust-chip--plain', title: LEDGER_TEXT.noQuoteTip }, LEDGER_TEXT.noQuote),
+            entry && entry.status !== 'confirmed' && e('span', { className: 'faust-chip faust-chip--plain' }, ENTRY_STATUS_LABELS[entry.status]),
+            !entry && e('span', { className: 'faust-chip faust-chip--plain', title: TEXT.entryGoneTitle }, TEXT.entryGone)),
+          // The earlier chapter itself, when the passage cannot be shown
+          !canShow && source.chapterId && onSelectChapter && e('span', { className: 'faust-finding__actions' },
+            e('button', { type: 'button', className: 'faust-btn faust-btn--quiet faust-btn--sm', onClick: () => onSelectChapter(source.chapterId) }, TEXT.openChapter)));
+      }),
+      active && ref && entries.length === 0 && e('span', { className: 'faust-finding__note' }, `Vertaa: ${ref.label}`),
+      active && ref && entries.length === 0 && (ref.located
         ? e('span', { className: 'faust-finding__quote' }, `”${shownQuote(ref.quote) || ''}”`)
         : e('span', { className: 'faust-finding__badges' }, e('span', { className: 'faust-chip faust-chip--plain' }, TEXT.noCompare))),
       active && (canFix || openRef || url) && e('span', { className: 'faust-finding__actions', onClick: stop },

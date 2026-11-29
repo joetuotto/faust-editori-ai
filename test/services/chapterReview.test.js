@@ -8,7 +8,7 @@
 const {
   REVIEW_TEXT, TEMPO_LABELS, formatScore, findingCount, hasQuickRun, oldReview, openFindingCount, wasChecked,
   chapterBadge, preferredCheckId, SIGIL_NAMES, RUN_NAMES, waitReason, waitNotice, sigilTip, analysisTip, quickTip, quickReport,
-  quickDoneNotice, describeSet, analysisReport
+  quickDoneNotice, describeSet, analysisReport, thoroughReport, elapsedWords, leftOutSentence, describeBook, bookReport
 } = require('../../src/services/review/chapterReview');
 const { createFinding, runRecord, normalizeFindings, markRead } = require('../../src/services/review/findings');
 const { analysisChecks } = require('../../src/services/review/reviewChecks');
@@ -348,10 +348,11 @@ describe('the tooltips of the sigil bar', () => {
 
   test('Analysoi luku names the checks it runs, where the findings are shown, that it takes time and that the text does not change', () => {
     const fiction = analysisTip(analysisChecks('fiction').map(check => check.label));
-    expect(fiction).toBe('Analysoi luku: tekoäly ajaa luvulle tarkistukset (Täytesanat, Kliseet, Dialogi ja Lukupalaute) '
+    // Jatkuvuus is one of them since stage P5 sends it without reasoning
+    expect(fiction).toBe('Analysoi luku: tekoäly ajaa luvulle tarkistukset (Täytesanat, Kliseet, Dialogi, Jatkuvuus ja Lukupalaute) '
       + 'ja näyttää havainnot tietopaneelin Tarkistus-välilehdellä. Tämä voi kestää minuutteja, eikä luvun teksti muutu.');
     expect(analysisTip(analysisChecks('nonfiction').map(check => check.label)))
-      .toContain('(Väite ilman lähdettä, Termin vaihtelu, Kappaleen pääasia ja Lukupalaute)');
+      .toContain('(Väite ilman lähdettä, Termin vaihtelu, Kappaleen pääasia, Jatkuvuus ja Lukupalaute)');
     expect(analysisTip(['Kliseet'])).toContain('tarkistukset (Kliseet) ja näyttää');
     expect(analysisTip([])).toContain('ajaa luvulle tarkistukset ja näyttää');
     expect(analysisTip(undefined)).toContain('ajaa luvulle tarkistukset ja näyttää');
@@ -447,7 +448,10 @@ describe('the tooltips of the sigil bar', () => {
   test('Poimi kirjaukset of Jatkuvuuskirja joins the rule (stage P4): it holds the tiles and waits for them', () => {
     // The four tiles keep their names; the extraction has no tile, only a name to wait for
     expect(Object.keys(SIGIL_NAMES)).toEqual(['analyze', 'quick', 'summary', 'write']);
-    expect(RUN_NAMES).toEqual({ ...SIGIL_NAMES, ledger: 'Poimi kirjaukset' });
+    // (and the three commands of stage P5, which follow the same rule: see below)
+    expect(RUN_NAMES).toEqual({
+      ...SIGIL_NAMES, ledger: 'Poimi kirjaukset', book: 'Tarkista koko kirja', thorough: 'Tarkista perusteellisesti', threads: 'Tunnista juonilangat'
+    });
     // While it runs, every tile and every menu command says so
     for (const tile of ['analyze', 'quick', 'summary', 'write']) {
       expect(waitReason(tile, { busy: 'ledger' })).toBe('Poimi kirjaukset on vielä käynnissä.');
@@ -879,7 +883,7 @@ describe('the wiring of the two analyses (stage P3)', () => {
 
   test('the Tarkistus tab shows a set\'s progress and its outcome check by check', () => {
     const panel = read('src/components/ReviewPanel.js');
-    expect(panel).toContain("import { describeSet } from '../services/review/chapterReview.js';");
+    expect(panel).toContain("import { describeSet, describeBook, elapsedWords } from '../services/review/chapterReview.js';");
     expect(panel).toContain('const set = describeSet(view.set);');
     expect(panel).toContain('onClick: () => controller.dismissSet()');
     expect(panel).toContain('`${runningSet.label} ${formatCount(runningSet.index)}/${formatCount(runningSet.total)}: ${running.checkLabel}…`');
@@ -893,5 +897,184 @@ describe('the wiring of the two analyses (stage P3)', () => {
       expect(read(file)).not.toMatch(/callAIWithMode|claudeAPI|claudeAPIStream|JSON\.parse/);
       expect(read(file)).not.toMatch(/require\(['"]@codemirror/);
     }
+  });
+});
+
+// Long-manuscript stage P5: the three commands that joined the waiting rule, and what the two slower forms
+// of the Jatkuvuus check tell when their runs end
+describe('Tarkista koko kirja, Tarkista perusteellisesti and Tunnista juonilangat join the waiting rule (stage P5)', () => {
+  test('each holds the tiles and the other commands while it runs, by its own name', () => {
+    for (const [busy, name] of [['book', 'Tarkista koko kirja'], ['thorough', 'Tarkista perusteellisesti'], ['threads', 'Tunnista juonilangat']]) {
+      for (const tile of ['analyze', 'quick', 'summary', 'write', 'ledger', 'book', 'thorough', 'threads'].filter(other => other !== busy)) {
+        expect(waitReason(tile, { busy })).toBe(`${name} on vielä käynnissä.`);
+      }
+      expect(waitNotice('quick', { busy })).toBe(`${name} on vielä käynnissä.`);
+      expect(sigilTip('summary', 'kuvaus', { busy })).toBe(`Tee tiivistelmä: ${name} on vielä käynnissä.`);
+    }
+  });
+
+  test('each waits for whatever else runs; a check started in Tarkistus holds the two that are checks themselves', () => {
+    for (const tile of ['book', 'thorough', 'threads']) {
+      expect(waitReason(tile, { busy: 'ledger' })).toBe('Poimi kirjaukset on vielä käynnissä.');
+      expect(waitReason(tile, { busy: 'summary' })).toBe('Tee tiivistelmä on vielä käynnissä.');
+      expect(waitReason(tile, { generating: true })).toBe('Magnum Opus on vielä käynnissä.');
+      expect(waitReason(tile, {})).toBeNull();
+    }
+    expect(waitReason('book', { checkRunning: true })).toBe('edellinen tarkistus on vielä käynnissä.');
+    expect(waitReason('thorough', { checkRunning: true })).toBe('edellinen tarkistus on vielä käynnissä.');
+    expect(waitNotice('book', { checkRunning: true })).toBe('Edellinen tarkistus on vielä käynnissä.');
+    // Tunnista juonilangat is no check: like Tee tiivistelmä and Poimi kirjaukset it does not wait for one
+    expect(waitReason('threads', { checkRunning: true })).toBeNull();
+  });
+
+  test('a running command says what it is doing in its own tooltip', () => {
+    expect(sigilTip('book', 'kuvaus', { busy: 'book' })).toBe('Tarkista koko kirja on käynnissä: tekoäly lukee kirjaa luku kerrallaan…');
+    expect(sigilTip('threads', 'kuvaus', { busy: 'threads' })).toBe('Tunnista juonilangat on käynnissä: tekoäly lukee lukujen tiivistelmiä…');
+    expect(sigilTip('thorough', 'kuvaus', { busy: 'thorough' })).toBe('Tarkista perusteellisesti on käynnissä: tekoäly lukee lukua…');
+    expect(sigilTip('threads', 'kuvaus', { busy: 'quick' })).toBe('Tunnista juonilangat: Pika-arvio on vielä käynnissä.');
+    expect(sigilTip('threads', 'kuvaus', {})).toBe('kuvaus');
+  });
+});
+
+describe('thoroughReport: what Tarkista perusteellisesti tells when its run ends (stage P5)', () => {
+  test('a finished run names its chapter and the number of findings, and offers the way to them', () => {
+    expect(thoroughReport({ outcome: 'ok', found: 3 }, 'Paluu')).toEqual({
+      show: 'notice', kind: 'success', text: 'Perusteellinen tarkistus valmis: 3 havaintoa luvussa ”Paluu”.',
+      detail: 'Havainnot ovat tietopaneelin Tarkistus-välilehdellä.', keep: true, open: true
+    });
+    expect(thoroughReport({ outcome: 'ok', found: 1 }, '')).toMatchObject({ text: 'Perusteellinen tarkistus valmis: 1 havainto.' });
+    // Review of stage P5, A-06: the run takes minutes, so its end stays on screen until closed, also without findings
+    expect(thoroughReport({ outcome: 'ok', found: 0 }, 'Paluu')).toEqual({
+      show: 'notice', kind: 'success', text: 'Perusteellinen tarkistus valmis luvussa ”Paluu”. Ei havaintoja.', detail: undefined, keep: true, open: false
+    });
+  });
+
+  // Review of stage P5, A-03: nothing on the progress line said how long the run had gone on
+  test('elapsedWords: the running time of a slow run in seconds and minutes', () => {
+    const start = Date.parse('2026-11-29T01:20:00.000Z');
+    const at = (seconds) => elapsedWords('2026-11-29T01:20:00.000Z', start + seconds * 1000);
+    expect([at(0), at(45), at(60), at(125), at(599), at(600), at(881)]).toEqual(['0 s', '45 s', '1 min 0 s', '2 min 5 s', '9 min 59 s', '10 min', '14 min']);
+    // A clock that went backwards, a start as a number or a date; no start, no words
+    expect(at(-5)).toBe('0 s');
+    expect(elapsedWords(start, start + 3000)).toBe('3 s');
+    expect(elapsedWords(new Date(start), start + 61000)).toBe('1 min 1 s');
+    expect(elapsedWords(undefined, start)).toBe('');
+    expect(elapsedWords('ei aika', start)).toBe('');
+  });
+
+  test('a run cut short, stopped, refused or failed says which; a failure stays until closed', () => {
+    expect(thoroughReport({ outcome: 'partial', found: 2 }, 'Paluu')).toMatchObject({
+      kind: 'warning', text: 'Perusteellinen tarkistus jäi kesken luvussa ”Paluu”: osa luvusta jäi tarkistamatta.', keep: true, open: true
+    });
+    expect(thoroughReport({ outcome: 'stopped' }, 'Paluu')).toMatchObject({ kind: 'info', text: 'Pyyntö pysäytettiin.', keep: false });
+    expect(thoroughReport({ outcome: 'blocked', message: 'Ei vertailtavaa: x.' }, 'Paluu')).toMatchObject({ kind: 'warning', text: 'Ei vertailtavaa: x.' });
+    // With reasoning on, a chapter without contradictions can end without an answer (model trial P0): said as it is
+    expect(thoroughReport({ outcome: 'failed', message: 'Mallin päättely käytti koko vastausrajan. Suurenna mallin päättelyvaraa tietopaneelin Tekoäly-välilehdellä.' }, 'Paluu')).toEqual({
+      show: 'notice', kind: 'error', keep: true, open: false,
+      text: 'Luvun ”Paluu” perusteellinen tarkistus epäonnistui: Mallin päättely käytti koko vastausrajan. Suurenna mallin päättelyvaraa tietopaneelin Tekoäly-välilehdellä.'
+    });
+    expect(thoroughReport({ outcome: 'failed', message: 'Yhdyskäytävä ei vastannut (502).' }, '')).toMatchObject({ text: 'Perusteellinen tarkistus epäonnistui: Yhdyskäytävä ei vastannut (502).' });
+    expect(thoroughReport({ outcome: 'dropped' }, 'Paluu')).toEqual({ show: 'none' });
+  });
+});
+
+describe('describeBook and bookReport: a run over the whole book in words (stage P5)', () => {
+  const row = (chapterId, number, title, outcome, found = 0, message = null) => ({ chapterId, number, title, outcome, found, message });
+  const NOTHING = 'Ei vertailtavaa: Tarinakansiossa ei ole tähän tekstiin liittyviä kohteita, eikä aiemmilla luvuilla ole tiivistelmiä tai vahvistettuja kirjauksia.';
+  const done = (extra = {}) => ({
+    label: 'Tarkista koko kirja', checkId: 'continuity', outcome: 'ok', found: 8, total: 4, leftOut: 2,
+    rows: [row('c1', 1, 'Avain', 'blocked', 0, NOTHING), row('c2', 2, 'Kirjasto', 'ok', 0), row('c4', 4, 'Paluu', 'ok', 7), row('c5', 5, '', 'ok', 1)],
+    ...extra
+  });
+
+  test('one line for the whole, one for every chapter, and how many chapters were left out as Ei tekoälylle', () => {
+    expect(describeBook(done())).toEqual({
+      kind: 'ok',
+      title: 'Koko kirjan tarkistus valmis: 3 lukua, 8 havaintoa.',
+      lines: [
+        'Luku 1: Avain – ei vertailtavaa',
+        'Luku 2: Kirjasto – ei havaintoja',
+        'Luku 4: Paluu – 7 havaintoa',
+        'Luku 5 – 1 havainto',
+        '2 lukua on merkitty ”Ei tekoälylle”, joten niitä ei tarkistettu.'
+      ]
+    });
+    expect(describeBook(done({ leftOut: 0 })).lines).toHaveLength(4);
+    expect(leftOutSentence(1)).toBe('1 luku on merkitty ”Ei tekoälylle”, joten sitä ei tarkistettu.');
+    expect(leftOutSentence(0)).toBe('');
+    expect(leftOutSentence(undefined)).toBe('');
+  });
+
+  // Fix round 1 of stage P5, A-04: a book whose ledger is empty read as a clean book
+  test('the chapters that were read without any entry of Jatkuvuuskirja are counted, in the tab and in the notice', () => {
+    const bare = done({
+      found: 0, leftOut: 1,
+      rows: [row('c1', 1, 'Avain', 'ok', 0), { ...row('c2', 2, 'Kirjasto', 'ok', 0), basis: 'no-entries' }, { ...row('c4', 4, 'Paluu', 'partial', 0), basis: 'no-lines' },
+        { ...row('c5', 5, 'Loppu', 'failed', 0, 'Virhe.'), basis: 'no-entries' }]
+    });
+    expect(describeBook(bare).lines).toEqual([
+      'Luku 1: Avain – ei havaintoja',
+      'Luku 2: Kirjasto – ei havaintoja',
+      'Luku 4: Paluu – ei havaintoja, osa luvusta jäi tarkistamatta',
+      'Luku 5: Loppu – epäonnistui. Virhe.',
+      // Only the chapters that were read count; the line stands after the chapters, so each chapter's line keeps its row
+      '2 lukua verrattiin vain kansioon ja tiivistelmiin, koska niille ei ollut Jatkuvuuskirjan kirjauksia.',
+      '1 luku on merkitty ”Ei tekoälylle”, joten sitä ei tarkistettu.'
+    ]);
+    expect(bookReport({ ...bare, outcome: 'ok', rows: bare.rows.slice(0, 2) }).detail)
+      .toBe('1 lukua verrattiin vain kansioon ja tiivistelmiin, koska sille ei ollut Jatkuvuuskirjan kirjauksia. 1 luku on merkitty ”Ei tekoälylle”, joten sitä ei tarkistettu.');
+    // A book whose chapters all had entries says nothing of it
+    expect(describeBook(done()).lines.join(' ')).not.toContain('Jatkuvuuskirjan kirjauksia');
+  });
+
+  test('a run that was stopped or cut short says how far it came', () => {
+    const stopped = done({ outcome: 'stopped', found: 0, rows: [row('c1', 1, 'Avain', 'ok', 0), row('c2', 2, 'Kirjasto', 'stopped')] });
+    expect(describeBook(stopped)).toMatchObject({ kind: 'warn', title: 'Koko kirjan tarkistus pysäytettiin: tarkistettu 1 luku 4:sta, ei havaintoja.' });
+    expect(describeBook(stopped).lines.slice(0, 2)).toEqual(['Luku 1: Avain – ei havaintoja', 'Luku 2: Kirjasto – pysäytettiin']);
+
+    const partial = done({ outcome: 'partial', found: 7, rows: [row('c1', 1, 'Avain', 'failed', 0, 'Yhdyskäytävä ei vastannut (502).'), row('c4', 4, 'Paluu', 'partial', 7), row('c5', 5, 'Loppu', 'blocked', 0, 'Tämä luku on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.')] });
+    expect(describeBook(partial)).toEqual({
+      kind: 'warn',
+      title: 'Koko kirjan tarkistus jäi kesken: tarkistettu 1 luku 4:sta, 7 havaintoa.',
+      lines: [
+        'Luku 1: Avain – epäonnistui. Yhdyskäytävä ei vastannut (502).',
+        'Luku 4: Paluu – 7 havaintoa, osa luvusta jäi tarkistamatta',
+        'Luku 5: Loppu – ei tarkistettu. Tämä luku on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.',
+        '2 lukua on merkitty ”Ei tekoälylle”, joten niitä ei tarkistettu.'
+      ]
+    });
+    expect(describeBook(done({ outcome: 'failed', found: 0, rows: [row('c1', 1, 'Avain', 'failed', 0, 'x')] }))).toMatchObject({ kind: 'error', title: 'Koko kirjan tarkistus epäonnistui.' });
+    expect(describeBook(done({ outcome: 'blocked', found: 0, rows: [row('c1', 1, 'Avain', 'blocked', 0, NOTHING)] })).title).toBe('Koko kirjan tarkistus: vertailtavaa ei ollut yhdessäkään luvussa.');
+    expect(describeBook(null)).toMatchObject({ kind: 'ok', lines: [] });
+  });
+
+  test('the notice names the chapters that got findings, says what was left out and leads to the first of them', () => {
+    expect(bookReport(done())).toEqual({
+      show: 'notice', kind: 'success', text: 'Koko kirjan tarkistus valmis: 3 lukua, 8 havaintoa.',
+      detail: 'Havaintoja: Luku 4: Paluu (7), Luku 5 (1). 2 lukua on merkitty ”Ei tekoälylle”, joten niitä ei tarkistettu.',
+      keep: false, open: true, chapterId: 'c4'
+    });
+    // Nothing found: nothing to open, and the left-out chapters are still said
+    expect(bookReport(done({ found: 0, rows: [row('c2', 2, 'Kirjasto', 'ok', 0)] }))).toMatchObject({
+      kind: 'success', open: false, chapterId: null, detail: '2 lukua on merkitty ”Ei tekoälylle”, joten niitä ei tarkistettu.'
+    });
+    expect(bookReport(done({ found: 0, leftOut: 0, rows: [row('c2', 2, 'Kirjasto', 'ok', 0)] })).detail).toBeUndefined();
+    // More than five chapters with findings: five by name and the count of the rest
+    const many = done({ found: 7, rows: Array.from({ length: 7 }, (_unused, i) => row(`c${i + 1}`, i + 1, '', 'ok', 1)), leftOut: 0 });
+    expect(bookReport(many).detail).toBe('Havaintoja: Luku 1 (1), Luku 2 (1), Luku 3 (1), Luku 4 (1), Luku 5 (1), ja 2 lukua lisää.');
+  });
+
+  test('a stop, a run cut short, nothing to compare with and a failure, each in its own words', () => {
+    expect(bookReport(done({ outcome: 'stopped', found: 0, rows: [row('c1', 1, 'Avain', 'stopped')] }))).toMatchObject({ kind: 'info', keep: false, open: false });
+    expect(bookReport(done({ outcome: 'stopped', found: 2, rows: [row('c1', 1, 'Avain', 'ok', 2), row('c2', 2, 'B', 'stopped')] }))).toMatchObject({ kind: 'info', keep: true, open: true, chapterId: 'c1' });
+    expect(bookReport(done({ outcome: 'partial' }))).toMatchObject({ kind: 'warning', keep: true, open: true });
+    expect(bookReport(done({ outcome: 'blocked', found: 0, rows: [row('c1', 1, 'Avain', 'blocked', 0, NOTHING)] }))).toMatchObject({ kind: 'warning', text: NOTHING, open: false });
+    expect(bookReport(done({ outcome: 'failed', found: 0, rows: [row('c1', 1, 'Avain', 'failed', 0, 'Yhdyskäytävä ei vastannut (502).')] }))).toMatchObject({
+      kind: 'error', text: 'Koko kirjan tarkistus epäonnistui: Yhdyskäytävä ei vastannut (502).', keep: true, open: false, chapterId: null
+    });
+    // The switch and a stop are shown as they are
+    expect(bookReport(done({ outcome: 'failed', found: 0, rows: [row('c1', 1, 'Avain', 'failed', 0, 'Tekoäly pois -asetus on päällä.')] })).text).toBe('Tekoäly pois -asetus on päällä.');
+    expect(bookReport({ outcome: 'dropped' })).toEqual({ show: 'none' });
+    expect(bookReport(null)).toEqual({ show: 'none' });
   });
 });

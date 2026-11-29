@@ -4,7 +4,8 @@
  * Every new AI feature passes a task (role, rules, working text, the author's
  * instruction) and gets back the system text, the user message and a list of
  * parts with their sizes. The builder adds the language rule, the book's own
- * fields, the Tarinakansio entries, the summaries of earlier chapters and the
+ * fields, the Tarinakansio entries, the summaries of earlier chapters, the
+ * confirmed entries of Jatkuvuuskirja (long-manuscript stage P5) and the
  * text around the working text. It spends the prompt budget of the model in a
  * fixed, visible drop order, strips [TODO: …] notes from everything the model
  * only reads, and refuses a chapter marked "Ei tekoälylle".
@@ -21,6 +22,8 @@ const { formatCount } = require('../format.fi.js');
 // Which summary field is read is decided in one place, chapterSummary.js; readSummary is still exported here
 const { readSummary } = require('../project/chapterSummary.js');
 const { summaryState, flatChapters } = require('../project/chapterTimes.js');
+// The ledger is read for a request only through its own selectors: they leave out the chapters marked "Ei tekoälylle"
+const { LEDGER, stateBefore, openPromises, selectForReview, formatEntryLine, entryName } = require('../story/ledger.js');
 
 // While a model's characters per token are not measured from its own usage,
 // only this share of the budget is spent (2.7 × 0.9 is under the lowest
@@ -37,9 +40,12 @@ const SUMMARY_MAX_CHARS = 600;
 const CHAPTER_SUMMARY_MAX_CHARS = 1200;
 
 // What is nearest to the cursor and what the author wrote as a rule survive
-// longest; what was retrieved from elsewhere goes first
+// longest; what was retrieved from elsewhere goes first. The entries of
+// Jatkuvuuskirja are more exact than a summary, so the summaries go before
+// them; the entries a continuity check is compared with (ledger) stay longer
+// than the Tarinakansio entries the text only mentions.
 const DROP_ORDER = [
-  'summaries', 'chapterSummary', 'after', 'codexMentioned', 'before',
+  'summaries', 'chapterSummary', 'ledgerState', 'ledgerOpen', 'after', 'codexMentioned', 'ledger', 'before',
   'codexAlways', 'codexManual', 'names', 'avoid', 'brief', 'style'
 ];
 
@@ -58,7 +64,12 @@ const MESSAGES = {
 };
 
 const STANDARD_PARTS = ['style', 'brief', 'avoid', 'codexAlways', 'codexMentioned', 'summaries', 'before', 'after'];
-const STANDARD_LIMITS = { before: 6000, after: 1500, summaries: 3000 };
+// The three ledger limits are characters of the entry lines: ledger for the entries a continuity check is
+// compared with, ledgerState for the latest Tila and Fakta entries of the mentioned subjects (at most three
+// per subject), ledgerOpen for the open promises (at most ten)
+const STANDARD_LIMITS = {
+  before: 6000, after: 1500, summaries: 3000, ledger: LEDGER.REVIEW_CHARS, ledgerState: 3000, ledgerOpen: 2500
+};
 
 // The input tag of an edit is "valinta", not "teksti": the answer of an edit
 // comes back inside <teksti> tags and the two must not be confused
@@ -72,7 +83,9 @@ const TASK_PROFILES = {
   },
   write: {
     role: 'Olet kirjailijan kirjoitusapuri. Jatkat tekstiä kirjailijan omalla äänellä.',
-    parts: ['style', 'brief', 'avoid', 'codexAlways', 'codexMentioned', 'summaries', 'chapterSummary', 'before', 'after'],
+    // What Jatkuvuuskirja knows of the people, places and things the text names, and what is still promised
+    // (stage P5), goes with the summaries: writing at the cursor must not contradict a confirmed entry
+    parts: ['style', 'brief', 'avoid', 'codexAlways', 'codexMentioned', 'summaries', 'chapterSummary', 'ledgerState', 'ledgerOpen', 'before', 'after'],
     limits: { before: 12000, after: 1500, summaries: 6000 },
     // The text after the cursor ends with its scene: what lies past a scene break or a heading is not
     // what the new text must fit in front of, and a model given it writes that scene instead (I-09 review)
@@ -113,6 +126,15 @@ const TASK_PROFILES = {
     payloadTag: 'teksti',
     payloadLabel: 'luvun teksti'
   },
+  // Tunnista juonilangat (threadPass.js, long-manuscript stage P5): the rules, the book's core and the list of
+  // chapters the pass builds itself (their summaries, never the text of the chapter the request is built on)
+  threads: {
+    role: 'Olet kustannustoimittaja. Luet kirjan lukujen tiivistelmät ja tunnistat kirjan juonilangat.',
+    parts: ['brief'],
+    limits: {},
+    payloadTag: 'luvut',
+    payloadLabel: 'lukujen tiivistelmät'
+  },
   custom: {
     role: 'Olet kirjailijan avustaja.',
     parts: STANDARD_PARTS,
@@ -124,7 +146,12 @@ const TASK_PROFILES = {
 
 // Where each optional part goes, and in which order
 const SYSTEM_PARTS = ['style', 'brief', 'avoid', 'codexAlways', 'names'];
-const USER_PARTS_BEFORE_PAYLOAD = ['summaries', 'chapterSummary', 'codexMentioned', 'codexManual', 'before'];
+const USER_PARTS_BEFORE_PAYLOAD = [
+  'summaries', 'chapterSummary', 'codexMentioned', 'codexManual', 'ledger', 'ledgerState', 'ledgerOpen', 'before'
+];
+// The parts that hold entries of Jatkuvuuskirja. In a task that has the part `ledger` (the continuity check)
+// the three are one block of lines, each with its short id; elsewhere each is a block of its own.
+const LEDGER_PARTS = ['ledger', 'ledgerState', 'ledgerOpen'];
 const OPTIONAL_PARTS_BEFORE_PAYLOAD = [...SYSTEM_PARTS, ...USER_PARTS_BEFORE_PAYLOAD];
 
 const PART_TAGS = {
@@ -137,6 +164,9 @@ const PART_TAGS = {
   chapterSummary: 'luvun_tiivistelma',
   codexMentioned: 'tarinakansio_mainitut',
   codexManual: 'tarinakansio_lisatyt',
+  ledger: 'jatkuvuuskirja',
+  ledgerState: 'jatkuvuuskirja_tila',
+  ledgerOpen: 'avoimet_lupaukset',
   before: 'edeltava_teksti',
   after: 'seuraava_teksti'
 };
@@ -423,7 +453,7 @@ function avoidItems(value) {
 /**
  * Assemble one request.
  *
- * task: an id ('edit', 'write', 'proofread', 'review', 'custom') or an object
+ * task: an id ('edit', 'write', 'proofread', 'review', 'summary', 'ledger', 'threads', 'custom') or an object
  *   { id, role?, rules?, instruction?, payload?, payloadTag?, payloadLabel?,
  *     parts?, limits?, overheadChars? }. The payload is never changed here: a
  *   caller that edits text passes it already masked.
@@ -431,7 +461,8 @@ function avoidItems(value) {
  * selection: { start, end } or { from, to }; cursor: used without a selection.
  *   Offsets are offsets in the text with \n line breaks.
  * budget: what aiClient.budgetFor returns.
- * exclude: part ids and item keys ('codex:<id>', 'summary:<chapterId>').
+ * exclude: part ids and item keys ('codex:<id>', 'summary:<chapterId>'). The three ledger parts
+ *   ('ledger', 'ledgerState', 'ledgerOpen') are switched off as wholes.
  * include: 'codex:<id>' keys the author added by hand.
  *
  * @returns Built: { system, messages, parts, totalChars, totalTokens,
@@ -605,9 +636,78 @@ function buildContext({
     }
   }
 
+  // --- Jatkuvuuskirja: the confirmed entries of the chapters before this one ---
+  // Read only through the ledger's selectors, which leave out every chapter marked "Ei tekoälylle". An entry
+  // counts whatever its place: one whose quote no longer stands in its chapter, and one without a quote, go
+  // out like any other confirmed entry. An entry is sent once: what `ledger` carries is not repeated in
+  // `ledgerState`, nor what those two carry in `ledgerOpen`.
+  const keyed = wanted.has('ledger');
+  if (LEDGER_PARTS.some(id => wanted.has(id))) {
+    // Every Tarinakansio entry the working text names, whatever its sending state: matching is local
+    const mentionedIds = Object.keys(chosen.mentionCounts).filter(id => chosen.mentionCounts[id] > 0);
+    const taken = new Set();
+    let nextKey = 1;
+    // One entry as a line. With `ledger` in the task every line has a short id (K1, K2 …) a model can name
+    const lineItem = (row, key) => ({
+      key: `ledger:${row.entry.id}`,
+      label: key || `Luku ${row.number}`,
+      text: formatEntryLine(key ? { ...row, key } : row),
+      ledger: {
+        key: key || null, id: row.entry.id, chapterId: row.chapterId, number: row.number, title: asText(row.title),
+        // The entry in a few words: what a finding's note calls it in place of the short id
+        name: entryName(row),
+        quote: asText(row.entry.quote), located: row.entry.located === true
+      }
+    });
+    // The rows as items within a character limit; `fromEnd` keeps the last rows when the limit is met
+    const addLedgerPart = (id, label, rows, limit, { shrink, fromEnd, missing = 0 }) => {
+      const fresh = rows.filter(row => !taken.has(row.entry.id));
+      if (fresh.length === 0) return;
+      if (excluded.has(id)) {
+        const all = fresh.map(row => lineItem(row, null));
+        addPart(id, 'user', label, all, itemsText(all).length, shrink);
+        return;
+      }
+      const kept = fresh.slice();
+      const size = (list) => list.reduce((sum, row) => sum + formatEntryLine({ ...row, key: keyed ? 'K0000' : undefined }).length + 1, 0);
+      while (kept.length > 0 && size(kept) > limit) {
+        if (fromEnd) kept.shift(); else kept.pop();
+      }
+      const items = kept.map(row => lineItem(row, keyed ? `K${nextKey++}` : null));
+      kept.forEach(row => taken.add(row.entry.id));
+      addPart(id, 'user', label, items, size(fresh), shrink);
+      if (kept.length < fresh.length || missing > 0) parts[id].state = kept.length > 0 ? 'cut' : 'dropped';
+    };
+
+    if (wanted.has('ledger') && limits.ledger > 0) {
+      // The entries of the subjects the text names and every Aika entry, the newest within the limit, in reading order
+      const picked = selectForReview(project, chapterId, mentionedIds, { chars: excluded.has('ledger') ? Infinity : limits.ledger, text: searched });
+      addLedgerPart('ledger', 'Jatkuvuuskirja: aiemmat kirjaukset', picked.items, Infinity, { shrink: 'first', fromEnd: true, missing: picked.dropped });
+    }
+    if (wanted.has('ledgerState') && limits.ledgerState > 0) {
+      // The latest Tila and Fakta entries of the named subjects, at most three each; in reading order, so the
+      // oldest give way first. A subject without a Tarinakansio link is named by its name in the working text
+      const rows = stateBefore(project, chapterId, mentionedIds, { text: searched }).slice().reverse();
+      addLedgerPart('ledgerState', 'Jatkuvuuskirja: mainittujen tila', rows, limits.ledgerState, { shrink: 'first', fromEnd: true });
+    }
+    if (wanted.has('ledgerOpen') && limits.ledgerOpen > 0) {
+      // What is promised and not yet resolved before this chapter, the newest first
+      const rows = openPromises(project, { forModel: true, newestFirst: true, limit: LEDGER.OPEN_PROMISES, before: chapterId });
+      addLedgerPart('ledgerOpen', 'Jatkuvuuskirja: avoimet lupaukset', rows, limits.ledgerOpen, { shrink: 'last', fromEnd: false });
+    }
+  }
+
   // --- Layout ---
 
-  const partBlock = (id) => (parts[id] && parts[id].items.length > 0 ? [block(PART_TAGS[id], itemsText(parts[id].items))] : []);
+  const partBlock = (id) => {
+    // The continuity check reads every entry it is given in one block, a line and an id each
+    if (keyed && LEDGER_PARTS.includes(id)) {
+      if (id !== 'ledger') return [];
+      const lines = LEDGER_PARTS.flatMap(part => (parts[part] ? parts[part].items : []));
+      return lines.length > 0 ? [block(PART_TAGS.ledger, itemsText(lines))] : [];
+    }
+    return parts[id] && parts[id].items.length > 0 ? [block(PART_TAGS[id], itemsText(parts[id].items))] : [];
+  };
   const render = () => {
     const system = [head, ...SYSTEM_PARTS.flatMap(partBlock)];
     const user = USER_PARTS_BEFORE_PAYLOAD.flatMap(partBlock);
@@ -684,7 +784,11 @@ function buildContext({
     let label = part.label;
     const extra = {};
     if (part.shrink === 'first' || part.shrink === 'last') {
-      extra.items = part.items.map(item => ({ key: item.key, label: item.label, chars: item.text.length, text: item.text }));
+      extra.items = part.items.map(item => ({
+        key: item.key, label: item.label, chars: item.text.length, text: item.text,
+        // An entry of Jatkuvuuskirja: its short id in this request, its own id and chapter, and its quote
+        ...(item.ledger ? { ledger: item.ledger } : null)
+      }));
     }
     if (id === 'summaries') {
       if (part.items.length > 0) label = `${label} ${numberRanges(part.items.map(item => item.number))}`;
@@ -754,6 +858,7 @@ function describeParts(built, folder = 'Tarinakansio') {
   own('names');
   own('summaries');
   own('chapterSummary');
+  segment('Jatkuvuuskirja', sum(LEDGER_PARTS));
   own('instruction');
 
   const missing = list
@@ -778,6 +883,7 @@ module.exports = {
   tailLines,
   headLines,
   DROP_ORDER,
+  LEDGER_PARTS,
   TASK_PROFILES,
   LANGUAGE_RULES,
   UNCALIBRATED_MARGIN,

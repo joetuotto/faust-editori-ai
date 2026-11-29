@@ -679,9 +679,12 @@ describe('followEdits: the entries of Jatkuvuuskirja follow the text of their ch
       const edited = step(prev, text, { changes });
       expect(edited.structure[0].ledger[0]).toMatchObject({ located: false, from: null, to: null, status: 'confirmed', quote: Q });
 
-      // A keystroke somewhere else: the words that stand in the first sentence are still not the entry's
+      // A keystroke somewhere else: the words that stand in the first sentence are still not the entry's, and the
+      // place the entry remembers moves with the text
       const more = step(edited, 'A' + text, { changes: [{ from: 0, to: 0, insert: 'A' }] });
-      expect(more.structure[0].ledger).toBe(edited.structure[0].ledger);
+      expect(more.structure[0].ledger[0]).toMatchObject({
+        located: false, from: null, to: null, quote: Q, wasFrom: second + 1, wasTo: second + 1 + 'puoli yksitoista'.length
+      });
 
       // Kumoa: the original text in one write, without a change list
       const undone = step(edited, TWICE, { changes: null });
@@ -719,6 +722,143 @@ describe('followEdits: the entries of Jatkuvuuskirja follow the text of their ch
       const undone = step(gone, TWICE, { changes: null, restoreLedger: () => noted });
       expect(undone.structure[0].ledger[0]).toMatchObject({ located: true, from: second, to: second + Q.length });
       expect(noted[0].from).toBe(second);                         // the note is not changed
+    });
+  });
+
+  // Carried from the review of stage P4 (N-1), as it was seen in the app: the entry on the second "puoli kymmenen"
+  // flagged by changing it to "puoli yksitoista", then the same words typed at the end of the chapter
+  describe('a flagged entry and the same words written later (N-1)', () => {
+    const TWICE = 'Bussi lähti puoli kymmenen. Pekka tuli vasta puoli kymmenen jälkeen, ja Marketta odotti kuistilla.';
+    const Q = 'puoli kymmenen';
+    const second = TWICE.lastIndexOf(Q);
+    const onSecond = () => [entry('aika', TWICE, Q, { kind: 'time', from: second, to: second + Q.length, source: 'author' })];
+    // Every keystroke is one update with the editor's own change list
+    const start = () => {
+      let state = projectOf(chapter('a', TWICE, onSecond()));
+      const act = (changes) => {
+        const content = apply(state.structure[0].content, changes);
+        state = M.followEdits(state, write(state, 'a', content), { chapterId: 'a', changes });
+        return state.structure[0];
+      };
+      const type = (at, words) => words.split('').reduce((_last, letter, i) => act([{ from: at + i, to: at + i, insert: letter }]), null);
+      return { act, type, now: () => state.structure[0] };
+    };
+    const flag = (book) => book.act([{ from: second + 6, to: second + Q.length, insert: 'yksitoista' }]);
+
+    test('typed at the end of the chapter, the words do not take the entry: it stays flagged', () => {
+      const book = start();
+      expect(flag(book).ledger[0]).toMatchObject({ located: false, status: 'confirmed' });
+      const end = book.now().content.length;
+      const after = book.type(end, ' Kello oli taas puoli kymmenen');
+      expect(after.content.endsWith(Q)).toBe(true);
+      expect(after.ledger[0]).toMatchObject({ located: false, from: null, to: null, status: 'confirmed', quote: Q });
+      expect(after.content.slice(after.ledger[0].wasFrom, after.ledger[0].wasTo)).toBe('puoli yksitoista');
+    });
+
+    test('typed above the passage, the words do not take it either, and the remembered place moves with the text', () => {
+      const book = start();
+      flag(book);
+      const after = book.type(0, 'Kello oli puoli kymmenen. ');
+      expect(after.ledger[0].located).toBe(false);
+      expect(after.content.slice(after.ledger[0].wasFrom, after.ledger[0].wasTo)).toBe('puoli yksitoista');
+    });
+
+    test('a paste that holds the whole quote is one piece: the entry takes it', () => {
+      const book = start();
+      flag(book);
+      const end = book.now().content.length;
+      const after = book.act([{ from: end, to: end, insert: ' Kello oli taas puoli kymmenen.' }]);
+      expect(after.ledger[0].located).toBe(true);
+      expect(after.ledger[0].from).toBe(after.content.lastIndexOf(Q));
+      expect(after.ledger[0]).not.toHaveProperty('wasFrom');
+    });
+
+    test('the passage corrected back by hand has the entry again, on its own passage and not on the first', () => {
+      const book = start();
+      flag(book);
+      for (let i = 0; i < 'yksitoista'.length; i++) {
+        const at = second + 'puoli yksitoista'.length - i;
+        expect(book.act([{ from: at - 1, to: at, insert: '' }]).ledger[0].located).toBe(false);
+      }
+      const after = book.type(second + 6, 'kymmenen');
+      expect(after.content).toBe(TWICE);
+      expect(after.ledger[0]).toMatchObject({ located: true, from: second, to: second + Q.length, status: 'confirmed' });
+    });
+
+    test('the same without a change list (a writer that knows only the two texts)', () => {
+      let state = projectOf(chapter('a', TWICE, onSecond()));
+      const to = (content) => { state = M.followEdits(state, write(state, 'a', content)); return state.structure[0].ledger[0]; };
+      const edited = TWICE.slice(0, second) + 'puoli yksitoista' + TWICE.slice(second + Q.length);
+      expect(to(edited).located).toBe(false);
+      // The words completed at the end, one letter at a time
+      expect(to(edited + ' Kello oli taas puoli kymmene').located).toBe(false);
+      expect(to(edited + ' Kello oli taas puoli kymmenen').located).toBe(false);
+      // The passage itself put right
+      expect(to(TWICE + ' Kello oli taas puoli kymmenen')).toMatchObject({ located: true, from: second, to: second + Q.length });
+    });
+
+    // Review of stage P5, C-01: the sentence of the passage deleted, and the author writes on from that spot. The
+    // empty place travelled with the caret, so the last letter of the same words, typed 149 characters later in
+    // a sentence about someone else, gave the entry a place
+    test('the sentence deleted and other text typed at that spot: the words typed later in it are not the passage', () => {
+      const text = 'Aamu oli kylmä. Bussi lähti puoli kymmenen. Pekka jäi seisomaan pysäkille ja katsoi sen perään.';
+      let state = projectOf(chapter('a', text, [entry('aika', text, Q, { kind: 'time', source: 'author' })]));
+      const act = (changes) => {
+        const content = apply(state.structure[0].content, changes);
+        state = M.followEdits(state, write(state, 'a', content), { chapterId: 'a', changes });
+        return state.structure[0];
+      };
+      const at = text.indexOf('Bussi');
+      expect(act([{ from: at, to: text.indexOf('Pekka'), insert: '' }]).ledger[0]).toMatchObject({ located: false, wasFrom: at, wasTo: at });
+      const typedText = 'Anna soitti vasta illalla ja kertoi, että kirjasto oli ollut kiinni koko päivän. Hän oli odottanut ovella turhaan. Marketta heräsi päiväunilta vasta puoli kymmenen';
+      typedText.split('').forEach((letter, i) => act([{ from: at + i, to: at + i, insert: letter }]));
+      const after = state.structure[0];
+      expect(after.content.slice(at + typedText.length - Q.length, at + typedText.length)).toBe(Q);
+      expect(after.content.indexOf(Q)).toBe(at + typedText.length - Q.length);   // 149 characters after the spot
+      expect(after.ledger[0]).toMatchObject({ located: false, from: null, to: null, status: 'confirmed', quote: Q, wasFrom: at, wasTo: at });
+    });
+
+    test('the same sentence deleted and its own words typed at once at that spot: the entry has its place', () => {
+      const text = 'Aamu oli kylmä. Bussi lähti puoli kymmenen. Pekka jäi seisomaan pysäkille.';
+      let state = projectOf(chapter('a', text, [entry('aika', text, Q, { kind: 'time', source: 'author' })]));
+      const act = (changes) => {
+        const content = apply(state.structure[0].content, changes);
+        state = M.followEdits(state, write(state, 'a', content), { chapterId: 'a', changes });
+        return state.structure[0];
+      };
+      const at = text.indexOf(Q);
+      act([{ from: at, to: at + Q.length, insert: '' }]);
+      Q.split('').forEach((letter, i) => act([{ from: at + i, to: at + i, insert: letter }]));
+      expect(state.structure[0].content).toBe(text);
+      expect(state.structure[0].ledger[0]).toMatchObject({ located: true, from: at, to: at + Q.length });
+    });
+
+    test('the quote typed right before and right after the edited passage, touching it: still flagged', () => {
+      for (const side of ['before', 'after']) {
+        const book = start();
+        flag(book);
+        const at = side === 'before' ? second : second + 'puoli yksitoista'.length;
+        const after = book.type(at, Q);
+        expect(after.content.includes(side === 'before' ? Q + 'puoli yksitoista' : 'puoli yksitoista' + Q)).toBe(true);
+        expect(after.ledger[0]).toMatchObject({ located: false, from: null, to: null });
+        expect(after.content.slice(after.ledger[0].wasFrom, after.ledger[0].wasTo)).toBe('puoli yksitoista');
+      }
+    });
+
+    test('a file saved before the remembered place existed: typing gives no place, a whole quote in one piece does', () => {
+      const old = { ...onSecond()[0], from: null, to: null, located: false };
+      const edited = TWICE.slice(0, second) + 'puoli yksitoista' + TWICE.slice(second + Q.length);
+      let state = projectOf(chapter('a', edited, [old]));
+      const act = (changes) => {
+        const content = apply(state.structure[0].content, changes);
+        state = M.followEdits(state, write(state, 'a', content), { chapterId: 'a', changes });
+        return state.structure[0];
+      };
+      const end = edited.length;
+      ' puoli kymmenen'.split('').forEach((letter, i) => act([{ from: end + i, to: end + i, insert: letter }]));
+      expect(state.structure[0].ledger[0].located).toBe(false);
+      const pasted = act([{ from: 0, to: 0, insert: 'Vasta puoli kymmenen jälkeen. ' }]);
+      expect(pasted.ledger[0]).toMatchObject({ located: true, from: 'Vasta '.length, to: 'Vasta '.length + Q.length });
     });
   });
 

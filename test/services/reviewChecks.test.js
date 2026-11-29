@@ -5,7 +5,12 @@ const {
   BUILTIN_CHECKS,
   DEFAULT_CHECK_IDS,
   QUICK_CHECK_ID,
+  CONTINUITY_CHECK_ID,
   ANALYSIS_LEFT_OUT,
+  THOROUGH_TEXT,
+  BOOK_TEXT,
+  continuityBasisHint,
+  thoroughCheck,
   GROUP_LABELS,
   CUSTOM_LIMITS,
   checksFor,
@@ -33,6 +38,7 @@ describe('the built-in checks', () => {
       ['avoid-words', 'local', 'Vältettävät sanat'],
       ['long-sentences', 'local', 'Pitkät virkkeet'],
       ['typography-questions', 'local', 'Typografian kysymykset'],
+      ['name-variation', 'local', 'Nimen kirjoitusasu'],
       ['quick', 'model', 'Pika-arvio'],
       ['filler', 'model', 'Täytesanat'],
       ['cliche', 'model', 'Kliseet'],
@@ -82,19 +88,20 @@ describe('the built-in checks', () => {
     expect(byId('paragraph-point').instruction).toBe('Etsi kappaleet, joissa ei ole yhtä selvää pääasiaa: kappale käsittelee kahta asiaa, pääasia tulee vasta lopussa tai sitä ei sanota lainkaan. Lainaa kappaleen ensimmäinen virke ja kerro huomiossa yhdellä virkkeellä, mikä kappaleen pääasia näyttää olevan.');
   });
 
-  test('fiction defaults are pika-arvio, täytesanat, kliseet, dialogi after the three local checks, jatkuvuus last', () => {
+  test('fiction defaults are pika-arvio, täytesanat, kliseet, dialogi after the four local checks, jatkuvuus last', () => {
     // "Last" among the checks that look for faults: the reading feedback was added after it.
-    // Pika-arvio heads the model checks since the long-manuscript stage P3.
+    // Pika-arvio heads the model checks since the long-manuscript stage P3. Nimen kirjoitusasu is the naming
+    // rule of the old consistency check, a check without a model since stage P5.
     expect(DEFAULT_CHECK_IDS.fiction).toEqual([
-      'avoid-words', 'long-sentences', 'typography-questions', 'quick', 'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback'
+      'avoid-words', 'long-sentences', 'typography-questions', 'name-variation', 'quick', 'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback'
     ]);
-    expect(ids(groupOf(checksFor('fiction'), 'local'))).toEqual(['avoid-words', 'long-sentences', 'typography-questions']);
+    expect(ids(groupOf(checksFor('fiction'), 'local'))).toEqual(['avoid-words', 'long-sentences', 'typography-questions', 'name-variation']);
     expect(ids(groupOf(checksFor('fiction'), 'model'))).toEqual(['quick', 'filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback']);
   });
 
   test('nonfiction defaults are pika-arvio, väite ilman lähdettä, termin vaihtelu, kappaleen pääasia', () => {
     expect(DEFAULT_CHECK_IDS.nonfiction).toEqual([
-      'avoid-words', 'long-sentences', 'typography-questions', 'quick', 'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback'
+      'avoid-words', 'long-sentences', 'typography-questions', 'name-variation', 'quick', 'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback'
     ]);
     expect(ids(groupOf(checksFor('nonfiction'), 'model'))).toEqual(['quick', 'unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback']);
   });
@@ -135,9 +142,10 @@ describe('Pika-arvio and the set of Analysoi luku', () => {
 
   test('it reads the whole chapter without reasoning: three findings a part at most, five in all', () => {
     expect(byId('quick')).toMatchObject({ wholeChapter: true, thinking: 'off', maxPerBatch: 3, maxFindings: 5 });
-    // No other built-in check carries these limits
+    // No other built-in check carries these limits; Jatkuvuus alone is sent without reasoning too (stage P5)
     for (const check of BUILTIN_CHECKS.filter(entry => entry.id !== 'quick')) {
-      expect(check).not.toHaveProperty('thinking');
+      if (check.id === 'continuity') expect(check.thinking).toBe('off');
+      else expect(check).not.toHaveProperty('thinking');
       expect(check).not.toHaveProperty('maxPerBatch');
       expect(check).not.toHaveProperty('maxFindings');
       expect(check).not.toHaveProperty('wholeChapter');
@@ -156,19 +164,21 @@ describe('Pika-arvio and the set of Analysoi luku', () => {
   });
 
   test('Analysoi luku runs the model checks of the project type\'s default set, the reading feedback last', () => {
-    expect(ids({ checks: analysisChecks('fiction') })).toEqual(['filler', 'cliche', 'dialogue', 'reading-feedback']);
-    expect(ids({ checks: analysisChecks('nonfiction') })).toEqual(['unsourced-claim', 'term-variation', 'paragraph-point', 'reading-feedback']);
+    // Jatkuvuus is in the set since stage P5 sends it without reasoning
+    expect(ids({ checks: analysisChecks('fiction') })).toEqual(['filler', 'cliche', 'dialogue', 'continuity', 'reading-feedback']);
+    expect(ids({ checks: analysisChecks('nonfiction') })).toEqual(['unsourced-claim', 'term-variation', 'paragraph-point', 'continuity', 'reading-feedback']);
     for (const type of [undefined, null, '', 'poetry']) expect(analysisChecks(type)).toEqual(analysisChecks('fiction'));
     // The check objects of the table themselves: what the picker and the stored findings name
     for (const check of analysisChecks('fiction')) expect(byId(check.id)).toBe(check);
   });
 
-  test('the set leaves out the checks that work without a model, Pika-arvio and (until stage P5) Jatkuvuus', () => {
-    expect(ANALYSIS_LEFT_OUT).toEqual(['quick', 'continuity']);
+  test('the set leaves out the checks that work without a model and Pika-arvio; Jatkuvuus joined it in stage P5', () => {
+    expect(ANALYSIS_LEFT_OUT).toEqual(['quick']);
     expect(Object.isFrozen(ANALYSIS_LEFT_OUT)).toBe(true);
     for (const type of ['fiction', 'nonfiction']) {
       const set = analysisChecks(type);
-      expect(set.every(check => check.kind === 'model')).toBe(true);
+      expect(set.every(check => check.kind === 'model' || check.kind === 'continuity')).toBe(true);
+      expect(set.some(check => check.id === 'continuity')).toBe(true);
       // Everything else of the default set is in it, in the default order
       const expected = DEFAULT_CHECK_IDS[type].filter(id => byId(id).kind !== 'local' && !ANALYSIS_LEFT_OUT.includes(id));
       expect(set.map(check => check.id)).toEqual(expected);
@@ -198,7 +208,7 @@ describe('checksFor', () => {
     const groups = checksFor('fiction', { aiOff: true, customChecks: OWN });
     expect(groups).toHaveLength(1);
     expect(groups[0].label).toBe('Ilman mallia');
-    expect(ids(groups[0])).toEqual(['avoid-words', 'long-sentences', 'typography-questions']);
+    expect(ids(groups[0])).toEqual(['avoid-words', 'long-sentences', 'typography-questions', 'name-variation']);
   });
 
   test('checksFor with continuity false leaves Jatkuvuus out', () => {
@@ -366,9 +376,9 @@ describe('own checks', () => {
 describe('describeCheck', () => {
   test('describeCheck names Käsikirjoituksen kansio for a nonfiction folder name', () => {
     const continuity = byId('continuity');
-    expect(describeCheck(continuity)).toBe('Malli vertaa lukua Tarinakansioon ja aiempien lukujen tiivistelmiin. Havainto lainaa molemmat kohdat.');
+    expect(describeCheck(continuity)).toBe('Malli vertaa lukua Tarinakansioon, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.');
     expect(describeCheck(continuity, 'Tarinakansio')).toBe(describeCheck(continuity));
-    expect(describeCheck(continuity, 'Käsikirjoituksen kansio')).toBe('Malli vertaa lukua Käsikirjoituksen kansioon ja aiempien lukujen tiivistelmiin. Havainto lainaa molemmat kohdat.');
+    expect(describeCheck(continuity, 'Käsikirjoituksen kansio')).toBe('Malli vertaa lukua Käsikirjoituksen kansioon, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.');
     // The stored description is the fiction wording
     expect(continuity.description).toBe(describeCheck(continuity));
   });
@@ -385,5 +395,69 @@ describe('describeCheck', () => {
     const emoji = { id: 'custom:y', builtin: false, kind: 'model', instruction: `${'a'.repeat(119)}😀b` };
     expect(describeCheck(emoji)).toBe(`${'a'.repeat(119)}…`);
     expect(describeCheck(null)).toBe('');
+  });
+});
+
+// Long-manuscript stage P5: Jatkuvuus is sent without reasoning, has a slower form with reasoning for one
+// chapter, and can be run over the whole book. The naming rule of the old consistency check is a check here.
+describe('Jatkuvuus and Nimen kirjoitusasu (stage P5)', () => {
+  test('Jatkuvuus asks for no reasoning; its slower form is the same check with reasoning, marked thorough', () => {
+    const continuity = byId('continuity');
+    expect(CONTINUITY_CHECK_ID).toBe('continuity');
+    expect(continuity).toMatchObject({ kind: 'continuity', thinking: 'off', label: 'Jatkuvuus' });
+    const thorough = thoroughCheck(continuity);
+    expect(thorough).toMatchObject({ id: 'continuity', kind: 'continuity', label: 'Jatkuvuus', thorough: true, instruction: continuity.instruction });
+    expect(thorough).not.toHaveProperty('thinking');
+    // The quick run asks the model about its rows once more (fix round 2 of the stage); the slower one does
+    // not, and no other check does
+    expect(continuity.confirm).toBe(true);
+    expect(thorough).not.toHaveProperty('confirm');
+    expect(BUILTIN_CHECKS.filter(check => check.confirm !== undefined).map(check => check.id)).toEqual(['continuity']);
+    expect(Object.isFrozen(thorough)).toBe(true);
+    // The table's own check is not changed, and no other check has a thorough form
+    expect(continuity).not.toHaveProperty('thorough');
+    expect(thoroughCheck(byId('filler'))).toBeNull();
+    expect(thoroughCheck(null)).toBeNull();
+  });
+
+  test('the words of the two commands: the name, the hint that the run is slow, what the book run leaves out', () => {
+    expect(THOROUGH_TEXT.label).toBe('Tarkista perusteellisesti');
+    expect(THOROUGH_TEXT.hint).toBe('Hidas: voi kestää useita minuutteja.');
+    expect(BOOK_TEXT.label).toBe('Tarkista koko kirja');
+    expect(BOOK_TEXT.tip).toContain('”Ei tekoälylle”');
+  });
+
+  test('Nimen kirjoitusasu works without a model, for both kinds of project, and is not Termin vaihtelu', () => {
+    const naming = byId('name-variation');
+    expect(naming).toMatchObject({ kind: 'local', builtin: true, label: 'Nimen kirjoitusasu' });
+    expect(naming.types).toEqual(['fiction', 'nonfiction']);
+    expect(naming.description).toMatch(/Se toimii ilman mallia\.$/);
+    expect(naming).not.toHaveProperty('instruction');
+    // Termin vaihtelu is a model check about the terms of one text: it does not cover the spelling of names
+    expect(byId('term-variation')).toMatchObject({ kind: 'model', types: ['nonfiction'] });
+    expect(findCheck('name-variation')).toBe(naming);
+  });
+
+  // Fix round 1 of stage P5, C-05 and A-09: the check spoke of hahmo and hahmoluettelo in a nonfiction project, and
+  // promised more than the rule can see
+  test('Nimen kirjoitusasu is described in the words of the project\'s kind, and names what it cannot see', () => {
+    const naming = byId('name-variation');
+    const fiction = describeCheck(naming, 'Tarinakansio');
+    expect(fiction).toBe(naming.description);
+    expect(fiction).toContain('hahmon nimi on kirjoitettu eri tavalla kuin hahmoluettelossa tai Tarinakansiossa');
+    const nonfiction = describeCheck(naming, 'Käsikirjoituksen kansio');
+    expect(nonfiction).toContain('henkilön nimi on kirjoitettu eri tavalla kuin Käsikirjoituksen kansiossa');
+    expect(nonfiction).not.toMatch(/hahmo/);
+    for (const text of [fiction, nonfiction]) {
+      expect(text).toContain('yksi kirjain on kahdentunut tai kahdennus puuttuu: esimerkiksi Katarina, kun nimi on Katariina.');
+      expect(text).toContain('Virkkeen ensimmäisenä sanana olevaa nimeä tarkistus ei tunnista, eikä kirjoitusasua, joka on merkitty kansioon nimen muodoksi.');
+      expect(text).toMatch(/Se toimii ilman mallia\.$/);
+    }
+  });
+
+  // Fix round 1, A-04: what the panel says before a run in a chapter whose earlier chapters hold no confirmed entry
+  test('continuityBasisHint: the check without entries is the check against the folder and summaries, and finds less', () => {
+    expect(continuityBasisHint()).toBe('Aiemmissa luvuissa ei ole vahvistettuja Jatkuvuuskirjan kirjauksia. Malli vertaa lukua vain Tarinakansioon ja aiempien lukujen tiivistelmiin, ja niistä se löytää selvästi vähemmän ristiriitoja kuin kirjauksista.');
+    expect(continuityBasisHint('Käsikirjoituksen kansio')).toContain('vain Käsikirjoituksen kansioon ja aiempien lukujen tiivistelmiin');
   });
 });

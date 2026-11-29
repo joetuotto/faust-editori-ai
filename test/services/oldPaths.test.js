@@ -244,9 +244,10 @@ describe('answerLanguageRule: the old prompts ask for free text in the project l
     ['analyzeChapterContent', 'quickQualityCheck', 'runChapterAnalysis'].forEach(name => expect(APP).not.toContain(name));
     ['You are an expert writing analyst', 'Rate this text quality', '"score": 7.5', 'substring(0, 2000)', 'Return ONLY valid JSON.\n${answerLanguageRule(project.language, [\'type\', \'severity\', \'readiness\', \'speed\'])}']
       .forEach(text => expect(APP).not.toContain(text));
-    // The other old prompts still strip the notes where they read chapter text (the thread detection)
-    expect(APP).toMatch(/import \{[^}]*\bstripTodos\b[^}]*\} from '\.\/src\/services\/ai\/contextBuilder\.js';/);
-    expect(APP).toContain('readText: stripTodos');
+    // The thread detection, the last old prompt that read chapter text, moved to the request layer in stage P5
+    // (threadPass.js reads summaries through plainView, which leaves the notes out): app.js strips nothing itself
+    expect(APP).not.toContain('readText: stripTodos');
+    expect(APP).not.toMatch(/import \{[^}]*\bstripTodos\b[^}]*\} from '\.\/src\/services\/ai\/contextBuilder\.js';/);
   });
 
   test('the old JSON paths leave room for reasoning and the Finnish answer: max_tokens 8 000 (T-062)', () => {
