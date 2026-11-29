@@ -1761,6 +1761,14 @@ button.faust-ledger__quote:hover { color: var(--text); }
 .faust-assistant__left-out { margin-top: var(--sp-2); }      /* a pair that no longer goes to the model (fix round 1, A-01) */
 /* P10: under an answer, what Liminal Engine read with its tools and whether it proposed a change (muted, one or two lines) */
 .faust-assistant__reads { margin-top: var(--sp-1); overflow-wrap: anywhere; }
+/* P10 follow-up: Projektin asetukset ▸ Tekoälyn käyttö, the newest request rows in a closed disclosure. A row: its head,
+   the instruction (two lines at most, whole in its title) and what Liminal Engine read (two lines each, whole in the
+   title), so ten rows stay short */
+.faust-usage-recent { margin: var(--sp-2) 0; }      /* its own hint ends it: 8px before the section's hint */
+.faust-usage-recent__list { display: flex; flex-direction: column; gap: var(--sp-3); margin: var(--sp-1) 0 var(--sp-2); }
+.faust-usage-recent__row { display: flex; flex-direction: column; gap: var(--sp-half); min-width: 0; overflow-wrap: anywhere; }
+.faust-usage-recent__part { white-space: nowrap; }      /* a part of the head stays whole: a model's name broke at its hyphen (review A-05) */
+.faust-usage-recent__ask, .faust-usage-recent__reads { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .faust-assistant__foot { display: flex; flex-direction: column; gap: var(--sp-2); max-height: 60%; overflow-y: auto; overscroll-behavior: contain; }
 /* How the typed question is read (ruling D-1): the segmented choice and, always under it, whether it was inferred. Under
    it at every width: beside it the shorter note fitted in a 420px panel and the longer one did not, so a press moved the

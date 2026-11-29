@@ -17,7 +17,7 @@ import { Field, Section } from './ui.js';
 import { count } from './Dialogs.js';
 import { getAIClient } from '../services/ai/aiClient.js';
 import { modelLabel } from '../services/format.fi.js';
-import { TOOLS_TEXT, settingHintFor } from '../services/ai/assistantTools.js';
+import { TOOLS_TEXT, settingHintFor, toolsSettingReason } from '../services/ai/assistantTools.js';
 
 const { createElement: e, useState, useEffect } = React;
 
@@ -105,6 +105,13 @@ export function AiModelSettings({ config, modelIds, calibration, onSave }) {
   const all = isRecord(config.modelSettings) ? config.modelSettings : {};
   const measured = isRecord(calibration) ? calibration : {};
   const save = (id, field, value) => onSave({ modelSettings: { [id]: { [field]: value } } });
+  // The models Liminal Engine asks: the Analyysi role's (talk) and the Proosa role's (a request for text). The tools
+  // checkbox of any other model, and of the one the trial found unusable, is disabled with its reason (P10 follow-up,
+  // review A-06: it could change nothing there), unless it is on: then it can still be turned off (review C-07)
+  const client = getAIClient();
+  const resolved = { ...config, roles: isRecord(config.roles) ? config.roles : {} };
+  const liminal = new Set(['analysis', 'prose'].map(role => textOf(client.modelFor(role, resolved))).filter(Boolean));
+  const toolsReason = (id) => toolsSettingReason(id, liminal);
 
   return e(Section, { title: 'Mallin asetukset', className: 'faust-ai-provider' },
     ids.length === 0
@@ -138,14 +145,15 @@ export function AiModelSettings({ config, modelIds, calibration, onSave }) {
                 }),
                 'Lähetä ohjeet käyttäjäviestinä'),
               // Liminal Engine reads the manuscript itself (long-manuscript stage P10): per model, off by default; the
-              // hint under it says what the model trial found of this model
-              e('label', { className: 'faust-check', title: TOOLS_TEXT.settingTip },
+              // hint under it says what the model trial found of this model, or why the box is disabled (B.8)
+              e('label', { className: 'faust-check', title: toolsReason(id) || TOOLS_TEXT.settingTip },
                 e('input', {
                   type: 'checkbox',
                   checked: stored.tools === true,
+                  disabled: !!toolsReason(id) && stored.tools !== true,
                   onChange: (ev) => save(id, 'tools', ev.target.checked)
                 }),
-                e('span', { className: 'faust-check__stack' }, TOOLS_TEXT.setting, e('span', { className: 'faust-check__hint' }, settingHintFor(id)))),
+                e('span', { className: 'faust-check__stack' }, TOOLS_TEXT.setting, e('span', { className: 'faust-check__hint' }, toolsReason(id) || settingHintFor(id)))),
               ratio
                 ? e('div', { className: 'faust-kv' },
                     e('span', null, 'Mitattu:'),

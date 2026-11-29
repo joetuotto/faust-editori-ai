@@ -31,12 +31,13 @@
  * selection the question was about, Kopioi copies. The conversation lives for the session only; Tyhjennä clears it,
  * and another project starts a new one (app.js remounts the panel with the project epoch).
  *
- * Long-manuscript stage P10: when the setting `Saa lukea käsikirjoitusta työkaluilla` of the model is on, a question
- * goes with Liminal Engine's tools and is answered in rounds (askWithTools, over src/services/ai/assistantTools.js
- * runToolLoop and runTool); a request for text reads only its chapter and the ones before it, and one that quotes a
- * passage of the open chapter to change it asks for ehdota_muutos in its first round (fix round 2, A-05). The answer
- * shows what it read, the row says the tools are on, and Näytä kehote shows their definitions and what each round of
- * the last question read. Off, nothing changes.
+ * Long-manuscript stage P10: when the setting `Saa lukea käsikirjoitusta työkaluilla` of the role's model is on, the
+ * tools go with every question, talk and a request for text alike, and it is answered in rounds (askWithTools, over
+ * src/services/ai/assistantTools.js runToolLoop and runTool). Talk reads the whole book; a request for text reads only
+ * its chapter and the ones before it, and one that quotes a passage of the open chapter to change it asks for
+ * ehdota_muutos in its first round (fix round 2, A-05); neither proposes in Kysyvä tila nor in a chapter marked Ei
+ * tekoälylle. The answer shows what it read and could not read, the row says the tools are on, and Näytä kehote shows
+ * their definitions and what each round of the last question read. Off, nothing changes.
  *
  * The rules are in src/services/ai/assistantSession.js, which Jest tests; this file draws them and does the asking
  * (startQuestion, chapterTextNow, prepareRequest decide what is sent: fix round 1 of the stage, C-06). Classes of
@@ -84,22 +85,24 @@ const keepFocus = (ev) => ev.preventDefault();
  * ones before it (upTo), and proposes a change only when it is not about a selection (fix round 1, C-01 and A-05);
  * one that quotes a passage of the open chapter to change it asks for ehdota_muutos in its first round (`choice`; fix
  * round 2, A-05). `ask`: the question, the open chapter's text, the book's names and whether the chapter is marked Ei
- * tekoälylle (quotedChange; read only while the setting is on). With them on: the definitions, the room their results
- * may take, what the context leaves for them, and the rule lines of the system text (in the place of the material
- * rule, and of the text rule of a request for text that may propose).
+ * tekoälylle (quotedChange; read only while the setting is on). In a chapter marked Ei tekoälylle ehdota_muutos does
+ * not go (the P10 follow-up, review A-08). With them on: the definitions, the room their results may take, what the
+ * context leaves for them, and the rule lines of the system text (in the place of the material rule, and of the text
+ * rule of a request for text that may propose).
  */
 function toolPlan(client, config, role, asking, answerTokens, project, chapterId, hasSelection, ask = null) {
   const model = client.modelFor(role);
   const allowed = toolsSettingOn(config || client.configSnapshot(), model);
+  const blocked = !!(ask && ask.blocked === true);
   const change = allowed && role === 'prose' && !asking && !hasSelection && ask ? !!quotedChange(ask) : false;
-  const mode = toolsFor({ allowed, role, asking, hasSelection, change });
+  const mode = toolsFor({ allowed, role, asking, hasSelection, change, blocked });
   if (!mode.on) return { ...mode, definitions: null, room: 0, reserve: 0, rules: NONE, textRule: null, upTo: null };
   const definitions = toolDefinitions({ write: mode.write });
   const room = loopRoom(client.budgetFor(model, answerTokens));
   const upTo = mode.text ? chapterId : null;
   return {
     ...mode, definitions, room, reserve: toolReserve(room, definitions), upTo,
-    rules: toolRules(project, { write: mode.write, upTo }), textRule: toolTextRule(mode)
+    rules: toolRules(project, { write: mode.write, upTo, blocked }), textRule: toolTextRule(mode)
   };
 }
 
@@ -394,7 +397,7 @@ export function AssistantPanel(props) {
             holder.streamed = before && !lastOnly ? `${before}\n\n${full}` : full;
             show({ text: holder.streamed });
           },
-          meta: { action: ASSISTANT.ACTION, actionLabel: ASSISTANT.ACTION_LABEL, instruction: question, chapterId, runId, reads: info.reads }
+          meta: { action: ASSISTANT.ACTION, actionLabel: ASSISTANT.ACTION_LABEL, instruction: question, chapterId, runId, reads: info.reads, tried: info.tried }
         });
         holder.handle = handle;
         if (holder.cancelled) handle.cancel();
@@ -419,16 +422,16 @@ export function AssistantPanel(props) {
       onRound: (state) => {
         before = state.text;
         holder.streamed = lastOnly ? state.last : state.text;
-        show({ text: holder.streamed, reads: state.reads, suggested: state.suggested });
+        show({ text: holder.streamed, reads: state.reads, tried: state.tried, suggested: state.suggested });
       }
     });
     holder.halt = null;
     if (aliveRef.current) {
       setLastRounds(loop.rounds);
-      // The usage row tells how the question ended when its last request does not (a stop between rounds, Tekoäly pois
-      // before the next request, the cap); a question of another project writes nothing (the panel was remounted)
-      const end = loopOutcome(loop);
-      if (end.outcome !== 'ok') ai.endRun({ runId, ...end });
+      // The usage row tells how the question ended, not its worst request (a stop between rounds, Tekoäly pois before the
+      // next request, the cap; and an answer after the server refused the first round's tool_choice is ok: verify round
+      // 2, new problem 1); a question of another project writes nothing (the panel was remounted)
+      ai.endRun({ runId, ...loopOutcome(loop) });
     }
     finish(answerFromLoop(loop, (result) => answerFromResult(result, holder.streamed), { lastOnly }));
   }
@@ -496,13 +499,16 @@ export function AssistantPanel(props) {
     return turn.status !== 'streaming' && Number.isFinite(turn.ms) ? `${name} · ${ASSISTANT_TEXT.seconds(turn.ms)}` : name;
   };
 
-  // What the answer read with the tools and whether it proposed a change (stage P10): one muted line each
+  // What the answer read with the tools, what it could not read and whether it proposed a change (stage P10): one muted
+  // line each
   const readLines = (turn) => {
     const reads = Array.isArray(turn.reads) ? turn.reads : NONE;
+    const tried = Array.isArray(turn.tried) ? turn.tried : NONE;
     const suggested = Number(turn.suggested) || 0;
-    if (reads.length === 0 && suggested === 0) return null;
+    if (reads.length === 0 && tried.length === 0 && suggested === 0) return null;
     return e('div', { className: 'faust-field__hint faust-assistant__reads' },
       reads.length > 0 && e('div', null, TOOLS_TEXT.readLine(reads)),
+      tried.length > 0 && e('div', null, TOOLS_TEXT.triedLine(tried)),
       suggested > 0 && e('div', null, TOOLS_TEXT.suggestedLine(suggested)));
   };
 

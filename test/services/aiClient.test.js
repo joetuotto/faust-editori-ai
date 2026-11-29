@@ -888,6 +888,7 @@ describe('createAIClient', () => {
       retried: false,
       error: null,
       sent: true,
+      delivered: true,
       logId: context.rows[0].id,
       logMeta: {
         source: 'faust',
@@ -1862,13 +1863,11 @@ describe('tools (stage P10)', () => {
     expect(result.promptChars).toBe(expected);
   });
 
-  test('toolsAllowed reads the model\'s own setting: on only when stored as true', async () => {
+  // Review C-07: the setting is read in one place, assistantTools.toolsSettingOn; the client's copy is gone
+  test('the client has no reading of the tools setting of its own, and a model\'s numbers do not hold it', async () => {
     const context = setup({ config: cherryConfig({ modelSettings: { [DEFAULT_MODEL]: { tools: true }, [EDIT_MODEL]: { headroom: 400, tools: 'true' } } }) });
     await context.client.getConfig();
-    expect(context.client.toolsAllowed(DEFAULT_MODEL)).toBe(true);
-    expect(context.client.toolsAllowed(EDIT_MODEL)).toBe(false);
-    expect(context.client.toolsAllowed('c91f:muu')).toBe(false);
-    expect(context.client.toolsAllowed('')).toBe(false);
+    expect(context.client.toolsAllowed).toBeUndefined();
     // modelSettings stays as it was: the setting is not one of a model's numbers
     expect(context.client.modelSettings(DEFAULT_MODEL)).toEqual({ window: 32000, headroom: 2000, systemAsUser: false });
   });
@@ -1896,11 +1895,47 @@ describe('tools (stage P10)', () => {
       expect('reads' in context.rows[0]).toBe(false);
       expect(context.rows[0]).toMatchObject({ outcome: 'error', reason: code });
     }
-    for (const answer of [{ text: 'Hanskat.' }, { ok: false, error: { code: 'timeout', message: 'Malli ei vastannut.' } }, { ok: false, error: { code: 'unreachable', message: 'Yhteys katkesi.' } }]) {
+    for (const answer of [{ text: 'Hanskat.' }, { ok: false, error: { code: 'stream_error', message: 'Yhteys katkesi kesken vastauksen.' } }, { ok: false, error: { code: 'bad_request', message: 'Palvelin hylkäsi pyynnön.' } }]) {
       const context = setup();
       const went = await roundTrip(context, { role: 'analysis', meta }, answer);
-      expect(went.sent).toBe(true);
+      expect(went).toMatchObject({ sent: true, delivered: true });
       expect(context.rows[0].reads).toEqual(['kirjaukset: ”Marketta”']);
+    }
+  });
+
+  // The P10 follow-up (verify round 1, new problem 4): a request that left but never reached the gateway never reached
+  // the model: what it carried is not logged as read
+  test('a request whose gateway was not reached (unreachable) says delivered: false, and its row carries no reads or tries', async () => {
+    const meta = { action: 'assistant', actionLabel: 'Liminal Engine', runId: 'assistant-4', reads: ['luku 1'], tried: ['luku 3 (Ei tekoälylle)'] };
+    const context = setup();
+    const lost = await roundTrip(context, { role: 'analysis', meta }, { ok: false, error: { code: 'unreachable', message: 'Ei yhteyttä.' } });
+    expect({ sent: lost.sent, delivered: lost.delivered }).toEqual({ sent: true, delivered: false });
+    expect('reads' in context.rows[0]).toBe(false);
+    expect('tried' in context.rows[0]).toBe(false);
+    expect(context.rows[0]).toMatchObject({ outcome: 'error', reason: 'unreachable' });
+    const answered = setup();
+    await roundTrip(answered, { role: 'analysis', meta }, { text: 'Viisi minuuttia.' });
+    expect(answered.rows[0]).toMatchObject({ reads: ['luku 1'], tried: ['luku 3 (Ei tekoälylle)'] });
+  });
+
+  // Fix round 1 of the follow-up, review C-02: a timeout came after the request was sent (main's waits for the headers
+  // and the first event, and the silence in the middle of a stream, whose text and usage it keeps), and a request the
+  // gateway or the provider refused was in their hands: both arrived, so what they carried is logged as read
+  test('a timeout and a refusal of the gateway say delivered: true, and their row carries the reads and tries', async () => {
+    const meta = { action: 'assistant', actionLabel: 'Liminal Engine', runId: 'assistant-5', reads: ['luku 1'], tried: ['luku 3 (Ei tekoälylle)'] };
+    const answers = [
+      // main's shape of a stream that went silent after its text (utils/aiRequest.js settle: base.text, usage)
+      { ok: false, text: 'Luvussa 1 Marketta laski avaimen', stopReason: 'error', usage: { inputTokens: 4200, outputTokens: 9 }, error: { code: 'timeout', message: 'Malli ei vastannut 120 sekunnissa. Pyyntö keskeytettiin.' } },
+      { ok: false, error: { code: 'timeout', message: 'Malli ei vastannut 180 sekunnissa. Pyyntö keskeytettiin.' } },
+      ...['bad_request', 'rate_limit', 'too_long', 'system_rejected', 'overloaded', 'auth', 'model_not_found', 'stream_error', 'unknown']
+        .map(code => ({ ok: false, error: { code, message: 'Palvelin hylkäsi pyynnön.' } }))
+    ];
+    for (const answer of answers) {
+      const context = setup();
+      const went = await roundTrip(context, { role: 'analysis', meta }, answer);
+      const code = answer.error.code;
+      expect({ code, sent: went.sent, delivered: went.delivered }).toEqual({ code, sent: true, delivered: true });
+      expect(context.rows[0]).toMatchObject({ outcome: 'error', reason: code, reads: ['luku 1'], tried: ['luku 3 (Ei tekoälylle)'] });
     }
   });
 

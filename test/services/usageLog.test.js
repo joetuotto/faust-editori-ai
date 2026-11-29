@@ -16,7 +16,10 @@ const {
   decisionRow,
   runEndRow,
   summarize,
-  exportText
+  exportText,
+  REASON_LABELS,
+  reasonLabel,
+  recentRequests
 } = usageLog;
 
 // Times are built from local parts, so the printed clock is the same in every time zone
@@ -625,9 +628,9 @@ describe('exportText', () => {
       '    ennen: ”meni”',
       '    jälkeen: ”lähti”',
       '16.11.2026 klo 19.05 · Hyväksytty · Toinen luku · FAUSTin pyyntö · Tiivistä · malli glm-5.3-flash · 3 ehdotusta · +40 / −12 merkkiä · tilannekuva snapshot-17',
-      '16.11.2026 klo 19.06 · Pyyntö · proofread · malli glm-5.3-flash · ei ehdotusta (missing_tag)',
+      '16.11.2026 klo 19.06 · Pyyntö · proofread · malli glm-5.3-flash · ei ehdotusta (vastaus ei ollut muokattu teksti)',
       '16.11.2026 klo 19.07 · Pyyntö · tekoälypyyntö · malli glm-5.3-flash · pysäytetty',
-      '16.11.2026 klo 19.08 · Pyyntö · Koepyyntö · malli claude-test-model · virhe (unreachable)',
+      '16.11.2026 klo 19.08 · Pyyntö · Koepyyntö · malli claude-test-model · virhe (ei yhteyttä)',
       '16.11.2026 klo 19.09 · Hylätty · Ensimmäinen luku · kustannustoimittaja · Liitä muokkauksina · 2 ehdotusta · +9 / −3 merkkiä',
       '16.11.2026 klo 19.10 · Hyväksyntä kumottu · Ensimmäinen luku · FAUSTin pyyntö · Tiivistä · malli glm-5.3-flash · 1 ehdotus · +5 / −4 merkkiä',
       '    ennen: ”meni”',
@@ -831,11 +834,22 @@ describe('reads of Liminal Engine (stage P10)', () => {
     const log = build([
       assistant({ reads: undefined }, at(19, 2)),
       assistant({ reads: ['haku ”työhanskat”'] }, at(19, 3)),
-      assistant({ reads: ['luku 2, kohta ”Hän oli hukannut kesän aikana”', 'luku 3 (Ei tekoälylle, ei luettu)'] }, at(19, 4))
+      assistant({ reads: ['luku 2, kohta ”Hän oli hukannut kesän aikana”'], tried: ['luku 3 (Ei tekoälylle)'] }, at(19, 4))
     ]);
     expect(log.rows).toHaveLength(1);
     expect(log.rows[0].requests).toBe(3);
-    expect(log.rows[0].reads).toEqual(['haku ”työhanskat”', 'luku 2, kohta ”Hän oli hukannut kesän aikana”', 'luku 3 (Ei tekoälylle, ei luettu)']);
+    expect(log.rows[0].reads).toEqual(['haku ”työhanskat”', 'luku 2, kohta ”Hän oli hukannut kesän aikana”']);
+    expect(log.rows[0].tried).toEqual(['luku 3 (Ei tekoälylle)']);
+  });
+
+  // Review C-06: what a tool could not read is never written as read
+  test('what could not be read is its own field and its own line, `Liminal Engine yritti lukea: …`', () => {
+    expect('tried' in assistant({ reads: ['luku 1'] })).toBe(false);
+    expect(assistant({ tried: ['luku 9 (ei löytynyt)', '', 3] }).tried).toEqual(['luku 9 (ei löytynyt)']);
+    const log = build([assistant({ reads: ['haku ”arkku”'] }, at(19, 2)), assistant({ tried: ['luku 3 (Ei tekoälylle)'], reads: ['luku 2'] }, at(19, 3))]);
+    const text = exportText(log, { projectTitle: 'Testikirja', now: new Date(2026, 10, 16, 20, 0) });
+    expect(text).toContain('    Liminal Engine luki: haku ”arkku”\n    Liminal Engine luki: luku 2\n    Liminal Engine yritti lukea: luku 3 (Ei tekoälylle)\n');
+    expect(text).not.toMatch(/luki: luku 3/);
   });
 
   test('the exported text has one line `Liminal Engine luki: …` for each read, under the question', () => {
@@ -851,11 +865,12 @@ describe('reads of Liminal Engine (stage P10)', () => {
     expect(off.rows).toHaveLength(1);
     expect(off.rows[0]).toMatchObject({ requests: 2, reads: ['luku 1'], outcome: 'error', reason: 'ai_off' });
     const offText = exportText(off, { projectTitle: 'Testikirja', now: new Date(2026, 10, 16, 20, 0) });
-    expect(offText).toContain('· virhe (ai_off) · ');
+    expect(offText).toContain('· virhe (Tekoäly pois -asetus päällä) · ');
+    expect(offText).not.toContain('ai_off');
     expect(offText).not.toContain('· valmis · ');
 
     const capped = appendRow(build(rounds), runEndRow({ runId: 'assistant-t4-1', outcome: 'error', reason: 'round_cap' }), at(19, 4));
-    expect(exportText(capped, { projectTitle: 'Testikirja', now: new Date(2026, 10, 16, 20, 0) })).toMatch(/· virhe \(round_cap\) · .* · 2 pyyntöä\n/);
+    expect(exportText(capped, { projectTitle: 'Testikirja', now: new Date(2026, 10, 16, 20, 0) })).toMatch(/· virhe \(kierrosraja täyttyi\) · .* · 2 pyyntöä\n/);
     const stopped = appendRow(build(rounds), runEndRow({ runId: 'assistant-t4-1', outcome: 'cancelled' }), at(19, 4));
     expect(stopped.rows[0]).toMatchObject({ outcome: 'cancelled', reason: null });
 
@@ -871,5 +886,111 @@ describe('reads of Liminal Engine (stage P10)', () => {
     expect(appendRow(log, runEndRow({ outcome: 'cancelled' }), at(19, 5)).rows).toEqual(log.rows);
     expect(runEndRow({ runId: 'r', outcome: 'outo' }, at(19, 5))).toEqual({ kind: 'run_end', at: at(19, 5), runId: 'r', outcome: 'ok', reason: null });
     expect(summarize(appendRow(log, runEndRow({ runId: 'muu', outcome: 'error' }), at(19, 5))).requests).toBe(summarize(log).requests);
+  });
+});
+
+// The P10 follow-up: the reason codes in words, and the newest requests as Projektin asetukset ▸ Tekoälyn käyttö lists them
+describe('reasons in words and the newest requests (P10 follow-up)', () => {
+  const assistant = (fields, when) => request({ action: 'assistant', actionLabel: 'Liminal Engine', instruction: 'Mitä Pekka hukkasi kesällä?', runId: 'assistant-t9', model: MODEL, ...fields }, when);
+  const now = new Date(2026, 10, 16, 20, 0);
+
+  test('every code the request layer, an edit and a run\'s end give has its words; nothing raw is printed', () => {
+    const codes = [
+      'no_key', 'auth', 'no_model', 'model_not_found', 'ai_off', 'protected', 'busy', 'invalid_request', 'duplicate_id', 'no_bridge',
+      'unreachable', 'timeout', 'stream_error', 'too_long', 'system_rejected', 'bad_request', 'rate_limit', 'overloaded', 'unknown',
+      'round_cap',
+      'error', 'cancelled', 'refusal', 'reasoning_exhausted', 'max_tokens', 'stop_reason', 'empty', 'missing_tag', 'prompt_truncated'
+    ];
+    for (const code of codes) {
+      const label = reasonLabel(code);
+      expect({ code, label: typeof label }).toEqual({ code, label: 'string' });
+      expect(label).not.toContain('_');
+      expect(label).not.toBe(code);
+      expect(label.length).toBeLessThanOrEqual(40);
+    }
+    expect(Object.keys(REASON_LABELS).sort()).toEqual([...codes].sort());
+    expect(reasonLabel('round_cap')).toBe('kierrosraja täyttyi');
+    expect(reasonLabel('ai_off')).toBe('Tekoäly pois -asetus päällä');
+    expect(reasonLabel('protected')).toBe('Ei tekoälylle -tekstiä, ei lähetetty');
+    expect(reasonLabel('bad_request')).toBe('palvelin hylkäsi pyynnön');
+    // An unknown code without its underscores (rule B.14); no reason is none
+    expect(reasonLabel('http_502')).toBe('http 502');
+    expect(reasonLabel(null)).toBe(null);
+    expect(reasonLabel('')).toBe(null);
+  });
+
+  test('the export prints the words in brackets, also for an old row with a code this version does not know', () => {
+    const log = build([
+      assistant({ outcome: 'error', reason: 'protected', stopReason: 'error' }, at(19, 2)),
+      request({ runId: 'r2', outcome: 'error', reason: 'timeout', stopReason: 'error' }, at(19, 3)),
+      request({ runId: 'r3', outcome: 'no_suggestion', reason: 'max_tokens' }, at(19, 4)),
+      request({ runId: 'r4', outcome: 'error', reason: 'http_502' }, at(19, 5))
+    ]);
+    const text = exportText(log, { projectTitle: 'Testikirja', now });
+    expect(text).toContain('· virhe (Ei tekoälylle -tekstiä, ei lähetetty)');
+    expect(text).toContain('· virhe (malli ei vastannut ajoissa)');
+    expect(text).toContain('· ei ehdotusta (vastausraja täyttyi)');
+    expect(text).toContain('· virhe (http 502)');
+    expect(text).not.toMatch(/\((protected|timeout|max_tokens|http_502)\)/);
+  });
+
+  test('recentRequests: the newest request rows first, each with its outcome in words, its instruction and its read lines', () => {
+    const rounds = [assistant({ reads: ['haku ”työhanskat”'] }, at(19, 2)), assistant({ reads: ['luku 2'], tried: ['luku 3 (Ei tekoälylle)'] }, at(19, 3))];
+    const log = appendRow(build([
+      request({ runId: 'r0', outcome: 'error', reason: 'unreachable', stopReason: 'error' }, at(18, 0)),
+      decision({}, at(18, 30)),
+      ...rounds
+    ]), runEndRow({ runId: 'assistant-t9', outcome: 'error', reason: 'round_cap' }), at(19, 4));
+    const recent = recentRequests(log);
+    expect(recent.total).toBe(2);
+    expect(recent.rows).toEqual([
+      {
+        id: rounds[0].id,
+        head: '16.11.2026 klo 19.03 · Liminal Engine · malli glm-5.3-flash · virhe (kierrosraja täyttyi) · 2 pyyntöä',
+        parts: ['16.11.2026 klo 19.03', 'Liminal Engine', 'malli glm-5.3-flash', 'virhe (kierrosraja täyttyi)', '2 pyyntöä'],
+        instruction: 'Mitä Pekka hukkasi kesällä?',
+        quoted: '”Mitä Pekka hukkasi kesällä?”',
+        read: 'Liminal Engine luki: haku ”työhanskat” · luku 2',
+        tried: 'Liminal Engine yritti lukea: luku 3 (Ei tekoälylle)'
+      },
+      {
+        id: expect.any(String),
+        head: '16.11.2026 klo 18.00 · Tiivistä · malli glm-5.3-flash · virhe (ei yhteyttä)',
+        parts: ['16.11.2026 klo 18.00', 'Tiivistä', 'malli glm-5.3-flash', 'virhe (ei yhteyttä)'],
+        instruction: 'Tiivistä tämä kappale.',
+        quoted: '”Tiivistä tämä kappale.”',
+        read: null,
+        tried: null
+      }
+    ]);
+    // At most `limit` rows; an old file without a log has none
+    const many = build(Array.from({ length: 14 }, (_, i) => request({ runId: `m${i}` }, at(10, i))));
+    expect(recentRequests(many).rows).toHaveLength(10);
+    expect(recentRequests(many).total).toBe(14);
+    expect(recentRequests(many, { limit: 3 }).rows.map(row => row.head.slice(0, 20))).toEqual(['16.11.2026 klo 10.13', '16.11.2026 klo 10.12', '16.11.2026 klo 10.11']);
+    expect(recentRequests(undefined)).toEqual({ total: 0, rows: [] });
+  });
+
+  // The lead's close of the P10 follow-up, review A-03: an instruction that quotes a sentence ended in two marks in the
+  // list; the export prints it unchanged
+  test('recentRequests: marks inside an instruction become the inner ones (’…’) in the list, never in the export', () => {
+    const ask = 'Lyhennä virke ”Pekka ei tiennyt, mitä sanoa.”';
+    const log = build([request({ runId: 'q1', instruction: ask }, at(20, 0))]);
+    const [row] = recentRequests(log).rows;
+    expect(row.instruction).toBe(ask);
+    expect(row.quoted).toBe('”Lyhennä virke ’Pekka ei tiennyt, mitä sanoa.’”');
+    expect(exportText(log)).toContain(`    ohje: ”${ask}”`);
+    expect(recentRequests(build([request({ runId: 'q2', instruction: '' }, at(20, 1))])).rows[0].quoted).toBe('');
+  });
+
+  // The lead's close, review C-08: a question that took the bad_request fallback and was answered is logged as answered
+  test('a question whose first round failed with bad_request and whose resend answered ends as valmis', () => {
+    const first = assistant({ outcome: 'error', reason: 'bad_request', stopReason: 'error' }, at(21, 0));
+    const second = assistant({ reads: ['luku 2'] }, at(21, 1));
+    const log = appendRow(build([first, second]), runEndRow({ runId: 'assistant-t9', outcome: 'ok' }), at(21, 2));
+    const [row] = recentRequests(log).rows;
+    expect(row.parts[3]).toBe('valmis');
+    expect(row.read).toBe('Liminal Engine luki: luku 2');
+    expect(exportText(log)).not.toContain('palvelin hylkäsi pyynnön');
   });
 });

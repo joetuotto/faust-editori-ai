@@ -25,13 +25,63 @@ const FOLD_ROWS = 500;
 const OUTCOMES = ['ok', 'no_suggestion', 'cancelled', 'error'];
 
 // What Liminal Engine read with its tools (long-manuscript stage P10): each read is a line of the request row,
-// `Liminal Engine luki: luku 7` (contract section 3). A row keeps at most this many, each this long at most
+// `Liminal Engine luki: luku 7` (contract section 3), and what it could not read (`tried`, the P10 follow-up)
+// `Liminal Engine yritti lukea: luku 3 (Ei tekoälylle)`. A row keeps at most this many of each, each this long at most
 const MAX_READS = 60;
 const MAX_READ_TEXT = 200;
 const READ_LEAD = 'luki: ';
+const TRIED_LEAD = 'yritti lukea: ';
 const readsOf = (value) => (Array.isArray(value)
   ? value.filter(item => typeof item === 'string' && item.trim() !== '').map(item => (item.length > MAX_READ_TEXT ? item.slice(0, MAX_READ_TEXT) + '…' : item))
   : []);
+/**
+ * The reason of a request row as the author reads it (the P10 follow-up; rule B.14 of the menu spec: a stored value
+ * is never shown as it is): the request layer's error codes (utils/aiRequest.js classifyAIError, the main process's
+ * coded errors, aiClient.js), the reasons an edit gave no suggestion (aiClient.js judgeEdit) and the end of a question
+ * of Liminal Engine with its tools (assistantTools.js loopOutcome). Short words, lower case: they stand in brackets
+ * after `virhe` or `ei ehdotusta`. An unknown code is shown without its underscores.
+ */
+const REASON_LABELS = Object.freeze({
+  // A request that failed
+  no_key: 'API-avain puuttuu',
+  auth: 'API-avain hylättiin',
+  no_model: 'mallia ei ole valittu',
+  model_not_found: 'mallia ei löytynyt',
+  ai_off: 'Tekoäly pois -asetus päällä',
+  protected: 'Ei tekoälylle -tekstiä, ei lähetetty',
+  busy: 'liian monta pyyntöä yhtä aikaa',
+  invalid_request: 'virheellinen pyyntö',
+  duplicate_id: 'virheellinen pyyntö',
+  no_bridge: 'ei FAUST-sovelluksessa',
+  unreachable: 'ei yhteyttä',
+  timeout: 'malli ei vastannut ajoissa',
+  stream_error: 'yhteys katkesi kesken vastauksen',
+  too_long: 'pyyntö liian pitkä',
+  system_rejected: 'malli hylkäsi järjestelmäviestin',
+  bad_request: 'palvelin hylkäsi pyynnön',
+  rate_limit: 'pyyntöjä rajoitettu',
+  overloaded: 'palvelin ei vastannut',
+  unknown: 'tuntematon syy',
+  // A question of Liminal Engine with its tools that used all its rounds
+  round_cap: 'kierrosraja täyttyi',
+  // An edit that gave no suggestion
+  error: 'pyyntö epäonnistui',
+  cancelled: 'pysäytetty',
+  refusal: 'malli kieltäytyi',
+  reasoning_exhausted: 'päättely käytti vastausrajan',
+  max_tokens: 'vastausraja täyttyi',
+  stop_reason: 'vastaus päättyi odottamatta',
+  empty: 'tyhjä vastaus',
+  missing_tag: 'vastaus ei ollut muokattu teksti',
+  prompt_truncated: 'malli ei nähnyt koko kehotetta'
+});
+
+/** A row's reason in words (REASON_LABELS); null for no reason. */
+function reasonLabel(code) {
+  if (typeof code !== 'string' || code.trim() === '') return null;
+  return own(REASON_LABELS, code) ? REASON_LABELS[code] : code.replace(/_/g, ' ').trim();
+}
+
 const DECISIONS = ['accepted', 'rejected', 'accept_undone'];
 const DECISION_LABELS = { accepted: 'Hyväksytty', rejected: 'Hylätty', accept_undone: 'Hyväksyntä kumottu' };
 const REDO_LABEL = 'Hyväksytty (tehty uudelleen)';
@@ -150,12 +200,14 @@ function requestRow(fields, nowIso, id) {
   let contextUsed = numberOrNull(f.contextUsed);
   if (contextUsed === null && tokensIn !== null && numberOrNull(f.window) > 0) contextUsed = tokensIn / f.window;
   if (contextUsed !== null) contextUsed = Math.round(Math.min(1, Math.max(0, contextUsed)) * 100) / 100;
-  // Only a request that carried what Liminal Engine read has the field (stage P10)
+  // Only a request that carried what Liminal Engine read (or could not read) has the field (stage P10)
   const reads = readsOf(f.reads).slice(0, MAX_READS);
+  const tried = readsOf(f.tried).slice(0, MAX_READS);
 
   return {
     ...(f.aside === true ? { aside: true } : null),
     ...(reads.length > 0 ? { reads } : null),
+    ...(tried.length > 0 ? { tried } : null),
     id: textOrNull(id) || nextRowId(at),
     at,
     kind: 'request',
@@ -356,10 +408,12 @@ function mergeRequestRows(older, newer) {
   const usedNewer = numberOrNull(newer.contextUsed);
   // The reads of a question's rounds stay together, in the order they were sent (stage P10)
   const reads = [...readsOf(older.reads), ...readsOf(newer.reads)].slice(0, MAX_READS);
+  const tried = [...readsOf(older.tried), ...readsOf(newer.tried)].slice(0, MAX_READS);
 
   return {
     ...older,
     ...(reads.length > 0 ? { reads } : null),
+    ...(tried.length > 0 ? { tried } : null),
     at: from.at,
     outcome: from.outcome,
     reason: from.reason,
@@ -475,12 +529,22 @@ function summarize(log) {
 // The text the author saves
 // ---------------------------------------------------------------------------
 
+// The outcome in words, the reason in brackets in words too (the P10 follow-up: `virhe (round_cap)` showed the code)
 function outcomeText(row) {
   if (row.outcome === 'ok') return 'valmis';
   if (row.outcome === 'cancelled') return 'pysäytetty';
   const word = row.outcome === 'no_suggestion' ? 'ei ehdotusta' : 'virhe';
-  return row.reason ? `${word} (${row.reason})` : word;
+  const reason = reasonLabel(row.reason);
+  return reason ? `${word} (${reason})` : word;
 }
+
+// Who read: the row's action label (Liminal Engine)
+const readerOf = (row) => row.actionLabel || 'Liminal Engine';
+
+// The author's instruction in quotation marks in the app's list; marks inside it become the inner ones of Finnish (’…’),
+// so that an instruction that quotes a sentence does not end in two marks (the lead's close of the P10 follow-up,
+// review A-03). The export prints the instruction unchanged, as it always has
+const quotedInstruction = (text) => `”${String(text).replace(/[”“"]/g, '’')}”`;
 
 function requestLines(row) {
   const parts = [fiDateTime(row.at), 'Pyyntö', row.actionLabel || row.action || 'tekoälypyyntö'];
@@ -499,9 +563,47 @@ function requestLines(row) {
 
   const lines = [parts.join(' · ')];
   if (row.instruction) lines.push(`    ohje: ”${row.instruction}”`);
-  // Liminal Engine luki: luku 7 (stage P10), one line for each read
-  for (const read of readsOf(row.reads)) lines.push(`    ${row.actionLabel || 'Liminal Engine'} ${READ_LEAD}${read}`);
+  // Liminal Engine luki: luku 7 (stage P10), one line for each read; then what it could not read
+  for (const read of readsOf(row.reads)) lines.push(`    ${readerOf(row)} ${READ_LEAD}${read}`);
+  for (const read of readsOf(row.tried)) lines.push(`    ${readerOf(row)} ${TRIED_LEAD}${read}`);
   return lines;
+}
+
+/**
+ * The newest request rows as Projektin asetukset ▸ Tekoälyn käyttö lists them (the P10 follow-up, P-4: what Liminal
+ * Engine read is shown in the app, not only in the export), newest first: a head line in the words of the export
+ * (time, what, model, outcome, the number of requests), the author's instruction, and what the request read
+ * and could not read, each as one line (`Liminal Engine luki: haku ”x” · luku 2`).
+ * @param {object} log
+ * @param {{limit?: number}} [options] limit: how many rows at most (10)
+ * @returns {{ total: number, rows: Array<{ id: string, head: string, parts: string[], instruction: string,
+ *   quoted: string, read: string|null, tried: string|null }> }} total: the request rows the log holds (the archive not
+ *   counted); parts: the head's parts (the list keeps each whole on a line: a model's name broke at its hyphen, review
+ *   A-05); quoted: the instruction in quotation marks (quotedInstruction), empty without one
+ */
+function recentRequests(log, options) {
+  const limit = isPlainObject(options) && Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 10;
+  const requests = normalizeLog(log).rows.filter(row => row.kind === 'request');
+  const rows = requests.slice(-limit).reverse().map((row) => {
+    // The export's head without the word Pyyntö (the list holds requests only), the tokens and the context's share:
+    // the line stays short in the dialog
+    const parts = [fiDateTime(row.at), row.actionLabel || row.action || 'tekoälypyyntö'];
+    if (row.model) parts.push(`malli ${modelLabel(row.model)}`);
+    parts.push(outcomeText(row));
+    if (amount(row.requests) > 1) parts.push(`${amount(row.requests)} pyyntöä`);
+    const read = readsOf(row.reads);
+    const tried = readsOf(row.tried);
+    return {
+      id: textOf(row.id),
+      head: parts.join(' · '),
+      parts,
+      instruction: textOf(row.instruction),
+      quoted: row.instruction ? quotedInstruction(row.instruction) : '',
+      read: read.length > 0 ? `${readerOf(row)} ${READ_LEAD}${read.join(' · ')}` : null,
+      tried: tried.length > 0 ? `${readerOf(row)} ${TRIED_LEAD}${tried.join(' · ')}` : null
+    };
+  });
+  return { total: requests.length, rows };
 }
 
 function decisionLines(row, titleOf) {
@@ -583,7 +685,7 @@ function exportText(log, options) {
 }
 
 module.exports = {
-  MAX_ROWS, MAX_TEXT, MAX_READS, SOURCES, SOURCE_LABELS,
+  MAX_ROWS, MAX_TEXT, MAX_READS, SOURCES, SOURCE_LABELS, REASON_LABELS,
   createLog, normalizeLog, appendRow, requestRow, decisionRow, runEndRow,
-  summarize, exportText
+  summarize, exportText, reasonLabel, recentRequests
 };

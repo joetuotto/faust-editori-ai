@@ -41,12 +41,14 @@ describe('only Liminal Engine sends tools', () => {
 
   test('the panel decides by the model\'s setting and the role, and without tools sends as before', () => {
     expect(panel).toContain('const allowed = toolsSettingOn(config || client.configSnapshot(), model);');
-    expect(panel).toContain('const mode = toolsFor({ allowed, role, asking, hasSelection, change });');
+    expect(panel).toContain('const mode = toolsFor({ allowed, role, asking, hasSelection, change, blocked });');
+    // In a chapter marked Ei tekoälylle no ehdota_muutos goes (P10 follow-up, review A-08): toolPlan reads the mark
+    expect(panel).toContain('const blocked = !!(ask && ask.blocked === true);');
     expect(panel).toContain("if (!mode.on) return { ...mode, definitions: null, room: 0, reserve: 0, rules: NONE, textRule: null, upTo: null };");
     expect(panel).toContain("tools: plan.on ? { rules: plan.rules, textRule: plan.textRule, reserve: plan.reserve } : null");
     // A request for text reads only the chapter it is asked in and the ones before it (fix round 1, C-01)
     expect(panel).toContain('const upTo = mode.text ? chapterId : null;');
-    expect(panel).toContain('rules: toolRules(project, { write: mode.write, upTo }), textRule: toolTextRule(mode)');
+    expect(panel).toContain('rules: toolRules(project, { write: mode.write, upTo, blocked }), textRule: toolTextRule(mode)');
     expect(panel).toContain('const plan = toolPlan(ai, aiConfig, start.role, asking, start.tokens, projectRef.current, chapterId, !!start.target, {\n        question, text: textNow(), names, blocked: isChapterBlocked(projectRef.current, chapterId)\n      });');
     expect(panel).toContain('upTo: plan.upTo,');
     expect(panel).toContain('if (plan.on) {\n        await askWithTools({ ai, start, question, prepared, plan, holder, answerTurn, finish });\n        return;\n      }');
@@ -58,7 +60,7 @@ describe('only Liminal Engine sends tools', () => {
     expect(panel).toContain('const loop = await runToolLoop({');
     expect(panel).toContain('isCancelled: () => holder.cancelled || !aliveRef.current,');
     expect(panel).toContain('holder.handle = handle;\n        if (holder.cancelled) handle.cancel();');
-    expect(panel).toContain('meta: { action: ASSISTANT.ACTION, actionLabel: ASSISTANT.ACTION_LABEL, instruction: question, chapterId, runId, reads: info.reads }');
+    expect(panel).toContain('meta: { action: ASSISTANT.ACTION, actionLabel: ASSISTANT.ACTION_LABEL, instruction: question, chapterId, runId, reads: info.reads, tried: info.tried }');
     expect(panel).toContain('thinking: ASSISTANT.THINKING,\n          onText');
     expect(panel).toContain('run: (use, info) => runTool(use.name, use.input, {');
     expect(panel).toContain('guard: guardFor(projectRef.current),');
@@ -69,8 +71,10 @@ describe('only Liminal Engine sends tools', () => {
     expect(panel).toContain('stopped: halted,\n      send:');
     expect(panel).toContain('        stopped: halted,\n        guard:');
     expect(panel.match(/if \(running\.halt\) running\.halt\(\);/g)).toHaveLength(2);
-    // The usage row ends with the question's own outcome (A-03); the answer of a text request is its last round (C-01)
-    expect(panel).toContain("if (end.outcome !== 'ok') ai.endRun({ runId, ...end });");
+    // The usage row ends with the question's own outcome (A-03), an answered one too (verify round 2, new problem 1: the
+    // bad_request fallback was logged as an error); the answer of a text request is its last round (C-01)
+    expect(panel).toContain('ai.endRun({ runId, ...loopOutcome(loop) });');
+    expect(panel).not.toContain("if (end.outcome !== 'ok')");
     expect(panel).toContain('finish(answerFromLoop(loop, (result) => answerFromResult(result, holder.streamed), { lastOnly }));');
     // A name in the ledger is matched as mentions are (C-09)
     expect(panel).toContain('mentionTable: () => getLemmaCache().table(),');
@@ -100,7 +104,14 @@ describe('the setting, the row and Näytä kehote', () => {
   test('Mallin asetukset has the checkbox per model, saved as the model\'s tools field, with the trial\'s hint', () => {
     expect(settings).toContain("checked: stored.tools === true,");
     expect(settings).toContain("onChange: (ev) => save(id, 'tools', ev.target.checked)");
-    expect(settings).toContain('TOOLS_TEXT.setting, e(\'span\', { className: \'faust-check__hint\' }, settingHintFor(id))');
+    expect(settings).toContain('TOOLS_TEXT.setting, e(\'span\', { className: \'faust-check__hint\' }, toolsReason(id) || settingHintFor(id))');
+    // A model Liminal Engine never asks, and the one the trial found unusable: disabled, with the reason (review A-06)
+    expect(settings).toContain("const liminal = new Set(['analysis', 'prose'].map(role => textOf(client.modelFor(role, resolved))).filter(Boolean));");
+    // The reason comes from the pure module (assistantTools.test.js toolsSettingReason); a box that is on stays enabled,
+    // so that it can be turned off (review C-07)
+    expect(settings).toContain('const toolsReason = (id) => toolsSettingReason(id, liminal);');
+    expect(settings).toContain('disabled: !!toolsReason(id) && stored.tools !== true,');
+    expect(settings).toContain("title: toolsReason(id) || TOOLS_TEXT.settingTip");
     expect(settings).toContain("e('div', { className: 'faust-field__hint' }, TOOLS_TEXT.settingHint)");
     expect(read('utils/appSettings.js')).toContain("if (own(patch, 'tools')) {");
   });
@@ -124,7 +135,25 @@ describe('the setting, the row and Näytä kehote', () => {
   test('under an answer, a muted line of what it read and whether it proposed a change', () => {
     expect(panel).toContain("return e('div', { className: 'faust-field__hint faust-assistant__reads' },");
     expect(panel).toContain('reads.length > 0 && e(\'div\', null, TOOLS_TEXT.readLine(reads)),');
+    // What it could not read, on its own line (review C-06)
+    expect(panel).toContain('tried.length > 0 && e(\'div\', null, TOOLS_TEXT.triedLine(tried)),');
+    expect(panel).toContain('show({ text: holder.streamed, reads: state.reads, tried: state.tried, suggested: state.suggested });');
     expect(read('styles/faust-components.css')).toContain('.faust-assistant__reads { margin-top: var(--sp-1); overflow-wrap: anywhere; }');
+  });
+});
+
+// The P10 follow-up, P-4: the read lines where the author reads the usage log in the app
+describe('Projektin asetukset ▸ Tekoälyn käyttö lists the newest requests with what Liminal Engine read', () => {
+  test('a closed disclosure under the counts, from usageLog.recentRequests, with the read and tried lines', () => {
+    const section = read('src/components/AiUsageLogSection.js');
+    expect(section).toContain("import { normalizeLog, summarize, exportText, recentRequests } from '../services/ai/usageLog.js';");
+    expect(section).toContain('const recent = recentRequests(data, { limit: RECENT_ROWS });');
+    expect(section).toContain("recent.rows.length > 0 && e('details', { className: 'faust-disclosure faust-usage-recent' },");
+    expect(section).toContain("item.read && e('div', { className: 'faust-field__hint faust-usage-recent__reads', title: item.read }, item.read),");
+    expect(section).toContain("item.tried && e('div', { className: 'faust-field__hint faust-usage-recent__reads', title: item.tried }, item.tried)");
+    expect(section).not.toContain("e('details', { className: 'faust-disclosure faust-usage-recent', open");
+    const css = read('styles/faust-components.css');
+    expect(css).toContain('.faust-usage-recent__ask, .faust-usage-recent__reads { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }');
   });
 });
 

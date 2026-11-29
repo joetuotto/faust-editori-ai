@@ -58,6 +58,15 @@ const FAILED_PREFIX = 'Tekoälypyyntö epäonnistui: ';
 // a result says `sent: false`, and its row carries no reads of Liminal Engine (stage P10 fix round 1, A-02)
 const UNSENT_CODES = Object.freeze(['invalid_request', 'ai_off', 'protected', 'duplicate_id', 'busy', 'no_key', 'no_model', 'no_bridge']);
 const leftMachine = (main) => !(isPlainObject(main) && main.ok !== true && isPlainObject(main.error) && UNSENT_CODES.includes(main.error.code));
+// The code of a request that left but never arrived: the gateway was not reached (no connection). Such a result says
+// `delivered: false`, and what it carried of Liminal Engine's reads does not count as read (the P10 follow-up; verify
+// round 1, new problem 4). Every other failure arrived, and its reads are logged: a timeout came after the request
+// was sent (the SDK's waits for the headers, which the gateway sends with the first token, and for the first event,
+// and the silence in the middle of a stream whose text is kept: review C-02 of the follow-up), and a request the
+// gateway or the provider refused (bad_request, rate_limit, auth …) was in its hands. The log says what of the
+// manuscript went out, so a request that may have been read is logged as read
+const LOST_CODES = Object.freeze(['unreachable']);
+const reachedModel = (main) => leftMachine(main) && !(isPlainObject(main) && main.ok !== true && isPlainObject(main.error) && LOST_CODES.includes(main.error.code));
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -321,16 +330,6 @@ function createAIClient(deps = {}) {
       headroom: isFiniteNumber(stored.headroom) ? stored.headroom : fromDefaults('headroom'),
       systemAsUser: typeof stored.systemAsUser === 'boolean' ? stored.systemAsUser : false
     };
-  }
-
-  /**
-   * May Liminal Engine read the manuscript with its tools when it asks this model? The model's own setting
-   * `Saa lukea käsikirjoitusta työkaluilla` (long-manuscript stage P10), off unless stored as true.
-   */
-  function toolsAllowed(model, cfg = config) {
-    const all = cfg && isPlainObject(cfg.modelSettings) ? cfg.modelSettings : {};
-    const id = textOf(model);
-    return id !== '' && own(all, id) && isPlainObject(all[id]) && all[id].tools === true;
   }
 
   function storedCalibration(model) {
@@ -672,11 +671,13 @@ function createAIClient(deps = {}) {
         result = isPlainObject(main)
           ? shape(main, { streamed, model, provider, maxTokens })
           : failed('unknown', `${FAILED_PREFIX}sovellus ei palauttanut vastausta.`, { streamed, model, provider, maxTokens });
-        // Did it leave the machine? Read from main's own answer, before a stop turns it into a cancelled one
+        // Did it leave the machine, and did it reach the model? Read from main's own answer, before a stop turns it
+        // into a cancelled one
         result.sent = leftMachine(main);
+        result.delivered = reachedModel(main);
       } catch (error) {
         const detail = textOf(error && error.message) || 'tuntematon virhe';
-        result = { ...failed('unknown', FAILED_PREFIX + detail, { model, provider, maxTokens }), text: streamed, sent: true };
+        result = { ...failed('unknown', FAILED_PREFIX + detail, { model, provider, maxTokens }), text: streamed, sent: true, delivered: true };
       }
       open = false;
       state.sendId = null;
@@ -700,8 +701,9 @@ function createAIClient(deps = {}) {
       return logMeta;
     }
 
-    // Did any send of this request leave the machine (a stop before the first one: none did)?
+    // Did any send of this request leave the machine (a stop before the first one: none did), and reach the model?
     const anySent = (sendResults) => sendResults.some(sent => sent.sent !== false);
+    const anyDelivered = (sendResults) => sendResults.some(sent => sent.sent !== false && sent.delivered !== false);
 
     // The usage row of this request: one row, also when it was sent twice
     function deliverRow(result, verdict, sendResults, windowTokens) {
@@ -745,9 +747,12 @@ function createAIClient(deps = {}) {
         contextUsed: isPositive(lastIn) && isPositive(windowTokens) ? lastIn / windowTokens : null,
         promptChars: promptChars * sendResults.length,
         sawThinking: sendResults.some(sent => sent.sawThinking),
-        // What Liminal Engine read for this request with its tools (stage P10): `Liminal Engine luki: luku 7`; only when
-        // the request left, so that what never reached the model is not logged as read (fix round 1, A-02)
-        reads: Array.isArray(meta.reads) && anySent(sendResults) ? meta.reads : undefined
+        // What Liminal Engine read for this request with its tools (stage P10): `Liminal Engine luki: luku 7`, and what
+        // it could not read (`Liminal Engine yritti lukea: luku 3 (Ei tekoälylle)`); only when the request arrived, so
+        // that what never did is not logged (fix round 1, A-02; the P10 follow-up: not after unreachable either, but
+        // after a timeout or a refusal of the gateway, which had the request: review C-02 of the follow-up)
+        reads: Array.isArray(meta.reads) && anyDelivered(sendResults) ? meta.reads : undefined,
+        tried: Array.isArray(meta.tried) && anyDelivered(sendResults) ? meta.tried : undefined
       }, new Date(now()).toISOString());
 
       try {
@@ -761,8 +766,9 @@ function createAIClient(deps = {}) {
     function finish(result, sendResults, windowTokens) {
       const verdict = edit ? judge(result) : null;
       const logId = deliverRow(result, verdict, sendResults, windowTokens);
-      // sent: whether the request left the machine (stage P10: Liminal Engine's reads count only when it did)
-      const complete = { ...result, sent: anySent(sendResults), logId, logMeta: logMetaFor(result, logId) };
+      // sent: whether the request left the machine; delivered: whether it arrived, at the gateway and on to the model
+      // (stage P10: Liminal Engine's reads count only when it did; LOST_CODES)
+      const complete = { ...result, sent: anySent(sendResults), delivered: anyDelivered(sendResults), logId, logMeta: logMetaFor(result, logId) };
       return verdict ? { ...complete, ...verdict } : complete;
     }
 
@@ -862,7 +868,6 @@ function createAIClient(deps = {}) {
     configSnapshot,
     modelFor,
     modelSettings,
-    toolsAllowed,
     charsPerToken,
     budgetFor,
     listModels,

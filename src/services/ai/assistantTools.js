@@ -3,7 +3,8 @@
  *
  * When the model's setting `Saa lukea käsikirjoitusta työkaluilla` is on, Liminal Engine's question goes with five
  * tools in the request's `tools` field: four that read (hae_kasikirjoituksesta, lue_luku, lue_kohde, lue_kirjaukset)
- * and one that proposes (ehdota_muutos, never in Kysyvä tila). The model answers with tool_use blocks; the renderer
+ * and one that proposes (ehdota_muutos, never in Kysyvä tila nor in a chapter marked Ei tekoälylle). The model answers
+ * with tool_use blocks; the renderer
  * runs each tool here and sends the results back in the next round, at most MAX_ROUNDS requests per question. This
  * module holds what needs no React: the definitions (same order, same text every time, so that a prompt cache keeps
  * its prefix), the rule of the system text, runTool, the loop, and the words of the panel, the row and the setting.
@@ -20,12 +21,18 @@
  *
  * Model-facing text is plain Finnish lines with plain digits (the offsets are what lue_kohde takes back).
  * Pure functions and one async loop with its sending injected (test/services/assistantTools.test.js).
+ *
+ * The P10 follow-up: a search of several words finds passages where the words stand near each other (lemmaSearch.js
+ * searchNear), not the phrase only; what a tool could not read (Ei tekoälylle, after the open chapter, not found) is a
+ * `tried` label, never a `read` one, so the log and the panel never say it was read (review C-06); a request that did
+ * not reach the model (refused before it left, or the gateway unreachable on the way) carries no reads; a timeout or a
+ * refusal of the gateway does (it had the request: review C-02 of the follow-up).
  */
 
 const { formatCount } = require('../format.fi.js');
 const { chaptersInOrder, stripTodos } = require('./contextBuilder.js');
 const { confirmedEntries, formatEntryLine, nameMentioned } = require('../story/ledger.js');
-const { searchWord, searchAllForms } = require('../language/lemmaSearch.js');
+const { LEMMA_SEARCH, searchWord, searchAllForms, searchParts, searchNear } = require('../language/lemmaSearch.js');
 const { todoRanges } = require('../../editor/termMatch.js');
 const { locateQuote } = require('../../editor/locateQuote.js');
 const { protectedChapters, buildGuardIndex, findProtected } = require('../../../utils/noAIGuard.js');
@@ -45,9 +52,12 @@ const ASSISTANT_TOOLS = Object.freeze({
   // lue_kohde: a span at most this long; a quote's span starts about this far before it, at a paragraph's start
   SPAN_CHARS: 3000,
   SPAN_BEFORE: 1000,
-  // hae_kasikirjoituksesta: the hits listed, and the characters on each side of a hit
+  // hae_kasikirjoituksesta: the hits listed, and the characters on each side of a hit (of a passage of several words)
   SEARCH_HITS: 20,
   SNIPPET_RADIUS: 70,
+  NEAR_RADIUS: 50,
+  // A search of several words: they stand within this many words (lemmaSearch.js searchNear)
+  NEAR_WORDS: LEMMA_SEARCH.NEAR_WORDS,
   // A quote in a read's label, and the chapter list of the system rule
   QUOTE_LABEL_CHARS: 40,
   CHAPTER_LIST_CHARS: 3000,
@@ -92,11 +102,14 @@ const andList = (items) => (items.length <= 1 ? items.join('') : `${items.slice(
 const TOOLS_TEXT = Object.freeze({
   // Tietopaneeli ▸ Tekoäly ▸ Mallin asetukset
   setting: 'Saa lukea käsikirjoitusta työkaluilla',
-  settingTip: 'Liminal Engine voi hakea ja lukea lukuja itse, kun vastaus ei ole lähetetyssä aineistossa. Ei tekoälylle -merkittyjä lukuja se ei voi lukea. Jokainen luku näkyy tekoälyn käyttölokissa.',
+  // The room the results take from the context (review A-07): a long book sends fewer summaries and entries up front
+  settingTip: 'Liminal Engine voi hakea ja lukea lukuja itse, kun vastaus ei ole lähetetyssä aineistossa. Ei tekoälylle -merkittyjä lukuja se ei voi lukea. Jokainen luku näkyy tekoälyn käyttölokissa. Työkalujen tuloksille varataan osa kehotteen tilasta, joten pitkästä kirjasta lähetetään valmiiksi vähemmän tiivistelmiä ja kirjauksia.',
   settingSupported: 'Mallikokeessa tämä malli tuki työkaluja.',
   settingUntried: 'Tätä mallia ei ole kokeiltu työkaluilla.',
   settingUnusable: 'Tämä malli ei ole käytettävissä: se ei vastannut mallikokeessa lainkaan.',
-  settingHint: `Saa lukea käsikirjoitusta työkaluilla: Liminal Engine voi hakea ja lukea lukuja itse. Mallikokeessa työkaluja tukivat ${andList(TRIAL_MODELS.supported)}. Malli ${TRIAL_MODELS.unusable[0]} ei ole käytettävissä: se ei vastannut mallikokeessa lainkaan.`,
+  // The checkbox of a model Liminal Engine never asks (review A-06): disabled with this reason
+  settingNotUsed: 'Liminal Engine ei käytä tätä mallia: se vastaa Analyysi-roolin mallilla ja kirjoittaa tekstipyynnöt Proosa-roolin mallilla.',
+  settingHint: `Saa lukea käsikirjoitusta työkaluilla: Liminal Engine voi hakea ja lukea lukuja itse. Työkalujen tuloksille varataan osa kehotteen tilasta, joten pitkästä kirjasta lähetetään valmiiksi vähemmän tiivistelmiä ja kirjauksia. Mallikokeessa työkaluja tukivat ${andList(TRIAL_MODELS.supported)}. Malli ${TRIAL_MODELS.unusable[0]} ei ole käytettävissä: se ei vastannut mallikokeessa lainkaan.`,
   // Mitä malli näkee, under Liminal Engine's row: one short line (in a low window one line at most, so that the choice
   // under the field stays in view: fix round 1, A-04), the rest in its title
   rowOn: 'Työkalut päällä: Liminal Engine voi lukea lukuja itse.',
@@ -104,14 +117,18 @@ const TOOLS_TEXT = Object.freeze({
   rowOnText: 'Työkalut päällä: Liminal Engine voi lukea avoimen luvun ja sitä edeltävät luvut.',
   // A request for text that quotes a passage of the open chapter to change it (fix round 2, A-05)
   rowOnChange: 'Työkalut päällä: Liminal Engine ehdottaa muutosta lainaamaasi kohtaan.',
+  // The open chapter is marked Ei tekoälylle (review A-08): no ehdota_muutos, and nothing of that chapter is read
+  rowOnBlocked: 'Työkalut päällä: Liminal Engine voi lukea muita lukuja, mutta ei tätä lukua.',
+  rowOnBlockedText: 'Työkalut päällä: Liminal Engine voi lukea avointa lukua edeltävät luvut.',
   rowTip: `Enintään ${ASSISTANT_TOOLS.MAX_ROUNDS} kierrosta kysymystä kohden. Ei tekoälylle -merkittyjä lukuja se ei voi lukea. Mitä se luki, näkyy vastauksen alla ja tekoälyn käyttölokissa.`,
   rowTipWrite: 'Muutoksen avoimeen lukuun se ehdottaa tekstiin ehdotuksena, jonka hyväksyt tai hylkäät.',
   rowTipText: 'Tekstipyynnössä se ei lue avoimen luvun jälkeisiä lukuja, koska luonnos kirjoitetaan tietäen vain aiemmat luvut.',
   rowTipChange: 'Kysymys lainaa avoimen luvun kohdan ja pyytää muuttamaan sitä, joten muutos tulee kohdan päälle ehdotuksena, jonka hyväksyt tai hylkäät, eikä luonnoksena kohdistimeen.',
   rowTipAsking: 'Kysyvässä tilassa se ei ehdota muutoksia tekstiin.',
-  // Näytä kehote
+  rowTipBlocked: 'Avoin luku on merkitty Ei tekoälylle: sitä se ei lue, eikä se ehdota siihen muutoksia.',
+  // Näytä kehote (review C-08: the author is not told a field's name of the API)
   promptToolsLabel: 'Työkalut',
-  promptToolsHint: 'Lähetetään pyynnön tools-kentässä, ei järjestelmäviestissä. Sama luettelo jokaisessa kysymyksessä.',
+  promptToolsHint: 'Lähetetään omana kenttänään, ei järjestelmäviestissä. Sama luettelo jokaisessa kysymyksessä.',
   promptChoiceHint: 'Tämän kysymyksen ensimmäinen kierros pyytää mallia käyttämään työkalua ehdota_muutos, koska kysymys lainaa avoimen luvun kohdan ja pyytää muuttamaan sitä.',
   promptRoundsLabel: 'Edellisen kysymyksen kierrokset',
   promptRoundsHint: 'Mitä Liminal Engine luki kullakin kierroksella. Lukujen teksti lähti mallille seuraavan kierroksen pyynnössä.',
@@ -119,32 +136,63 @@ const TOOLS_TEXT = Object.freeze({
   roundAnswered: 'vastasi',
   roundStopped: 'pysäytetty',
   roundFailed: 'epäonnistui',
+  // The first round that asked for ehdota_muutos and the server did not take it (fix round 2's fallback)
+  roundRefusedChoice: 'palvelin ei hyväksynyt pyyntöä käyttää työkalua ehdota_muutos; kierros lähetettiin uudelleen ilman sitä',
   roundCapped: 'pyysi vielä lukemaan, mutta kierrosraja täyttyi',
   roundRead: (labels) => `luki ${labels.join(' · ')}`,
+  roundTried: (labels) => `yritti lukea ${labels.join(' · ')}`,
+  // A round that called tools whose results never reached the model (verify round 1, new problem 1: it read `vastasi`)
+  // No brackets around the labels: a label may end in its own (Ei tekoälylle) (the lead's close, review A-04)
+  roundHeld: (labels) => `pyysi lukemaan ${labels.join(' · ')}, mutta tulosta ei lähetetty mallille`,
+  roundNothingRead: 'pyysi työkalua, mutta mitään ei luettu',
+  roundEndedFirst: 'pyysi lukemaan, mutta kysymys päättyi ennen lukemista',
   roundSuggested: 'ehdotti muutosta',
   // Under an answer in the panel (muted)
   readLine: (labels) => `Luki: ${labels.join(' · ')}`,
+  triedLine: (labels) => `Yritti lukea: ${labels.join(' · ')}`,
   suggestedLine: (n) => (n === 1
     ? 'Ehdotti muutosta tekstiin: hyväksy tai hylkää se tekstissä.'
     : `Ehdotti ${formatCount(n)} muutosta tekstiin: hyväksy tai hylkää ne tekstissä.`),
   capNote: 'kierrosraja täyttyi',
-  capNotice: `Liminal Engine luki käsikirjoitusta ${ASSISTANT_TOOLS.MAX_ROUNDS} kierrosta eikä ehtinyt vastata. Kysy rajatummin, esimerkiksi yhdestä luvusta.`,
-  capWithText: `Liminal Engine käytti kaikki ${ASSISTANT_TOOLS.MAX_ROUNDS} kierrosta: vastaus voi olla kesken.`
+  capNotice: `Liminal Engine luki käsikirjoitusta ${ASSISTANT_TOOLS.MAX_ROUNDS} kierrosta eikä ehtinyt vastata. Kysy rajatummin, esimerkiksi yhdestä luvusta.`
 });
 
-// Read labels: the usage log writes each as `Liminal Engine luki: <label>` (contract section 3)
+// Read labels: the usage log writes a read as `Liminal Engine luki: <label>` (contract section 3). What a tool could not
+// read is a `tried` label (review C-06: `luki: luku 3 (Ei tekoälylle, ei luettu)` said it was read), written as
+// `Liminal Engine yritti lukea: <label>`
 const READ_LABELS = Object.freeze({
   chapter: (n) => `luku ${n}`,
   span: (n, quote) => `luku ${n}, kohta ”${quote}”`,
   range: (n, from, to) => `luku ${n}, merkit ${formatCount(from)}–${formatCount(to)}`,
   search: (term) => `haku ”${term}”`,
+  // A search in quotation marks: its own marks off, so that the label has one pair (the lead's close, review A-01)
+  searchExact: (term) => `haku ”${term}” (tarkka)`,
   ledgerChapter: (n) => `kirjaukset: luku ${n}`,
   ledgerName: (name) => `kirjaukset: ”${name}”`,
-  refused: (label) => `${label} (Ei tekoälylle, ei luettu)`,
-  later: (label) => `${label} (avoimen luvun jälkeen, ei luettu)`,
+  // tried
+  refused: (label) => `${label} (Ei tekoälylle)`,
+  later: (label) => `${label} (avoimen luvun jälkeen)`,
   missing: (label) => `${label} (ei löytynyt)`,
   withheld: (label) => `${label} (ei näytetty: Ei tekoälylle -tekstiä)`
 });
+
+// What the model says after ehdota_muutos: that it proposed, never that it changed the text (the P10 follow-up)
+const PROPOSED_WORD = 'Ehdotin';
+// Bound to the proposal (the lead's close of the P10 follow-up, review C-04): in a book told in the first person these
+// verbs are ordinary words of new prose
+const NOT_CHANGED_RULE = 'Kun olet ehdottanut muutosta, älä kirjoita muutin, tiivistin, lyhensin, korjasin tai muotoilin: et muuttanut tekstiä, vaan ehdotit muutosta, ja kirjailija päättää siitä.';
+
+// How a search of one word or one quoted phrase matched, in its result's head
+const searchWay = (forms, exact) => (exact ? 'tarkka sanajono' : forms ? 'kaikki taivutusmuodot' : 'sanan alun mukaan');
+// A search wrapped whole in quotation marks (lemmaSearch.js searchParts: the exact phrase), and the phrase without them
+const QUOTED_SEARCH = /^["”“»«](.+)["”“»«]$/u;
+const exactPhrase = (term) => {
+  const found = QUOTED_SEARCH.exec(term);
+  return found ? found[1].trim() : null;
+};
+
+// How a search of several words matched, in its result's head
+const nearWay = (forms) => `${forms ? 'kaikki taivutusmuodot' : 'sanan alun mukaan'}, sanat missä tahansa järjestyksessä enintään ${ASSISTANT_TOOLS.NEAR_WORDS} sanan jaksossa`;
 
 // What the model is told (plain lines; no JSON)
 const RESULT_TEXT = Object.freeze({
@@ -167,12 +215,24 @@ const RESULT_TEXT = Object.freeze({
   spanNoQuote: (n) => `Lainausta ei löydy luvusta ${n}. Hae ensin työkalulla hae_kasikirjoituksesta tai lue luku työkalulla lue_luku.`,
   spanPastEnd: (n, length) => `Luvussa ${n} on vain ${length} merkkiä.`,
   searchNeedTerm: 'Anna haettava sana (haku).',
-  searchHead: (term, forms, total, chapters) => `Haku ”${term}” (${forms ? 'kaikki taivutusmuodot' : 'sanan alun mukaan'}): ${total} ${total === 1 ? 'osuma' : 'osumaa'} ${chapters} luvussa.`,
-  searchNone: (term, forms) => `Haku ”${term}” (${forms ? 'kaikki taivutusmuodot' : 'sanan alun mukaan'}): ei osumia.`,
+  // `way`: searchWay (a search in quotation marks is the exact phrase, not every inflected form: review C-06, A-02)
+  searchHead: (term, way, total, chapters) => `Haku ”${term}” (${way}): ${total} ${total === 1 ? 'osuma' : 'osumaa'} ${chapters} luvussa.`,
+  searchNone: (term, way) => `Haku ”${term}” (${way}): ei osumia.`,
   searchChapter: (n, title, count) => `Luku ${n}${title ? ` ”${title}”` : ''} (${count} ${count === 1 ? 'osuma' : 'osumaa'}):`,
   searchHit: (at, snippet) => `- merkki ${at}: …${snippet}…`,
   searchListed: (listed, total) => `Näytetään ${listed} ensimmäistä osumaa ${total}:stä.`,
-  searchNext: 'Lue osuman ympäristö työkalulla lue_kohde (luku ja lainaus osumasta, tai alku).',
+  // A round less when the snippet already answers (the P10 follow-up: a read of what the hit had shown cost a round)
+  searchNext: 'Jos ote ei riitä vastaukseen, lue osuman ympäristö työkalulla lue_kohde (luku ja lainaus osumasta, tai alku).',
+  // A search of several words (lemmaSearch.js searchNear)
+  nearHead: (term, forms, total, chapters) => `Haku ”${term}” (${nearWay(forms)}): ${total} ${total === 1 ? 'kohta' : 'kohtaa'} ${chapters} luvussa, lähimmät ensin.`,
+  nearHit: (n, title, at, snippet) => `- luku ${n}${title ? ` ”${title}”` : ''}, merkki ${at}: …${snippet}…`,
+  nearListed: (listed, total) => `Näytetään ${listed} lähintä kohtaa ${total}:stä.`,
+  nearNone: (term, forms) => `Haku ”${term}” (${nearWay(forms)}): ei kohtia, joissa kaikki sanat ovat näin lähellä toisiaan.`,
+  nearWords: (items) => `Sanat erikseen: ${items.join('; ')}.`,
+  nearWord: (part, total, numbers) => (total === 0
+    ? `”${part}” ei osumia`
+    : `”${part}” ${total} ${total === 1 ? 'osuma' : 'osumaa'} (${numbers.length === 1 ? 'luku' : 'luvut'} ${numbers.join(', ')})`),
+  nearRetry: 'Hae yhdellä sanalla, niin saat sen kaikki osumat, tai lue luku.',
   skipped: (numbers) => `Ei haettu eikä luettu: ${numbers.length === 1 ? 'luku' : 'luvut'} ${numbers.join(', ')} (merkitty ”Ei tekoälylle”).`,
   ledgerNeed: 'Anna luku (luvun numero) tai nimi.',
   ledgerChapterHead: (n, count) => `Jatkuvuuskirjan vahvistetut kirjaukset luvusta ${n} (${count}):`,
@@ -192,7 +252,9 @@ const RESULT_TEXT = Object.freeze({
   writeNotOpen: (n, open) => `Luku ${n} ei ole auki. Muutoksen voi ehdottaa vain avoimeen lukuun (luku ${open}). Pyydä kirjailijaa avaamaan luku ${n}, jos haluat ehdottaa siihen muutosta.`,
   writeNoQuote: (n) => `Lainausta ei löydy luvusta ${n}. Lue kohta ensin (lue_kohde) ja lainaa muutettava teksti tarkasti.`,
   writeManyQuotes: (n, count) => `Lainaus esiintyy luvussa ${n} ${count} kertaa. Anna pidempi lainaus, joka esiintyy luvussa vain kerran.`,
-  writeDone: (n, count) => `Ehdotus on tehty lukuun ${n}: ${count} ${count === 1 ? 'muutos näkyy' : 'muutosta näkyy'} tekstissä ehdotuksena. Teksti ei muutu, ennen kuin kirjailija hyväksyy ehdotuksen. Kerro kirjailijalle lyhyesti, mitä ehdotit.`,
+  // The model reads this right before it answers: the P10 answers said `Muutin …` and `Tiivistin …` after a proposal
+  writeDone: (n, count) => `Ehdotus on tehty lukuun ${n}: ${count} ${count === 1 ? 'muutos näkyy' : 'muutosta näkyy'} tekstissä ehdotuksena. Tekstiä ei ole muutettu: kirjailija päättää, hyväksyykö hän ehdotuksen. `
+    + `Vastaa kirjailijalle yhdellä lauseella, joka alkaa sanalla ”${PROPOSED_WORD}” (esimerkiksi ”${PROPOSED_WORD} virkkeelle lyhyemmän muodon: …”). ${NOT_CHANGED_RULE}`,
   writeFailed: (message) => `Ehdotusta ei voitu tehdä: ${message}`
 });
 
@@ -203,19 +265,30 @@ const RESULT_TEXT = Object.freeze({
 const TOOL_RULES = Object.freeze({
   material: 'Nojaa vastauksessa aineistoon: tarinakansion kohteisiin, jatkuvuuskirjan kirjauksiin, lukujen tiivistelmiin, avoimen luvun tekstiin kohdistimen ympäriltä ja siihen, mitä luet työkaluilla. '
     + 'Annettu aineisto on vain osa kirjaa: muiden lukujen tekstiä ei ole lähetetty, ja tiivistelmissä on niistä vain pääasiat.',
-  read: 'Kun vastausta ei ole annetussa aineistossa, etsi se käsikirjoituksesta työkaluilla ennen kuin vastaat: hae sanalla (hae_kasikirjoituksesta) ja lue osuman kohta (lue_kohde). Kerro vastauksessa, mistä luvusta tieto on. '
+  // The open chapter is marked Ei tekoälylle (review A-08, the verifier's note): nothing of its text was sent
+  materialBlocked: 'Nojaa vastauksessa aineistoon: tarinakansion kohteisiin, jatkuvuuskirjan kirjauksiin, lukujen tiivistelmiin ja siihen, mitä luet työkaluilla. '
+    + 'Annettu aineisto on vain osa kirjaa: lukujen tekstiä ei ole lähetetty, ja tiivistelmissä on niistä vain pääasiat.',
+  // The P10 follow-up: a read of what the search hit had already shown cost a round; the read is for a snippet that does
+  // not answer
+  read: 'Kun vastausta ei ole annetussa aineistossa, etsi se käsikirjoituksesta työkaluilla ennen kuin vastaat: hae sanalla tai parilla sisältösanalla (hae_kasikirjoituksesta), ja jos osuman ote ei riitä vastaukseen, lue kohta (lue_kohde). Kerro vastauksessa, mistä luvusta tieto on. '
     + 'Sano, ettei vastausta löydy, vasta kun olet hakenut, äläkä väitä lukeneesi tekstiä, jota et ole lukenut. Älä keksi. '
     + 'Luku, joka on merkitty ”Ei tekoälylle”, ei aukea: sano silloin kirjailijalle, ettet voi lukea sitä, äläkä arvaile sen sisältöä.',
   // A request for text knows only the open chapter and the ones before it (P9 fix round 1, C-04): so do its tools
   readText: 'Kun tarvitset yksityiskohdan, jota annetussa aineistossa ei ole, hae se käsikirjoituksesta työkaluilla ennen kuin kirjoitat (hae_kasikirjoituksesta, lue_kohde). '
     + 'Voit lukea vain avoimen luvun ja sitä edeltävät luvut. Luku, joka on merkitty ”Ei tekoälylle”, ei aukea: älä arvaile sen sisältöä.',
+  // The same with the open chapter marked Ei tekoälylle: it does not open either (the lead's close, review C-05)
+  readTextBlocked: 'Kun tarvitset yksityiskohdan, jota annetussa aineistossa ei ole, hae se käsikirjoituksesta työkaluilla ennen kuin kirjoitat (hae_kasikirjoituksesta, lue_kohde). '
+    + 'Voit lukea vain avointa lukua edeltävät luvut: avoin luku on merkitty ”Ei tekoälylle”. Luku, joka on merkitty ”Ei tekoälylle”, ei aukea: älä arvaile sen sisältöä.',
   // A passage the question quotes needs no search and no read first (fix round 2, A-05: the models searched and read a
-  // sentence that stood in the question, two rounds more)
+  // sentence that stood in the question, two rounds more). After the proposal the answer says the model proposed: the
+  // P10 answers said `Muutin …` and `Tiivistin …` (the P10 follow-up)
   write: 'Kun kirjailija pyytää muuttamaan avoimen luvun tekstiä, ehdota muutos työkalulla ehdota_muutos: se tulee tekstiin ehdotuksena, jonka kirjailija hyväksyy tai hylkää. '
-    + 'Kun hän lainaa muutettavan kohdan kysymyksessä, anna se lainauksena sellaisenaan äläkä hae tai lue sitä ensin. Älä väitä muuttaneesi tekstiä.',
+    + 'Kun hän lainaa muutettavan kohdan kysymyksessä, anna se lainauksena sellaisenaan äläkä hae tai lue sitä ensin. '
+    + `Kerro sen jälkeen, että ehdotit muutosta (”${PROPOSED_WORD} …”). ${NOT_CHANGED_RULE}`,
   // A request for text with ehdota_muutos: in place of the session's text rule (RULES.text), which asks for the text alone
   text: 'Kirjailija pyytää tekstiä käsikirjoitukseen. Jos hän pyytää muuttamaan kohtaa, joka on jo avoimen luvun tekstissä (esimerkiksi lainaa virkkeen ja pyytää muotoilemaan, lyhentämään tai korjaamaan sitä), '
-    + 'ehdota muutos työkalulla ehdota_muutos (se tulee tekstiin ehdotuksena, jonka kirjailija hyväksyy tai hylkää): anna lainattu kohta lainauksena sellaisenaan äläkä hae tai lue sitä ensin, ja kerro sen jälkeen yhdellä lauseella, mitä ehdotit; älä väitä muuttaneesi tekstiä. '
+    + 'ehdota muutos työkalulla ehdota_muutos (se tulee tekstiin ehdotuksena, jonka kirjailija hyväksyy tai hylkää): anna lainattu kohta lainauksena sellaisenaan äläkä hae tai lue sitä ensin, '
+    + `ja kerro sen jälkeen yhdellä lauseella, joka alkaa sanalla ”${PROPOSED_WORD}”, mitä ehdotit. ${NOT_CHANGED_RULE} `
     + 'Muuten kirjoita pelkkä teksti kirjan omalla äänellä, ilman johdantoa, otsikkoa tai selitystä, niin että sen voi lisätä käsikirjoitukseen sellaisenaan.',
   chapters: (list) => `${list} Luvut numeroidaan lukujärjestyksessä.`
 });
@@ -238,12 +311,15 @@ const deepFreeze = (value) => {
 const TOOL_DEFINITIONS = deepFreeze([
   {
     name: 'hae_kasikirjoituksesta',
-    description: 'Hakee sanaa tai sanoja käsikirjoituksen kaikista luvuista ja palauttaa osumat luvuittain lyhyen otteen ja merkin numeron kanssa. '
-      + 'Taivutusmuodot löytyvät, kun Voikko on käytössä (talo löytää myös muodot talossa ja taloon). Käytä, kun vastausta ei ole annetussa aineistossa tai et tiedä, missä luvussa asia on: muiden lukujen tekstiä ei ole lähetetty. '
+    // The P10 follow-up: several words are no longer one phrase (`keittiön pöydällä` found nothing)
+    description: 'Hakee sanaa tai sanoja käsikirjoituksen kaikista luvuista ja palauttaa osumat lyhyen otteen ja merkin numeron kanssa. '
+      + 'Taivutusmuodot löytyvät, kun Voikko on käytössä (talo löytää myös muodot talossa ja taloon). '
+      + `Usean sanan haku löytää kohdat, joissa kaikki sanat ovat missä tahansa järjestyksessä ja muodossa enintään ${ASSISTANT_TOOLS.NEAR_WORDS} sanan jaksossa, lähimmät ensin: hae nimillä ja sisältösanoilla, älä pikkusanoilla (ja, oli, mitä). Lainausmerkeissä haku löytää vain täsmälleen sen sanajonon. `
+      + 'Käytä, kun vastausta ei ole annetussa aineistossa tai et tiedä, missä luvussa asia on: muiden lukujen tekstiä ei ole lähetetty. '
       + `Ei tekoälylle -merkittyjä lukuja ei haeta. ${LIMIT_NOTE}`,
     input_schema: {
       type: 'object',
-      properties: { haku: { type: 'string', description: 'Haettava sana tai sanat, esimerkiksi nimi, esine tai paikka.' } },
+      properties: { haku: { type: 'string', description: 'Haettava sana tai sanat, esimerkiksi nimi, esine, paikka tai kaksi sanaa, jotka ovat tekstissä lähekkäin.' } },
       required: ['haku']
     }
   },
@@ -311,9 +387,12 @@ function toolDefinitions(options = {}) {
   return isRecord(options) && options.write === true ? TOOL_DEFINITIONS : READ_TOOLS;
 }
 
-/** The definitions as Näytä kehote shows them: the JSON that is sent, indented. */
+/**
+ * The definitions as Näytä kehote shows them: the JSON that is sent, as it is sent (review C-08: the indented form
+ * counted 3 619 characters in the foot and Kopioi kehote where 2 771 went).
+ */
 function definitionsText(definitions) {
-  return JSON.stringify(Array.isArray(definitions) ? definitions : READ_TOOLS, null, 2);
+  return JSON.stringify(Array.isArray(definitions) ? definitions : READ_TOOLS);
 }
 
 // ---------------------------------------------------------------------------
@@ -336,6 +415,21 @@ function settingHintFor(model) {
   return verdict === 'supported' ? TOOLS_TEXT.settingSupported : verdict === 'unusable' ? TOOLS_TEXT.settingUnusable : TOOLS_TEXT.settingUntried;
 }
 
+/**
+ * Why a model's checkbox in Mallin asetukset is disabled, else null (review A-06; moved here from the component at the
+ * lead's close of the P10 follow-up, review C-07): the trial found the model unusable, or Liminal Engine never asks it
+ * (`liminalIds`: the models of the Analyysi and Proosa roles). The component keeps a box that is on enabled, so that a
+ * setting stored before can still be turned off.
+ * @param {string} model
+ * @param {Iterable<string>} liminalIds
+ * @returns {string|null}
+ */
+function toolsSettingReason(model, liminalIds) {
+  if (trialVerdict(model) === 'unusable') return TOOLS_TEXT.settingUnusable;
+  const ids = new Set(liminalIds && typeof liminalIds[Symbol.iterator] === 'function' && typeof liminalIds !== 'string' ? liminalIds : []);
+  return ids.has(textOf(model)) ? null : TOOLS_TEXT.settingNotUsed;
+}
+
 /** Is the setting on for a model (the public config's modelSettings)? Off unless stored as true. */
 function toolsSettingOn(config, model) {
   const all = isRecord(config) && isRecord(config.modelSettings) ? config.modelSettings : {};
@@ -351,16 +445,29 @@ function toolsSettingOn(config, model) {
  * of P10, C-01 and A-05: a change asked for in the author's own words is read as a text request). When such a request
  * quotes a passage of the open chapter to change it (`change`: quotedChange found one), its first round asks the model
  * for ehdota_muutos (`choice`, the request's tool_choice): with the tool only offered, the default model wrote the
- * changed sentence as text, a draft at the caret instead of a suggestion over the passage (fix round 2, A-05).
- * @param {{ allowed: boolean, role: string, asking?: boolean, hasSelection?: boolean, change?: boolean }} options
- *   allowed: the model's setting
+ * changed sentence as text, a draft at the caret instead of a suggestion over the passage (fix round 2, A-05). In a
+ * chapter marked Ei tekoälylle (`blocked`) ehdota_muutos does not go: it could only refuse there, and a round would go
+ * on it (review A-08).
+ * @param {{ allowed: boolean, role: string, asking?: boolean, hasSelection?: boolean, change?: boolean,
+ *   blocked?: boolean }} options allowed: the model's setting; blocked: the open chapter is marked Ei tekoälylle
  * @returns {{ on: boolean, write: boolean, text: boolean, choice: object|null, note: string|null, tip: string|null }}
  *   choice: the first round's tool_choice (null: the model chooses); note: the line under Mitä malli näkee, tip its
  *   title (null when the setting is off: then nothing changes)
  */
-function toolsFor({ allowed = false, role = 'analysis', asking = false, hasSelection = false, change = false } = {}) {
+function toolsFor({ allowed = false, role = 'analysis', asking = false, hasSelection = false, change = false, blocked = false } = {}) {
   if (allowed !== true) return { on: false, write: false, text: false, choice: null, note: null, tip: null };
   if (asking === true) return { on: true, write: false, text: false, choice: null, note: TOOLS_TEXT.rowOnAsking, tip: `${TOOLS_TEXT.rowTip} ${TOOLS_TEXT.rowTipAsking}` };
+  if (blocked === true) {
+    const text = role === 'prose';
+    return {
+      on: true,
+      write: false,
+      text,
+      choice: null,
+      note: text ? TOOLS_TEXT.rowOnBlockedText : TOOLS_TEXT.rowOnBlocked,
+      tip: [TOOLS_TEXT.rowTip, text ? TOOLS_TEXT.rowTipText : '', TOOLS_TEXT.rowTipBlocked].filter(Boolean).join(' ')
+    };
+  }
   if (role === 'prose') {
     const write = hasSelection !== true;
     const forced = write && change === true;
@@ -443,15 +550,18 @@ function chapterListLine(rows, max = ASSISTANT_TOOLS.CHAPTER_LIST_CHARS) {
  * material is and that it is only part of the book, what the tools are for, the book's chapters (a protected chapter
  * by its number only), and for talk with ehdota_muutos the rule of proposing. A request for text (`upTo`: the chapter
  * it is asked in) lists only that chapter and the ones before it; its rule of proposing is its text rule (toolTextRule).
+ * With the open chapter marked Ei tekoälylle (`blocked`) the material rule does not name its text.
  * @param {object} project
- * @param {{ write?: boolean, upTo?: string|null }} [options]
+ * @param {{ write?: boolean, upTo?: string|null, blocked?: boolean }} [options]
  * @returns {string[]}
  */
 function toolRules(project, options = {}) {
   const given = isRecord(options) ? options : {};
   const text = given.upTo !== undefined && given.upTo !== null;
   const rows = chapterRows(project, text ? given.upTo : null).filter(row => !row.later);
-  const rules = [TOOL_RULES.material, text ? TOOL_RULES.readText : TOOL_RULES.read];
+  const blocked = given.blocked === true;
+  const readRule = text ? (blocked ? TOOL_RULES.readTextBlocked : TOOL_RULES.readText) : TOOL_RULES.read;
+  const rules = [blocked ? TOOL_RULES.materialBlocked : TOOL_RULES.material, readRule];
   if (rows.length > 0) rules.push(TOOL_RULES.chapters(chapterListLine(rows)));
   if (!text && given.write === true) rules.push(TOOL_RULES.write);
   return rules;
@@ -533,7 +643,8 @@ function guardFor(project) {
 // The tools
 // ---------------------------------------------------------------------------
 
-const outcome = (content, fields = {}) => ({ content, read: null, kind: 'error', suggested: 0, cut: false, ...fields });
+// read: what the tool read (`Liminal Engine luki: …`); tried: what it could not read (`Liminal Engine yritti lukea: …`)
+const outcome = (content, fields = {}) => ({ content, read: null, tried: null, kind: 'error', suggested: 0, cut: false, ...fields });
 
 // The chapters a tool may name to the model: in a request for text, none after the open one
 const shownRows = (rows) => rows.filter(row => !row.later);
@@ -542,8 +653,8 @@ const noChapterText = (asked, rows) => RESULT_TEXT.noChapter(givenLabel(asked), 
 // A chapter the tools do not read: after the open one in a request for text, or marked Ei tekoälylle. The refusal is
 // a short sentence the model can pass on; nothing of the chapter is in it
 function closedChapter(row, rows, label) {
-  if (row.later) return outcome(RESULT_TEXT.laterChapter(row.number, openNumberOf(rows)), { kind: 'refused', read: label ? READ_LABELS.later(label) : null });
-  if (row.blocked) return outcome(RESULT_TEXT.protectedChapter(row.number), { kind: 'refused', read: label ? READ_LABELS.refused(label) : null });
+  if (row.later) return outcome(RESULT_TEXT.laterChapter(row.number, openNumberOf(rows)), { kind: 'refused', tried: label ? READ_LABELS.later(label) : null });
+  if (row.blocked) return outcome(RESULT_TEXT.protectedChapter(row.number), { kind: 'refused', tried: label ? READ_LABELS.refused(label) : null });
   return null;
 }
 
@@ -551,7 +662,7 @@ function readChapter(input, rows, deps, limit) {
   const asked = isRecord(input) ? input.luku : undefined;
   if (asked === undefined || asked === null || asked === '') return outcome(RESULT_TEXT.needChapter);
   const row = findRow(rows, asked);
-  if (!row) return outcome(noChapterText(asked, rows), { kind: 'missing', read: READ_LABELS.missing(READ_LABELS.chapter(givenLabel(asked))) });
+  if (!row) return outcome(noChapterText(asked, rows), { kind: 'missing', tried: READ_LABELS.missing(READ_LABELS.chapter(givenLabel(asked))) });
   const label = READ_LABELS.chapter(row.number);
   const closed = closedChapter(row, rows, label);
   if (closed) return closed;
@@ -596,7 +707,7 @@ function readSpan(input, rows, deps, limit) {
   const given = isRecord(input) ? input : {};
   if (given.luku === undefined || given.luku === null || given.luku === '') return outcome(RESULT_TEXT.needChapter);
   const row = findRow(rows, given.luku);
-  if (!row) return outcome(noChapterText(given.luku, rows), { kind: 'missing', read: READ_LABELS.missing(READ_LABELS.chapter(givenLabel(given.luku))) });
+  if (!row) return outcome(noChapterText(given.luku, rows), { kind: 'missing', tried: READ_LABELS.missing(READ_LABELS.chapter(givenLabel(given.luku))) });
   const closed = closedChapter(row, rows, READ_LABELS.chapter(row.number));
   if (closed) return closed;
   const raw = chapterText(row, deps);
@@ -609,13 +720,17 @@ function readSpan(input, rows, deps, limit) {
   let note = '';
   let label;
   if (quote) {
-    const found = locateQuote(raw, quote);
-    if (!found) return outcome(RESULT_TEXT.spanNoQuote(row.number), { kind: 'missing', read: READ_LABELS.missing(READ_LABELS.span(row.number, shortQuote(quote, ASSISTANT_TOOLS.QUOTE_LABEL_CHARS))) });
+    // The quote is looked for with the author's notes blanked out (offsets unchanged): the model saw the text without
+    // them (lue_luku, a search snippet), so a quote it copies may run across a note (the lead's close, the P10
+    // follow-up's verify round, new problem 1). A run of spaces folds to one in locateQuote
+    const notes = todoRanges(raw);
+    const found = locateQuote(blankNotes(raw, notes), quote);
+    if (!found) return outcome(RESULT_TEXT.spanNoQuote(row.number), { kind: 'missing', tried: READ_LABELS.missing(READ_LABELS.span(row.number, shortQuote(quote, ASSISTANT_TOOLS.QUOTE_LABEL_CHARS))) });
     ({ start, end } = spanAround(raw, found.from, found.to));
     note = RESULT_TEXT.spanQuoteAt(found.from, found.count);
-    label = READ_LABELS.span(row.number, shortQuote(raw.slice(found.from, found.to), ASSISTANT_TOOLS.QUOTE_LABEL_CHARS));
+    label = READ_LABELS.span(row.number, shortQuote(withoutNotes(raw, found.from, found.to, notes), ASSISTANT_TOOLS.QUOTE_LABEL_CHARS));
   } else {
-    if (alku >= raw.length) return outcome(RESULT_TEXT.spanPastEnd(row.number, raw.length), { kind: 'missing', read: READ_LABELS.missing(READ_LABELS.range(row.number, alku, alku)) });
+    if (alku >= raw.length) return outcome(RESULT_TEXT.spanPastEnd(row.number, raw.length), { kind: 'missing', tried: READ_LABELS.missing(READ_LABELS.range(row.number, alku, alku)) });
     start = Math.max(0, alku);
     const loppu = integerOf(given.loppu);
     end = Math.min(raw.length, loppu !== null && loppu > start ? loppu : start + ASSISTANT_TOOLS.SPAN_CHARS, start + ASSISTANT_TOOLS.SPAN_CHARS);
@@ -627,15 +742,91 @@ function readSpan(input, rows, deps, limit) {
   return outcome([head, note, body].filter(Boolean).join('\n'), { kind: 'read', read: label });
 }
 
-// The words around a hit on one line, cut at word ends
-function snippetOf(text, start, end, radius) {
-  const from = Math.max(0, start - radius);
-  const to = Math.min(text.length, end + radius);
-  let before = text.slice(from, start);
-  let after = text.slice(end, to);
+// The text of [from, to) without the author's notes ([TODO …], `notes` their ranges in order), joined across a note as
+// the context joins it (contextBuilder stripTodos): no space before a mark of punctuation the note stood before
+function withoutNotes(text, from, to, notes) {
+  let out = '';
+  let at = from;
+  for (const note of notes) {
+    if (note.end <= from || note.start >= to) continue;
+    const piece = text.slice(at, Math.max(at, note.start));
+    out = joinAcross(out, piece);
+    at = Math.max(at, note.end);
+  }
+  return at > from ? joinAcross(out, text.slice(Math.min(at, to), to)) : text.slice(from, to);
+}
+const joinAcross = (left, right) => (/\s$/.test(left) && /^[.,;:!?…]/.test(right) ? left.replace(/\s+$/, '') + right : left + right);
+
+// The chapter's text with its notes blanked out, the offsets unchanged: what a search of several words reads, so that a
+// note is no word of a passage and no distance between its words
+function blankNotes(text, notes) {
+  if (notes.length === 0) return text;
+  let out = '';
+  let at = 0;
+  for (const note of notes) {
+    out += text.slice(at, note.start) + ' '.repeat(Math.max(0, note.end - note.start));
+    at = note.end;
+  }
+  return out + text.slice(at);
+}
+
+/**
+ * The words around a hit on one line, cut at word ends. The author's notes ([TODO …]) are not text of the book: they
+ * are left out of the snippet (the P10 follow-up, review C-03: lue_luku and lue_kohde leave them out too), and the
+ * snippet reaches past a note, so that its words around the hit are as many as without one.
+ */
+function snippetOf(text, start, end, radius, notes = []) {
+  let from = start;
+  for (let left = radius; from > 0 && left > 0;) {
+    const note = notes.find(item => item.start < from && from <= item.end);
+    if (note) from = note.start;
+    else {
+      from -= 1;
+      left -= 1;
+    }
+  }
+  let to = end;
+  for (let left = radius; to < text.length && left > 0;) {
+    const note = notes.find(item => item.start <= to && to < item.end);
+    if (note) to = note.end;
+    else {
+      to += 1;
+      left -= 1;
+    }
+  }
+  let before = withoutNotes(text, from, start, notes);
+  let after = withoutNotes(text, end, to, notes);
   if (from > 0 && /\s/.test(before)) before = before.replace(/^\S*\s+/, '');
   if (to < text.length && /\s/.test(after)) after = after.replace(/\s+\S*$/, '');
-  return oneLine(`${before}${text.slice(start, end)}${after}`);
+  return oneLine(joinAcross(joinAcross(before, withoutNotes(text, start, end, notes)), after));
+}
+
+/**
+ * The result of a search of several words: the passages where every word stands within NEAR_WORDS words of the others
+ * (lemmaSearch.js searchNear), the closest first, with the chapter and the offset of the passage's first word; none
+ * found, how often each word stands in the book on its own, so that the model can search again with one.
+ */
+function nearResult(term, table, open, chapters, texts, notesFor, inNote, skipped) {
+  // The notes blanked out: a word in a note is no hit, and a note between two words does not part them (review C-03)
+  const readable = chapters.map(chapter => ({ ...chapter, content: blankNotes(chapter.content, notesFor(chapter.id)) }));
+  const found = searchNear(readable, term, table, { keep: (chapterId, start) => !inNote(chapterId, start) });
+  const numbers = new Map(open.map(row => [row.id, row]));
+  const forms = !!table;
+  if (found.passages.length === 0) {
+    const words = found.counts.map(item => RESULT_TEXT.nearWord(item.part, item.total, item.chapterIds.map(id => numbers.get(id).number)));
+    return [RESULT_TEXT.nearNone(term, forms), RESULT_TEXT.nearWords(words), RESULT_TEXT.nearRetry, skipped].filter(Boolean).join('\n');
+  }
+  const chapterCount = new Set(found.passages.map(passage => passage.chapterId)).size;
+  const lines = [RESULT_TEXT.nearHead(term, forms, found.passages.length, chapterCount)];
+  const listed = found.passages.slice(0, ASSISTANT_TOOLS.SEARCH_HITS);
+  for (const passage of listed) {
+    const row = numbers.get(passage.chapterId);
+    lines.push(RESULT_TEXT.nearHit(row.number, row.title, passage.start, snippetOf(texts.get(passage.chapterId), passage.start, passage.end, ASSISTANT_TOOLS.NEAR_RADIUS, notesFor(passage.chapterId))));
+  }
+  if (listed.length < found.passages.length) lines.push(RESULT_TEXT.nearListed(listed.length, found.passages.length));
+  lines.push(RESULT_TEXT.searchNext);
+  if (skipped) lines.push(skipped);
+  return lines.join('\n');
 }
 
 async function searchBook(input, rows, deps) {
@@ -657,22 +848,32 @@ async function searchBook(input, rows, deps) {
   const blocked = rows.filter(row => row.blocked && !row.later).map(row => row.number);
   const laterSkipped = rows.some(row => row.later) ? RESULT_TEXT.skippedLater(openNumberOf(rows)) : '';
   const texts = new Map(open.map(row => [row.id, chapterText(row, deps)]));
-  const hits = searchAllForms(open.map(row => ({ id: row.id, title: row.title, content: texts.get(row.id) })), term, table)
-    // A hit inside the author's own note ([TODO …]) is not text of the book: the context leaves notes out too
-    .filter((hit) => {
-      const notes = todoRanges(texts.get(hit.chapterId));
-      return !notes.some(note => hit.start >= note.start && hit.start < note.end);
-    });
-  const label = READ_LABELS.search(shortQuote(term, ASSISTANT_TOOLS.QUOTE_LABEL_CHARS));
+  const chapters = open.map(row => ({ id: row.id, title: row.title, content: texts.get(row.id) }));
+  // A hit inside the author's own note ([TODO …]) is not text of the book: the context leaves notes out too
+  const notesOf = new Map();
+  const notesFor = (chapterId) => {
+    if (!notesOf.has(chapterId)) notesOf.set(chapterId, todoRanges(texts.get(chapterId)));
+    return notesOf.get(chapterId);
+  };
+  const inNote = (chapterId, start) => notesFor(chapterId).some(note => start >= note.start && start < note.end);
+  // A quoted search is shown with one pair of marks and named exact (the lead's close, review C-06, A-01, A-02)
+  const exact = exactPhrase(term);
+  const shown = exact || term;
+  const way = searchWay(!!table, exact !== null);
+  const label = (exact ? READ_LABELS.searchExact : READ_LABELS.search)(shortQuote(shown, ASSISTANT_TOOLS.QUOTE_LABEL_CHARS));
   const skipped = [blocked.length > 0 ? RESULT_TEXT.skipped(blocked) : '', laterSkipped].filter(Boolean).join('\n');
-  if (hits.length === 0) return outcome([RESULT_TEXT.searchNone(term, !!table), skipped].filter(Boolean).join('\n'), { kind: 'search', read: label });
+  // Several words: the passages where they stand near each other (the P10 follow-up)
+  if (searchParts(term).length > 1) return outcome(nearResult(term, table, open, chapters, texts, notesFor, inNote, skipped), { kind: 'search', read: label });
+
+  const hits = searchAllForms(chapters, term, table).filter(hit => !inNote(hit.chapterId, hit.start));
+  if (hits.length === 0) return outcome([RESULT_TEXT.searchNone(shown, way), skipped].filter(Boolean).join('\n'), { kind: 'search', read: label });
 
   const byChapter = new Map();
   for (const hit of hits) {
     if (!byChapter.has(hit.chapterId)) byChapter.set(hit.chapterId, []);
     byChapter.get(hit.chapterId).push(hit);
   }
-  const lines = [RESULT_TEXT.searchHead(term, !!table, hits.length, byChapter.size)];
+  const lines = [RESULT_TEXT.searchHead(shown, way, hits.length, byChapter.size)];
   let listed = 0;
   for (const row of open) {
     const own = byChapter.get(row.id);
@@ -680,7 +881,7 @@ async function searchBook(input, rows, deps) {
     lines.push(RESULT_TEXT.searchChapter(row.number, row.title, own.length));
     for (const hit of own) {
       if (listed >= ASSISTANT_TOOLS.SEARCH_HITS) break;
-      lines.push(RESULT_TEXT.searchHit(hit.start, snippetOf(texts.get(row.id), hit.start, hit.end, ASSISTANT_TOOLS.SNIPPET_RADIUS)));
+      lines.push(RESULT_TEXT.searchHit(hit.start, snippetOf(texts.get(row.id), hit.start, hit.end, ASSISTANT_TOOLS.SNIPPET_RADIUS, notesFor(row.id))));
       listed += 1;
     }
   }
@@ -717,7 +918,7 @@ function readLedger(input, rows, deps) {
 
   if (hasChapter) {
     const row = findRow(rows, asked);
-    if (!row) return outcome(noChapterText(asked, rows), { kind: 'missing', read: READ_LABELS.missing(READ_LABELS.ledgerChapter(givenLabel(asked))) });
+    if (!row) return outcome(noChapterText(asked, rows), { kind: 'missing', tried: READ_LABELS.missing(READ_LABELS.ledgerChapter(givenLabel(asked))) });
     const label = READ_LABELS.ledgerChapter(row.number);
     const closed = closedChapter(row, rows, label);
     if (closed) return closed;
@@ -836,8 +1037,10 @@ function proposeChange(input, rows, deps) {
  * @param {string|null} [deps.upTo] a request for text: the chapter it is asked in; no tool reads a chapter after it
  * @param {(options: {chapterId, target, text}) => {ok: boolean, count?: number, message?: string}} [deps.suggest]
  *   quickEdit.js suggestText through the app
- * @returns {Promise<{ content: string, read: string|null, kind: string, suggested: number, cut: boolean,
- *   withheld?: number }>} read: the label the usage log and the panel show (null when nothing was read)
+ * @returns {Promise<{ content: string, read: string|null, tried: string|null, kind: string, suggested: number,
+ *   cut: boolean, withheld?: number }>} read: the label the usage log and the panel show as read (null when nothing was
+ *   read); tried: the label of what the tool could not read (a chapter marked Ei tekoälylle or after the open one in a
+ *   request for text, a chapter or a quote not found, a result withheld whole), shown as `yritti lukea`
  */
 async function runTool(name, input, deps = {}) {
   const given = isRecord(deps) ? deps : {};
@@ -870,8 +1073,10 @@ async function runTool(name, input, deps = {}) {
   const guard = Array.isArray(given.guard) ? given.guard : guardFor(given.project);
   const screened = screenResult(content, guard);
   if (screened.withheld > 0) {
-    const read = result.read ? READ_LABELS.withheld(result.read) : null;
-    return { ...result, content: screened.content, read: screened.whole ? read : result.read, withheld: screened.withheld };
+    // Withheld whole, the model got nothing of it: a try, not a read. A line left out of it leaves it a read
+    if (!screened.whole) return { ...result, content: screened.content, withheld: screened.withheld };
+    const label = result.read || result.tried;
+    return { ...result, content: screened.content, read: null, tried: label ? READ_LABELS.withheld(label) : null, withheld: screened.withheld };
   }
   return { ...result, content };
 }
@@ -905,16 +1110,27 @@ function callsOf(uses, round, seen) {
 }
 
 /**
- * Did a request leave for the model? Not when it failed before it was sent: the request layer refused it (an
- * invalid request), Tekoäly pois, the wire guard, no key or model, no bridge (aiClient's result says `sent: false`).
- * A result without the field (a canned one) counts as sent.
+ * Did a request reach the model with what it carried? Not when it failed before it was sent: the request layer refused
+ * it (an invalid request), Tekoäly pois, the wire guard, no key or model, no bridge (aiClient's result says `sent:
+ * false`); and not when the gateway could not be reached (`delivered: false`: verify round 1, new problem 4). A timeout
+ * and a refusal of the gateway arrived with what they carried (aiClient's LOST_CODES; review C-02 of the follow-up). A
+ * result without the fields (a canned one) counts as delivered.
  */
-const wentOut = (result) => !(isRecord(result) && result.sent === false);
+const delivered = (result) => !(isRecord(result) && (result.sent === false || result.delivered === false));
 
 /** The user turn with the results, in the order of the calls. */
 function resultsTurn(results) {
   return { role: 'user', content: results.map(item => ({ type: 'tool_result', tool_use_id: item.id, content: item.content })) };
 }
+
+// The characters a call's input takes in the turns sent back (review C-10: the turn goes again in every later round)
+const inputChars = (input) => {
+  try {
+    return isRecord(input) ? JSON.stringify(input).length : 2;
+  } catch {
+    return 2;
+  }
+};
 
 /**
  * One question's rounds: send, run the tools the answer calls, send their results back, until the model answers
@@ -925,25 +1141,28 @@ function resultsTurn(results) {
  * @param {string} options.system
  * @param {Array} options.messages the first request's turns (the conversation and the question with its context)
  * @param {Array} options.tools toolDefinitions(...)
- * @param {(request: {system, messages, tools}, info: {round: number, reads: string[]}) => Promise<object>} options.send
- *   one request through aiClient; reads: the labels whose results this request carries (the usage log's lines)
+ * @param {(request: {system, messages, tools}, info: {round: number, reads: string[], tried: string[]}) => Promise<object>} options.send
+ *   one request through aiClient; reads: the labels of what the results this request carries read, tried: of what they
+ *   could not read (the usage log's lines)
  * @param {(use: {id, name, input}, info: {round: number, room: number, result: object}) => Promise<object>} options.run
  *   runTool for one call; result: the answer that called it (its logMeta goes with a suggestion)
  * @param {() => boolean} [options.isCancelled]
  * @param {Promise} [options.stopped] settles when the question is stopped: a tool still running (a search waiting for
  *   base forms) is not waited for (the lead's note d; fix round 1, C-02)
  * @param {(state: object) => void} [options.onRound] when a request leaves with reads and after each round: { round,
- *   rounds, reads, text, last, suggested }
- * @param {number} [options.room] the characters all results may take (loopRoom)
+ *   rounds, reads, tried, text, last, suggested }
+ * @param {number} [options.room] the characters all results may take (loopRoom); the calls' inputs count too
  * @param {object|null} [options.firstChoice] the first request's tool_choice (toolsFor `choice`; fix round 2, A-05);
  *   the later rounds go without one. A server that refuses it (bad_request) gets the first round again without it
  * @param {number} [options.maxRounds]
- * @returns {Promise<{ result: object|null, text: string, last: string, rounds: Array, reads: string[], suggested: number,
- *   capped: boolean, cancelled: boolean, ms: number }>} result: the last request's; text: the answers' text of every
- *   round, joined; last: the text of the round that answered without calling a tool ('' when none did: the cap, a stop
- *   or a failure after a tool round); reads: the labels of results that went to the model with a request that left
- *   (shown from the moment it leaves: fix round 1, C-04 and A-02); rounds: { round, ms, stopReason, ok, reads,
- *   suggested, capped? }, a round's reads being those of its tools whose results left with the next request
+ * @returns {Promise<{ result: object|null, text: string, last: string, rounds: Array, reads: string[], tried: string[],
+ *   suggested: number, capped: boolean, cancelled: boolean, ms: number }>} result: the last request's; text: the
+ *   answers' text of every round, joined; last: the text of the round that answered without calling a tool ('' when
+ *   none did: the cap, a stop or a failure after a tool round); reads and tried: the labels of results that reached the
+ *   model with a request (shown from the moment it leaves, taken off again when it did not reach the model: fix round
+ *   1, C-04 and A-02); rounds: { round, ms, stopReason, ok, calls, reads, tried, held, suggested, forced?, capped? }, a
+ *   round's reads and tried being those of its tools whose results reached the model with the next request, held the
+ *   labels of its tools whose results never did (a stop before the next request, a request that did not reach it)
  */
 async function runToolLoop({ system = '', messages = [], tools = [], send, run, isCancelled, stopped: stopSignal, onRound, room = ASSISTANT_TOOLS.LOOP_MAX_CHARS, firstChoice = null, maxRounds = ASSISTANT_TOOLS.MAX_ROUNDS } = {}) {
   const STOP = {};
@@ -953,8 +1172,10 @@ async function runToolLoop({ system = '', messages = [], tools = [], send, run, 
   const rounds = [];
   const texts = [];
   const reads = [];
+  const tried = [];
   const seenIds = new Set();
-  let pending = [];      // the labels whose results go with the next request
+  // The labels whose results go with the next request, and the round whose tools made them
+  let pending = { reads: [], tried: [] };
   let pendingRound = null;
   let suggested = 0;
   let left = Math.max(0, Math.floor(Number(room) || 0));
@@ -963,11 +1184,20 @@ async function runToolLoop({ system = '', messages = [], tools = [], send, run, 
   let ms = 0;
   // Only the first request goes with a tool_choice; a request without one is as it was before (no field)
   let choice = isRecord(firstChoice) && typeof firstChoice.type === 'string' ? firstChoice : null;
-  const finish = (fields) => ({ result: last, text: texts.join('\n\n'), last: answered, rounds, reads, suggested, capped: false, cancelled: false, ms, ...fields });
+  // What never reached the model stays with its round as held (Näytä kehote says so)
+  const hold = () => {
+    if (pendingRound) pendingRound.held.push(...pending.reads, ...pending.tried);
+    pending = { reads: [], tried: [] };
+    pendingRound = null;
+  };
+  const finish = (fields) => {
+    hold();
+    return { result: last, text: texts.join('\n\n'), last: answered, rounds, reads, tried, suggested, capped: false, cancelled: false, ms, ...fields };
+  };
   const tell = () => {
     if (typeof onRound !== 'function') return;
     try {
-      onRound({ round: rounds.length, rounds: rounds.slice(), reads: reads.slice(), text: texts.join('\n\n'), last: answered, suggested });
+      onRound({ round: rounds.length, rounds: rounds.slice(), reads: reads.slice(), tried: tried.slice(), text: texts.join('\n\n'), last: answered, suggested });
     } catch {
       // The display is the caller's business
     }
@@ -977,26 +1207,49 @@ async function runToolLoop({ system = '', messages = [], tools = [], send, run, 
     if (stopped()) return finish({ cancelled: true });
     const carried = pending;
     const carriedBy = pendingRound;
-    pending = [];
+    pending = { reads: [], tried: [] };
     pendingRound = null;
     // What this request carries is read from the moment it leaves: the panel's line shows it while the answer streams
-    const shown = reads.length;
-    reads.push(...carried);
-    if (carried.length > 0) tell();
+    const shownReads = reads.length;
+    const shownTried = tried.length;
+    reads.push(...carried.reads);
+    tried.push(...carried.tried);
+    if (carried.reads.length > 0 || carried.tried.length > 0) tell();
     const forced = choice;
     choice = null;
     const request = { system, messages: turns.slice(), tools };
     if (forced) request.toolChoice = forced;
-    last = await send(request, { round, reads: carried });
+    last = await send(request, { round, reads: carried.reads, tried: carried.tried });
     const answer = isRecord(last) ? last : { ok: false };
-    // A request refused before it left (Tekoäly pois, the wire guard): its results never reached the model
-    if (!wentOut(answer)) reads.splice(shown);
-    else if (carriedBy) carriedBy.reads.push(...carried);
+    if (carriedBy) {
+      // A request refused before it left (Tekoäly pois, the wire guard) or lost on the way: its results never reached
+      // the model
+      if (!delivered(answer)) {
+        reads.splice(shownReads);
+        tried.splice(shownTried);
+        carriedBy.held.push(...carried.reads, ...carried.tried);
+      } else {
+        carriedBy.reads.push(...carried.reads);
+        carriedBy.tried.push(...carried.tried);
+        carriedBy.delivered = true;
+      }
+    }
     ms += Number.isFinite(answer.ms) ? answer.ms : 0;
     if (textOf(answer.text).trim()) texts.push(textOf(answer.text).trim());
     const uses = answer.ok === true && !answer.cancelled && Array.isArray(answer.toolUses) ? answer.toolUses.filter(isRecord) : [];
-    const record = { round, ms: Number.isFinite(answer.ms) ? answer.ms : 0, stopReason: textOf(answer.stopReason), ok: answer.ok === true && !answer.cancelled, reads: [], suggested: 0 };
+    const record = {
+      round,
+      ms: Number.isFinite(answer.ms) ? answer.ms : 0,
+      stopReason: textOf(answer.stopReason),
+      ok: answer.ok === true && !answer.cancelled,
+      calls: uses.length,
+      reads: [],
+      tried: [],
+      held: [],
+      suggested: 0
+    };
     if (forced) record.forced = true;
+    if (forced && answer.ok === false && isRecord(answer.error)) record.error = textOf(answer.error.code);
     rounds.push(record);
     if (answer.cancelled || stopped()) {
       tell();
@@ -1019,7 +1272,9 @@ async function runToolLoop({ system = '', messages = [], tools = [], send, run, 
     }
 
     // The calls of this answer, one after another, MAX_CALLS of them at most; a call gets an id of its own when it has
-    // none the request layer takes (or an earlier call had it), so that its result can be told apart
+    // none the request layer takes (or an earlier call had it), so that its result can be told apart. What they read
+    // belongs to this round from the first call: a stop between two calls keeps it as held
+    pendingRound = record;
     const named = callsOf(uses, round, seenIds);
     const results = [];
     for (const use of named) {
@@ -1038,17 +1293,25 @@ async function runToolLoop({ system = '', messages = [], tools = [], send, run, 
       } catch (error) {
         done = outcome(RESULT_TEXT.writeFailed(textOf(error && error.message) || 'tuntematon virhe.'));
       }
-      if (done === STOP || stopped()) {
+      if (done === STOP) {
         tell();
         return finish({ cancelled: true });
       }
       const content = textOf(done && done.content) || RESULT_TEXT.writeFailed('tyhjä tulos.');
-      left = Math.max(0, left - content.length);
+      // The result and the call's input both go in every later request
+      left = Math.max(0, left - content.length - inputChars(use.input));
       results.push({ id: use.id, content });
-      if (done && done.read) pending.push(done.read);
+      if (done && done.read) pending.reads.push(done.read);
+      if (done && done.tried) pending.tried.push(done.tried);
+      // A proposal made is in the text as suggestions, whatever comes next
       if (done && done.suggested > 0) {
         suggested += done.suggested;
         record.suggested += done.suggested;
+      }
+      // A stop while the tool ran: what it read stays with its round as held, never as read
+      if (stopped()) {
+        tell();
+        return finish({ cancelled: true });
       }
     }
     // The calls past MAX_CALLS are not in the turn sent back; the last result says how many were left out
@@ -1056,7 +1319,6 @@ async function runToolLoop({ system = '', messages = [], tools = [], send, run, 
       const end = results.length - 1;
       results[end] = { id: results[end].id, content: `${results[end].content}\n${RESULT_TEXT.tooManyCalls(uses.length, named.length)}` };
     }
-    pendingRound = record;
     if (stopped()) {
       tell();
       return finish({ cancelled: true });
@@ -1072,15 +1334,31 @@ async function runToolLoop({ system = '', messages = [], tools = [], send, run, 
 // ---------------------------------------------------------------------------
 
 const seconds = (ms) => `${formatCount(Math.max(1, Math.round((Number(ms) || 0) / 1000)))} s`;
+const labelsOf = (value) => (Array.isArray(value) ? value.filter(item => typeof item === 'string' && item !== '') : []);
 
-/** The rounds of a question as lines for Näytä kehote. */
+/**
+ * The rounds of a question as lines for Näytä kehote. A round that called tools says what reached the model; when
+ * nothing of it did (a stop before the next request, a request refused or lost on the way), it says so instead of
+ * `vastasi` (verify round 1, new problem 1).
+ */
 function roundsText(rounds) {
   return (Array.isArray(rounds) ? rounds : []).map((round) => {
     const parts = [];
-    if (round.reads && round.reads.length > 0) parts.push(TOOLS_TEXT.roundRead(round.reads));
+    const read = labelsOf(round.reads);
+    const tries = labelsOf(round.tried);
+    const held = labelsOf(round.held);
+    const called = (Number(round.calls) || 0) > 0 || round.stopReason === 'tool_use';
+    if (read.length > 0) parts.push(TOOLS_TEXT.roundRead(read));
+    if (tries.length > 0) parts.push(TOOLS_TEXT.roundTried(tries));
     if (round.suggested > 0) parts.push(TOOLS_TEXT.roundSuggested);
     if (round.capped) parts.push(TOOLS_TEXT.roundCapped);
-    else if (parts.length === 0) parts.push(round.ok ? TOOLS_TEXT.roundAnswered : round.stopReason === 'cancelled' ? TOOLS_TEXT.roundStopped : TOOLS_TEXT.roundFailed);
+    else if (parts.length === 0) {
+      if (called) parts.push(held.length > 0 ? TOOLS_TEXT.roundHeld(held) : round.delivered ? TOOLS_TEXT.roundNothingRead : TOOLS_TEXT.roundEndedFirst);
+      else if (round.ok) parts.push(TOOLS_TEXT.roundAnswered);
+      else if (round.stopReason === 'cancelled') parts.push(TOOLS_TEXT.roundStopped);
+      else if (round.forced && round.error === 'bad_request') parts.push(TOOLS_TEXT.roundRefusedChoice);
+      else parts.push(TOOLS_TEXT.roundFailed);
+    }
     return TOOLS_TEXT.roundLine(round.round, seconds(round.ms), parts.join(', '));
   }).join('\n');
 }
@@ -1093,7 +1371,7 @@ function roundsText(rounds) {
 function answerFromLoop(loop, answerFromResult, options = {}) {
   const given = isRecord(loop) ? loop : {};
   const last = isRecord(given.result) ? given.result : { ok: false };
-  const extra = { reads: Array.isArray(given.reads) ? given.reads.slice() : [], suggested: Number(given.suggested) || 0, rounds: Array.isArray(given.rounds) ? given.rounds.length : 0 };
+  const extra = { reads: labelsOf(given.reads), tried: labelsOf(given.tried), suggested: Number(given.suggested) || 0, rounds: Array.isArray(given.rounds) ? given.rounds.length : 0 };
   const total = Number.isFinite(given.ms) && given.ms > 0 ? given.ms : last.ms;
   // A request for text (`lastOnly`): its answer goes into the manuscript as it is, so it is only the round that answered
   // (a stopped one: the round that was cut, never the words of a round that called a tool); talk keeps every round's
@@ -1117,7 +1395,9 @@ function answerFromLoop(loop, answerFromResult, options = {}) {
 /**
  * How a question with the tools ended, for its row in the usage log (fix round 1, A-03: the row tells how the question
  * ended, not how its last request did): 'cancelled' for a stop, 'error' with the failed request's code, or with
- * `round_cap` when the rounds ran out, else 'ok'.
+ * `round_cap` when the rounds ran out, else 'ok'. The panel writes it into the row every time, 'ok' too: a first round
+ * the server refused for its tool_choice (bad_request) and answered again without it was logged as an error (verify
+ * round 2, new problem 1), because a run's row keeps its worse request.
  * @returns {{ outcome: 'ok'|'cancelled'|'error', reason: string|null }}
  */
 function loopOutcome(loop) {
@@ -1146,6 +1426,7 @@ module.exports = {
   definitionsText,
   trialVerdict,
   settingHintFor,
+  toolsSettingReason,
   toolsSettingOn,
   toolsFor,
   loopRoom,

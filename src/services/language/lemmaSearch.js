@@ -18,12 +18,19 @@
  * search for antaa does not list every Anna of the book, and a word in lower case is no name (lemmas.js
  * wordBases). A word that opens a sentence can be either, and is listed for both.
  *
+ * Several words near each other (searchNear; Liminal Engine's search tool, the P10 follow-up): Etsi reads several
+ * words as one phrase, word by word on one line, which is right for a name and wrong for a model that searches
+ * "keittiön pöydällä" for a sentence that says "Keittiössä … ja pöydällä oli". There each word of the search is
+ * matched on its own, in every form as above, and a passage is a hit when all of them stand in it, in any order,
+ * within NEAR_WORDS words from the first of them to the last. The closest passages come first.
+ *
  * Pure functions, one run that takes its cache as an argument, and the controller the Etsi popover drives the
  * run with (createFormSearch): which search is the current one, when the progress line shows, what a search
  * that was given up leaves behind (test/services/lemmaSearch.test.js).
  */
 
 const { compileTerms, findTermMatches } = require('../../editor/termMatch.js');
+const { tokensOf } = require('./lemmas.js');
 
 const LEMMA_SEARCH = Object.freeze({
   // The words shown around a hit in the list
@@ -31,7 +38,10 @@ const LEMMA_SEARCH = Object.freeze({
   // The rows the list draws; Edellinen and Seuraava step through every hit
   MAX_LISTED: 300,
   // A progress line is shown only when the analysis takes longer than this
-  PROGRESS_AFTER_MS: 200
+  PROGRESS_AFTER_MS: 200,
+  // searchNear: the words of a search stand within this many words, the first and the last of them counted (about two
+  // sentences of prose: "Keittiössä tuoksui … ja pöydällä" is 18)
+  NEAR_WORDS: 20
 });
 
 const TEXT = Object.freeze({
@@ -116,6 +126,123 @@ function searchAllForms(chapters, term, table, options) {
     }
   }
   return results;
+}
+
+// A search wrapped whole in quotation marks is the exact phrase (termMatch.js parseTerm), never split
+const QUOTED_WHOLE = /^["”“»«].+["”“»«]$/u;
+// The marks a word of a search may carry at its ends (a comma after it, quotation marks around it)
+const PART_EDGES = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+const HAS_WORD = /[\p{L}\p{N}]/u;
+
+/**
+ * The words of a search as searchNear matches them, each on its own: what stands between spaces, without the marks
+ * at its ends, each once (a hyphened word, Torstai-iltana, is one part, matched as Etsi matches it). A search wrapped
+ * whole in quotation marks is one part: the exact phrase.
+ * @param {string} term
+ * @returns {string[]} in the search's order; one part (or none) means a plain search
+ */
+function searchParts(term) {
+  const word = searchWord(term);
+  if (!word) return [];
+  if (QUOTED_WHOLE.test(word)) return [word];
+  const parts = word.split(' ').map(part => part.replace(PART_EDGES, '')).filter(part => HAS_WORD.test(part));
+  return Array.from(new Set(parts));
+}
+
+// The index of the word an offset stands in (the last word that begins at or before it)
+function tokenAt(tokens, offset) {
+  let low = 0;
+  let high = tokens.length - 1;
+  let found = 0;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (tokens[mid].start <= offset) {
+      found = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return found;
+}
+
+/**
+ * Passages where every word of a search stands near the others (Liminal Engine's hae_kasikirjoituksesta with several
+ * words). Each word is matched on its own as searchAllForms matches one: by its base forms with a table, else by its
+ * beginning. A passage runs from the first of the words to the last; it holds each word once at least, in any order,
+ * and is NEAR_WORDS words long at most (the words of the passage counted, its first and last included). Of passages
+ * that overlap only the shortest is kept. The order: the shortest passage first (words side by side before words a
+ * sentence apart), then the book's reading order.
+ *
+ * @param {Array<{id: *, title?: string, content: string}>} chapters in reading order
+ * @param {string} term the search (searchParts)
+ * @param {Map<string, string[]>|null} table the lemma table
+ * @param {{near?: number, keep?: (chapterId: *, start: number, end: number) => boolean}} [options] keep: false leaves a
+ *   word's hit out (a hit inside the author's own note)
+ * @returns {{ parts: string[], passages: Array<{chapterId: *, chapterTitle: string, start: number, end: number,
+ *   words: number}>, counts: Array<{part: string, total: number, chapterIds: Array<*>}> }} counts: each word's own hits
+ *   in the book, near the others or not
+ */
+function searchNear(chapters, term, table, options) {
+  const parts = searchParts(term);
+  const given = isRecord(options) ? options : {};
+  const near = Number.isInteger(given.near) && given.near > 0 ? given.near : LEMMA_SEARCH.NEAR_WORDS;
+  const keep = typeof given.keep === 'function' ? given.keep : null;
+  const lemmas = table instanceof Map ? table : null;
+  const compiled = parts.map(part => compileTerms([part]));
+  const counts = parts.map(part => ({ part, total: 0, chapterIds: [] }));
+  const found = [];
+  if (parts.length === 0) return { parts, passages: [], counts };
+
+  (Array.isArray(chapters) ? chapters : []).forEach((chapter, order) => {
+    if (!isRecord(chapter)) return;
+    const content = asText(chapter.content);
+    if (!content) return;
+    const tokens = tokensOf(content);
+    if (tokens.length === 0) return;
+    const hits = [];
+    compiled.forEach((one, part) => {
+      if (!one.pattern) return;
+      const matches = (lemmas ? findTermMatches(content, one, { lemmas }) : findTermMatches(content, one))
+        .filter(match => !keep || keep(chapter.id, match.start, match.end));
+      if (matches.length === 0) return;
+      counts[part].total += matches.length;
+      counts[part].chapterIds.push(chapter.id);
+      for (const match of matches) {
+        hits.push({ part, start: match.start, end: match.end, first: tokenAt(tokens, match.start), last: tokenAt(tokens, Math.max(match.start, match.end - 1)) });
+      }
+    });
+    hits.sort((a, b) => a.first - b.first || a.start - b.start);
+
+    // The shortest window that holds every word, for each hit that may end one (the classic sliding window)
+    const inWindow = new Map();
+    let left = 0;
+    for (let right = 0; right < hits.length; right++) {
+      inWindow.set(hits[right].part, (inWindow.get(hits[right].part) || 0) + 1);
+      while (left < right && inWindow.get(hits[left].part) > 1) {
+        inWindow.set(hits[left].part, inWindow.get(hits[left].part) - 1);
+        left += 1;
+      }
+      // Too long already by where its words begin: no need to look inside
+      if (inWindow.size < parts.length || hits[right].first - hits[left].first + 1 > near) continue;
+      let last = hits[right].last;
+      let end = hits[right].end;
+      for (let i = left; i < right; i++) {
+        if (hits[i].last > last) last = hits[i].last;
+        if (hits[i].end > end) end = hits[i].end;
+      }
+      const words = last - hits[left].first + 1;
+      if (words <= near) found.push({ chapterId: chapter.id, chapterTitle: asText(chapter.title).trim() || TEXT.untitled, order, start: hits[left].start, end, words });
+    }
+  });
+
+  found.sort((a, b) => a.words - b.words || a.order - b.order || a.start - b.start);
+  const kept = [];
+  for (const passage of found) {
+    if (kept.some(other => other.chapterId === passage.chapterId && other.start < passage.end && passage.start < other.end)) continue;
+    kept.push(passage);
+  }
+  return { parts, passages: kept.map(({ order, ...passage }) => passage), counts };
 }
 
 /**
@@ -316,6 +443,8 @@ module.exports = {
   LEMMA_SEARCH_TEXT: TEXT,
   searchWord,
   searchAllForms,
+  searchParts,
+  searchNear,
   groupByChapter,
   formsFound,
   runFormSearch,

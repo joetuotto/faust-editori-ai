@@ -4,7 +4,7 @@
 // voikkospell answered (test/fixtures/voikko-baseforms.json).
 
 const {
-  LEMMA_SEARCH, LEMMA_SEARCH_TEXT, searchWord, searchAllForms, groupByChapter, formsFound, runFormSearch, createFormSearch
+  LEMMA_SEARCH, LEMMA_SEARCH_TEXT, searchWord, searchAllForms, searchParts, searchNear, groupByChapter, formsFound, runFormSearch, createFormSearch
 } = require('../../src/services/language/lemmaSearch');
 const { buildLemmaTable } = require('../../src/services/language/lemmas');
 const { createLemmaCache } = require('../../src/services/language/lemmaCache');
@@ -117,6 +117,91 @@ describe('searchAllForms: every form of the word in every chapter', () => {
     expect(searchAllForms([null, { id: 'a' }, { id: 'b', content: 5 }], 'talo', TABLE)).toEqual([]);
     expect(searchWord(' Talo\n ja  Vene ')).toBe('talo ja vene');
     expect(searchWord(undefined)).toBe('');
+  });
+});
+
+// The P10 follow-up: Liminal Engine's search with several words (`keittiön pöydällä` found nothing as one phrase)
+describe('searchNear: several words near each other, each in any of its forms', () => {
+  const passages = (term, table = TABLE, options) => searchNear(chapters(), term, table, options).passages
+    .map(passage => [passage.chapterId, passage.words, chapters().find(chapter => chapter.id === passage.chapterId).content.slice(passage.start, passage.end)]);
+
+  test('searchParts: the words between spaces without their marks, each once; a hyphened word is one; a quoted search is the phrase', () => {
+    expect(searchParts('keittiön pöydällä')).toEqual(['keittiön', 'pöydällä']);
+    expect(searchParts('  Keittiön,  ”pöydällä”  ')).toEqual(['keittiön', 'pöydällä']);
+    expect(searchParts('Torstai-iltana kello')).toEqual(['torstai-iltana', 'kello']);
+    expect(searchParts('Pekka pekka')).toEqual(['pekka']);
+    expect(searchParts('”keittiön pöydällä”')).toEqual(['”keittiön pöydällä”']);
+    expect(searchParts('"Pekan vene"')).toEqual(['"pekan vene"']);
+    expect(searchParts(' – , ')).toEqual([]);
+    expect(searchParts('')).toEqual([]);
+  });
+
+  test('both words in their own forms (Pekan, veneessä → Pekan vene), in any order; the passage is from the first to the last', () => {
+    expect(passages('Pekan veneessä')).toEqual([['c2', 2, 'Pekan vene']]);
+    expect(passages('veneessä Pekka')).toEqual([['c2', 2, 'Pekan vene']]);
+    // Three words: avain stands twice, Pekka (Pekalle) once
+    expect(passages('avaimen talonmies Pekka')).toEqual([['c3', 4, 'Talonmies vei avaimen Pekalle']]);
+  });
+
+  test('with base forms a word that only begins like another is no hit; without them the beginning decides', () => {
+    // talo is not Talonmies with Voikko's base forms: only Kellari's passage holds talo and avain
+    expect(passages('talo avain')).toEqual([['c1a', 4, 'taloon ja haki avaimen']]);
+    // Talouden is talous with them: the passage runs from taloon; by the beginning of the word it is a talo, closer
+    expect(passages('talo kirjat')).toEqual([['c1a', 6, 'taloon ja haki avaimen. Talouden kirjat']]);
+    expect(passages('talo kirjat', null)).toEqual([['c1a', 2, 'Talouden kirjat']]);
+    // Without base forms avaimen is no avain (its stem changes): no passage
+    expect(passages('talo avain', null)).toEqual([]);
+  });
+
+  test('the closest first, then reading order; of overlapping passages the shortest is kept', () => {
+    const book = [
+      { id: 'a', title: 'Yksi', content: 'Keittiössä oli hiljaista, ja kaukana ikkunan takana näkyi pöytä. Pöydällä keittiössä oli kuppi.' },
+      { id: 'b', title: 'Kaksi', content: 'Pöytä keittiössä.' }
+    ];
+    const table = buildLemmaTable([
+      { word: 'Keittiössä', baseForms: ['keittiö'] }, { word: 'keittiössä', baseForms: ['keittiö'] }, { word: 'keittiön', baseForms: ['keittiö'] },
+      { word: 'pöytä', baseForms: ['pöytä'] }, { word: 'Pöytä', baseForms: ['pöytä'] }, { word: 'Pöydällä', baseForms: ['pöytä'] }, { word: 'pöydällä', baseForms: ['pöytä'] }
+    ]);
+    const result = searchNear(book, 'keittiön pöydällä', table);
+    expect(result.passages.map(passage => [passage.chapterId, passage.words, book.find(c => c.id === passage.chapterId).content.slice(passage.start, passage.end)])).toEqual([
+      ['a', 2, 'Pöydällä keittiössä'],
+      ['b', 2, 'Pöytä keittiössä'],
+      ['a', 9, 'Keittiössä oli hiljaista, ja kaukana ikkunan takana näkyi pöytä']
+    ]);
+    // "pöytä. Pöydällä keittiössä" overlaps the 2-word passage and is not listed again
+    expect(result.passages).toHaveLength(3);
+    expect(result.counts).toEqual([
+      { part: 'keittiön', total: 3, chapterIds: ['a', 'b'] },
+      { part: 'pöydällä', total: 3, chapterIds: ['a', 'b'] }
+    ]);
+  });
+
+  test(`at most ${LEMMA_SEARCH.NEAR_WORDS} words from the first word to the last; the limit can be given`, () => {
+    expect(LEMMA_SEARCH.NEAR_WORDS).toBe(20);
+    const gap = (n) => [{ id: 'g', title: 'Väli', content: `Pekka ${Array.from({ length: n }, (_, i) => `sana${i}`).join(' ')} vene.` }];
+    expect(searchNear(gap(18), 'Pekka vene', TABLE).passages).toHaveLength(1);
+    expect(searchNear(gap(18), 'Pekka vene', TABLE).passages[0].words).toBe(20);
+    expect(searchNear(gap(19), 'Pekka vene', TABLE).passages).toHaveLength(0);
+    expect(searchNear(gap(19), 'Pekka vene', TABLE).counts.map(item => item.total)).toEqual([1, 1]);
+    expect(searchNear(gap(3), 'Pekka vene', TABLE, { near: 4 }).passages).toHaveLength(0);
+    expect(searchNear(gap(2), 'Pekka vene', TABLE, { near: 4 }).passages).toHaveLength(1);
+  });
+
+  test('keep leaves a word\'s hit out (the author\'s own note); a word not in the book gives no passage and a count of 0', () => {
+    const book = [{ id: 'n', title: 'Muistiinpano', content: 'Pekka katsoi. [TODO: vene puuttuu]' }];
+    const notes = (chapterId, start) => !(start >= book[0].content.indexOf('[TODO') && start < book[0].content.length);
+    expect(searchNear(book, 'Pekka vene', TABLE).passages).toHaveLength(1);
+    expect(searchNear(book, 'Pekka vene', TABLE, { keep: notes }).passages).toHaveLength(0);
+    expect(searchNear(chapters(), 'Pekka kärpässieni', TABLE).counts).toEqual([
+      { part: 'pekka', total: 3, chapterIds: ['c1', 'c2', 'c3'] },
+      { part: 'kärpässieni', total: 0, chapterIds: [] }
+    ]);
+    expect(searchNear(chapters(), '', TABLE)).toEqual({ parts: [], passages: [], counts: [] });
+    expect(searchNear(null, 'Pekka vene', TABLE).passages).toEqual([]);
+  });
+
+  test('ä and ö in the words and their forms: Äidin ääni, yöllä', () => {
+    expect(passages('äiti yö')).toEqual([['c2', 4, 'Äidin ääni kuului yöllä']]);
   });
 });
 
