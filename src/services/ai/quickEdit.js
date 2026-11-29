@@ -36,6 +36,14 @@ const TITLE_CHARS = 40;
 const DETAIL_CHARS = 400;
 const REWRITE_RATIO = 0.3;
 const WRITE_LABEL = 'Kirjoita kohdistimeen';
+// A step of a chapter's outline (writeStep, long-manuscript stage P8): Magnum Opus's command
+const STEP_LABEL = 'Kirjoita rungosta';
+const STEP_GONE_TEXT = 'Askelta ei enää ole luvun rungossa.';
+const BUSY_TEXT = 'Edellinen tekoälypyyntö on vielä käynnissä.';
+const PROMPT_OPEN_TEXT = 'Pikamuokkaus on auki. Sulje se ensin.';
+// The action of a write's draft and request: a step of an outline, or a write at the caret
+const actionOf = (record) => (record.step ? record.step.action : 'write-here');
+const labelOf = (record) => (record.step ? record.step.actionLabel : WRITE_LABEL);
 const STOPPED_NOTE = 'Pysäytetty. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.';
 const CUT_NOTE = 'Vastaus katkesi pituusrajaan. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.';
 const RESERVED_TAG = /<\/?teksti/i;
@@ -78,6 +86,32 @@ function writePlace(value, pos) {
   return at;
 }
 
+/**
+ * Where a step of an outline (writeStep) lands at the caret. A step is a scene part of one to three paragraphs,
+ * so it never goes inside a paragraph: with the caret in the middle of one it goes after the paragraph, and with
+ * the caret at a paragraph's start (only spaces before it on its line) before it. blockInsertText then makes it
+ * a paragraph of its own (review of the stage, A-02: a step split a sentence in two).
+ */
+function stepPlace(value, pos) {
+  const source = String(value == null ? '' : value);
+  const at = Math.max(0, Math.min(source.length, Number.isFinite(pos) ? pos : source.length));
+  const lineStart = source.lastIndexOf('\n', at - 1) + 1;
+  if (!source.slice(lineStart, at).trim()) return at;
+  const lineEnd = source.indexOf('\n', at);
+  return lineEnd === -1 ? source.length : lineEnd;
+}
+
+// The draft of a step can start out of sight (at the end of a long chapter): the page goes to it, unless its
+// place is on screen with room under it for the text that streams in (review of the stage, A-01). The bar of
+// Kirjoita rungosta covers the foot of the editor, so the place goes near the top: an eighth of the height.
+function showDraftPlace(editor, pos) {
+  if (!editor || typeof editor.scrollToPos !== 'function') return;
+  const height = Number(editor.clientHeight) || 0;
+  const line = typeof editor.lineTopOf === 'function' ? editor.lineTopOf(pos) : null;
+  if (line && height > 0 && line.top >= 0 && line.bottom <= height * 0.5) return;
+  editor.scrollToPos(pos, Math.round(height / 8));
+}
+
 const repairedNote = (count) => (
   count === 1
     ? '1 suojattu kohta puuttui vastauksesta, ja se palautettiin paikalleen.'
@@ -90,7 +124,7 @@ const repairedNote = (count) => (
  *   proofreadSelection, reportContext, schedule, now, writeAtCursor, confirmDelete, notify
  *   (confirmDelete(savedPrompt) → boolean | Promise<boolean>: asked before a saved prompt is deleted;
  *   notify(kind, text): the word for an insert block's outcome that has no prompt to show it in)
- * @returns {{ open(options?: object): boolean, host: { handle(intent: object, view: object): void },
+ * @returns {{ open(options?: object): boolean, writeStep(options: object): Promise<object>, host: { handle(intent: object, view: object): void },
  *             isPromptFocused(): boolean, fieldOwnsUndo(): boolean, blocksMenuAction(action: string): boolean,
  *             contextChanged(): void, contextChecked(built: object): void, cancelAll(): void, reset(): void }}
  */
@@ -309,7 +343,9 @@ function createQuickEdit(deps) {
       if (shot && Array.isArray(shot.pending) && shot.pending.some((item) => item.from <= pos && pos <= item.to)) {
         return openBlocked(view, editor, mode, pos, 'conflict', promptMessage('conflict'));
       }
-      const captured = pos === start
+      // A write opened after a selection (open with mode 'write') is anchored at the selection's end, not over it
+      const collapsed = editor.selectionStart === editor.selectionEnd;
+      const captured = pos === start && collapsed
         ? editor.captureSelection({ fallback: 'caret' })
         : editor.captureRange(pos, pos, { highlight: false });
       if (!captured) return false;
@@ -351,7 +387,7 @@ function createQuickEdit(deps) {
   }
 
   function open(options) {
-    const { actionId = null, requireSelection = false } = options || {};
+    const { actionId = null, requireSelection = false, mode = null } = options || {};
     if (!aiOn()) return false;
     const view = getView();
     const editor = getEditor();
@@ -377,9 +413,12 @@ function createQuickEdit(deps) {
 
     // The selection is read from the editor now, never from an earlier copy
     const value = editor.value;
-    const start = Math.min(editor.selectionStart, editor.selectionEnd);
+    let start = Math.min(editor.selectionStart, editor.selectionEnd);
     const end = Math.max(editor.selectionStart, editor.selectionEnd);
     if (requireSelection && start === end) return false;
+    // The write prompt (Työkalut ▸ Tekoäly ▸ Kirjoita tekoälyn kanssa…, long-manuscript stage P8): at the caret,
+    // or after a selection, never over it
+    if (mode === 'write' && writeAtCursor) start = end;
 
     return openAt(view, editor, { value, start, end, actionId, forceEdit: false });
   }
@@ -1148,12 +1187,19 @@ function createQuickEdit(deps) {
   // reason handed to onRefused, when it cannot be sent.
   function prepareWrite(record, editor, pos, onRefused) {
     const current = project();
-    const task = writeTask({
-      direction: record.direction,
-      length: record.length,
-      projectKind: projectKind(current),
-      language: current.language
-    });
+    // A step of a chapter's outline (writeStep) builds its own task from the outline as it is now
+    const task = record.step
+      ? record.step.buildTask(current)
+      : writeTask({
+        direction: record.direction,
+        length: record.length,
+        projectKind: projectKind(current),
+        language: current.language
+      });
+    if (!task) {
+      onRefused({ note: STEP_GONE_TEXT });
+      return false;
+    }
     const built = context.build({
       task,
       project: current,
@@ -1213,8 +1259,8 @@ function createQuickEdit(deps) {
       pos,
       meta: {
         source: 'faust',
-        action: 'write-here',
-        actionLabel: WRITE_LABEL,
+        action: actionOf(record),
+        actionLabel: labelOf(record),
         instruction: record.direction,
         provider: null,
         model: ai.modelFor('prose'),
@@ -1230,6 +1276,118 @@ function createQuickEdit(deps) {
     while (writes.length > MAX_WRITES) writes.shift();
 
     sendWrite(record);
+  }
+
+  // A step of an outline has no prompt to come back to: what would reopen the write prompt is a notice instead
+  function reopenOrTell(record, pos, reason) {
+    if (!record.step) {
+      reopenWrite(record, pos, reason);
+      return;
+    }
+    const text = (reason && (reason.blocked || reason.note)) || '';
+    if (!text) return;
+    const kind = reason && reason.blocked ? 'warning' : reason && reason.kind === 'info' ? 'info' : 'error';
+    if (typeof record.step.onGone === 'function') record.step.onGone(kind, text);
+    else notify(kind, text);
+  }
+
+  /**
+   * One step of a chapter's outline as a draft (Magnum Opus, Kirjoita rungosta; long-manuscript stage P8): the
+   * write flow of Kirjoita kohdistimeen without its prompt. The draft goes at the end of the chapter or at the
+   * caret, as a paragraph of its own (stepPlace); the page goes to it when it starts out of sight
+   * (showDraftPlace). It is one pending block, and the author accepts, rejects or retries it. buildTask(project) gives the
+   * step's task (outlinePass.js stepTask), built again for Uusi yritys from the outline as it is then.
+   * @param {{chapterId: string, place?: 'end'|'cursor', direction?: string, buildTask: (project: object) => object|null,
+   *   action?: string, actionLabel?: string, onGone?: (kind: string, text: string) => void}} options
+   *   onGone: what to say when an attempt ends with nothing to show and the draft is gone (a failure, a stop before
+   *   the first sentence); without it a notice says it as it is
+   * @returns {Promise<{ok: true, blockId: string} | {ok: false, code: string, message: string}>}
+   */
+  function writeStep(options) {
+    const { chapterId, place = 'end', direction = '', buildTask, action = 'outline-step', actionLabel = STEP_LABEL, onGone = null } = options || {};
+    const refuse = (code, message) => Promise.resolve({ ok: false, code, message: message || '' });
+    const check = () => {
+      if (!aiOn()) return { code: 'ai-off', message: '' };
+      const view = getView();
+      const editor = getEditor();
+      if (!view || !editor || chapterId == null || chapterId !== getChapterId()) return { code: 'no-editor', message: NO_EDITOR_TEXT };
+      if (typeof buildTask !== 'function') return { code: 'no-task', message: STEP_GONE_TEXT };
+      if (context.isBlocked(project(), chapterId)) return { code: 'noAI', message: context.noAIMessage };
+      // One request at a time, and a chapter holds one draft
+      if (active) return { code: 'busy', message: BUSY_TEXT };
+      const block = typeof editor.getInsertBlock === 'function' ? editor.getInsertBlock() : null;
+      if (block && block.state === 'pending') {
+        if (typeof editor.revealPos === 'function' && Number.isFinite(block.pos)) editor.revealPos(block.pos);
+        return { code: 'conflict', message: promptMessage('conflict') };
+      }
+      if (prompt) return { code: 'prompt', message: PROMPT_OPEN_TEXT };
+      return null;
+    };
+    const first = check();
+    if (first) return refuse(first.code, first.message);
+
+    const holder = { awaitingLemmas: false };
+    return new Promise((resolve) => {
+      const go = () => {
+        // The wait may have taken a moment: everything is read again
+        const again = check();
+        if (again) {
+          resolve({ ok: false, code: again.code, message: again.message });
+          return;
+        }
+        const view = getView();
+        const editor = getEditor();
+        const value = editor.value;
+        const at = place === 'cursor' ? stepPlace(value, Math.max(editor.selectionStart, editor.selectionEnd)) : value.length;
+        const pos = writePlace(value, at);
+        const shot = typeof editor.getSuggestions === 'function' ? editor.getSuggestions() : null;
+        if (shot && Array.isArray(shot.pending) && shot.pending.some((item) => item.from <= pos && pos <= item.to)) {
+          resolve({ ok: false, code: 'conflict', message: promptMessage('conflict') });
+          return;
+        }
+        const record = {
+          blockId: null,
+          chapterId,
+          view,
+          pos,
+          direction: String(direction || '').trim(),
+          length: 'step',
+          step: { buildTask, action, actionLabel, onGone },
+          system: '',
+          messages: [],
+          maxTokens: 0
+        };
+        let refusal = null;
+        if (!prepareWrite(record, editor, pos, (reason) => { refusal = reason; })) {
+          const text = (refusal && (refusal.blocked || refusal.note)) || STEP_GONE_TEXT;
+          resolve({ ok: false, code: refusal && refusal.blocked ? 'noAI' : 'refused', message: text });
+          return;
+        }
+        const started = editor.startInsertBlock({
+          pos,
+          meta: {
+            source: 'faust',
+            action,
+            actionLabel,
+            instruction: record.direction,
+            provider: null,
+            model: ai.modelFor('prose'),
+            requestLogId: null
+          }
+        });
+        if (!started || !started.ok) {
+          resolve({ ok: false, code: 'conflict', message: promptMessage('conflict') });
+          return;
+        }
+        record.blockId = started.blockId;
+        writes.push(record);
+        while (writes.length > MAX_WRITES) writes.shift();
+        sendWrite(record);
+        showDraftPlace(editor, pos);
+        resolve({ ok: true, blockId: started.blockId });
+      };
+      whenLemmas(holder, chapterId, direction, go);
+    });
   }
 
   function sendWrite(record) {
@@ -1257,7 +1415,7 @@ function createQuickEdit(deps) {
           request.sent = shown;
         }
       },
-      meta: { action: 'write-here', actionLabel: WRITE_LABEL, instruction: record.direction, chapterId: record.chapterId }
+      meta: { action: actionOf(record), actionLabel: labelOf(record), instruction: record.direction, chapterId: record.chapterId }
     });
     request.handle = handle;
 
@@ -1308,7 +1466,8 @@ function createQuickEdit(deps) {
         return;
       }
       editor.finishInsertBlock(record.blockId, { status: 'stopped', text: '' });
-      if (gone()) reopenWrite(record, pos, { note: promptMessage('no-sentence'), afterRequest: true });
+      // A stop is not a failure (R-21): a step's owner says it as an info notice, as Pikamuokkaus does
+      if (gone()) reopenOrTell(record, pos, { note: promptMessage('no-sentence'), afterRequest: true, kind: 'info' });
       // Earlier attempts stay on screen: say why the new one went
       else notify('info', promptMessage('no-sentence'));
       return;
@@ -1338,7 +1497,7 @@ function createQuickEdit(deps) {
 
     // An empty attempt disappears; when it was the only one, so does the block
     editor.finishInsertBlock(record.blockId, { status: 'error', text: '', note: result.reasonText });
-    if (gone()) reopenWrite(record, pos, { note: result.reasonText || null, afterRequest: true });
+    if (gone()) reopenOrTell(record, pos, { note: result.reasonText || null, afterRequest: true });
     // Earlier attempts stay on screen: the reason has no other place
     else if (result.reasonText) notify('error', result.reasonText);
   }
@@ -1664,7 +1823,7 @@ function createQuickEdit(deps) {
     modelList = null;
   }
 
-  return { open, host: { handle }, isPromptFocused, fieldOwnsUndo, blocksMenuAction, contextChanged, contextChecked, cancelAll, reset };
+  return { open, writeStep, host: { handle }, isPromptFocused, fieldOwnsUndo, blocksMenuAction, contextChanged, contextChecked, cancelAll, reset };
 }
 
 module.exports = { createQuickEdit };

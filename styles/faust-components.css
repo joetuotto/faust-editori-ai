@@ -1218,6 +1218,52 @@ button.faust-ledger__quote:hover { color: var(--text); }
 .faust-ledger__resolve > .faust-field { margin: 0; }
 /* end P4 */
 
+/* P8: Runko, the outline of a chapter (OutlineEditor.js): Tietopaneeli ▸ Luku and the card view's popover */
+.faust-outline__body { display: flex; flex-direction: column; gap: var(--sp-3); }
+.faust-outline, .faust-outline__proposed { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+/* A step: the box, its number, the author's sentence and the three actions; the sentence takes the rest */
+.faust-outline__step { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: start; gap: 0 var(--sp-2); padding: var(--sp-1) 0; border-top: var(--bw) solid var(--rule); }
+.faust-outline > .faust-outline__step:first-child { border-top: 0; }
+.faust-outline__box { display: inline-flex; align-items: center; height: 20px; cursor: pointer; }
+.faust-outline__num { font: var(--type-meta); line-height: 20px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.faust-outline__text { display: block; width: 100%; min-height: 20px; padding: 0; background: none; border: 0; border-radius: var(--radius-xs); text-align: left; font: var(--type-serif-sm); color: var(--text); overflow-wrap: anywhere; cursor: text; }
+.faust-outline__text:hover { background: var(--fill-hover); }
+.faust-outline__field { min-height: 0; padding: 0 var(--sp-1); font: var(--type-serif-sm); }
+.faust-outline__actions { display: inline-flex; gap: var(--sp-half); margin-top: -2px; }
+/* A written step is read as done: its sentence steps back */
+.faust-outline__step[data-done="true"] .faust-outline__text { color: var(--text-3); }
+.faust-outline__add { display: flex; gap: var(--sp-2); }
+.faust-outline__add > .faust-input { flex: 1 1 auto; min-width: 0; }
+.faust-outline__add > .faust-btn { flex: none; }
+.faust-outline__proposals { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); background: var(--fill-subtle); border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--rule); }
+.faust-outline__proposal { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2) 0; border-top: var(--bw) solid var(--rule); }
+.faust-outline__proposed > .faust-outline__proposal:first-child { border-top: 0; padding-top: 0; }
+.faust-outline__proposal > .faust-serif { font: var(--type-serif-sm); overflow-wrap: anywhere; }
+.faust-outline__decide { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); }
+.faust-outline__commands { display: flex; flex-direction: column; gap: var(--sp-2); }
+/* The card's line Runko: 4 askelta, between the summary and the foot */
+.faust-card__outline { align-self: flex-start; }
+
+/* The bar of Kirjoita rungosta in the dock: the suggestion bar's surface, three lines instead of one. It is as wide
+   as its words need, at most 560px, and never runs past the dock's 16px edges */
+.faust-outlinebar {
+  display: flex; flex-direction: column; gap: var(--sp-1); width: min(560px, 100%); flex: none;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
+  background: var(--surface-raised); color: var(--text-2);
+  border: var(--bw) solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-2);
+  font: var(--type-ui); user-select: none;
+  animation: faust-rise var(--dur-fast) var(--ease-out);
+}
+.faust-outlinebar__head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.faust-outlinebar__title { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; color: var(--text); }
+.faust-outlinebar__title > .faust-kept-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.faust-outlinebar[aria-busy="true"] .faust-outlinebar__title { color: var(--accent-text); }
+.faust-outlinebar__step { padding-right: var(--sp-2); font: var(--type-serif-sm); color: var(--text); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; user-select: text; }
+.faust-outlinebar__note { padding-right: var(--sp-2); font: var(--type-meta); color: var(--text-3); }
+.faust-outlinebar__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding-right: var(--sp-2); margin-top: var(--sp-1); }
+.faust-outlinebar__go { margin-left: auto; }
+/* end P8 */
+
 /* ============ 14 Editor (CodeMirror) ============
  * Specificity (0,3,0) or more: at least one class more than the CodeMirror theme, which is
  * injected last, and two more than the highlight classes, so no !important is needed.

@@ -4,12 +4,13 @@
  * Kept out of the component so that Jest reads it: the reason in
  * '<Toiminto> epäonnistui: <syy>.', the sentences that are shown as they are
  * instead of a failure (a stop, the "Tekoäly pois" switch, the "Ei tekoälylle"
- * wire guard), the plan of a whole-book run of Magnum Opus that leaves the
- * chapters marked "Ei tekoälylle" out, and the guard that sends a result of
- * voice editing, the Hybrid rewrite or the Liminal Engine back to the text it
- * was made for (contracts.md 10.2 and 11.2 C, rule 14). Also the answer
- * language of the old prompts (menu spec D.7) and what Magnum Opus is told
- * about the chapter it writes (chapterOutline). Tee tiivistelmä left for the
+ * wire guard), and the guard that sends a result of voice editing or the
+ * Liminal Engine back to the text it was made for (contracts.md 10.2 and 11.2 C,
+ * rule 14). Also the answer language of the old prompts (menu spec D.7). The
+ * plan of Magnum Opus's whole-book run (bookRunPlan) and what it was told about
+ * a chapter (chapterOutline) went with it in the long-manuscript stage P8, when
+ * Magnum Opus moved to writing from the outline (outlinePass.js); so did the
+ * Hybrid dialog's rewrite of a selection. Tee tiivistelmä left for the
  * request layer in the long-manuscript stage P2 (summaryPass.js); Analysoi
  * luku and Pika-arvio became checks of Tarkistus in stage P3, and with them
  * went the last old path that wrote a chapter's summary (summaryFields):
@@ -21,8 +22,6 @@
 const { AI_OFF_SENTENCE } = require('../format.fi.js');
 const { reasonText } = require('./aiClient.js');
 const { relocateTarget } = require('../../editor/suggestionModel.js');
-const { readSummary } = require('../project/chapterSummary.js');
-const { stripTodos } = require('./contextBuilder.js');
 
 /**
  * The reason in '<Toiminto> epäonnistui: <syy>.' (menu spec B.12): one trailing
@@ -55,47 +54,6 @@ function asIsNotice(error) {
   if (Object.prototype.hasOwnProperty.call(AS_IS_KINDS, whole)) return { kind: AS_IS_KINDS[whole], text: whole };
   if (WIRE_GUARD.test(text)) return { kind: 'error', text: whole };
   return null;
-}
-
-/**
- * Magnum Opus, all chapters, without the chapters marked "Ei tekoälylle"
- * (contracts.md rule 16): those are not written and lend no text to the other
- * chapters' requests.
- *
- * BatchProcessor numbers a chapter by its place in the book and reads the
- * chapters before it, so the run is planned as runs of neighbouring chapters
- * (processChapters' startFrom / stopAt) over the whole book. `lent` is the
- * project the run reads: a protected chapter keeps its title, its text and
- * summaries are empty.
- *
- * @returns { runs: [{ startFrom, stopAt }], written: number, skipped: [{ id, title }], lent }
- */
-function bookRunPlan(project) {
-  const structure = project && Array.isArray(project.structure) ? project.structure : [];
-  const isProtected = (chapter) => !!chapter && chapter.noAI === true;
-  const runs = [];
-  const skipped = [];
-  let written = 0;
-
-  structure.forEach((chapter, index) => {
-    if (isProtected(chapter)) {
-      skipped.push({ id: chapter.id, title: chapter.title || '' });
-      return;
-    }
-    written += 1;
-    const last = runs[runs.length - 1];
-    if (last && last.stopAt === index) last.stopAt = index + 1;
-    else runs.push({ startFrom: index, stopAt: index + 1 });
-  });
-
-  const lent = skipped.length === 0 ? project : {
-    ...project,
-    structure: structure.map(chapter => (isProtected(chapter)
-      ? { ...chapter, content: '', synopsis: '', synopsisAI: '', synopsisManual: '' }
-      : chapter))
-  };
-
-  return { runs, written, skipped, lent };
 }
 
 /**
@@ -152,22 +110,6 @@ function answerLanguageRule(language, fixed) {
   return `Write every free-text value in ${name}, names as they are. Keep the JSON keys${values} exactly as given above, in English.`;
 }
 
-/**
- * What Magnum Opus is told about the chapter it writes, in the shape
- * BatchProcessor.buildGenerationPrompt reads: the title, the summary in use
- * and the author's notes, without [TODO: …] notes. One chapter and the
- * whole-book run both build it here, so the prompt reads the field the app
- * writes. (Before, one passed the bare title and the other a field `outline`
- * the prompt never read: the model got neither title nor summary.)
- * @returns {{ title: string, synopsis: string, notes: string }}
- */
-function chapterOutline(chapter) {
-  const text = (value) => (typeof value === 'string' ? stripTodos(value).trim() : '');
-  const given = chapter && typeof chapter === 'object' ? chapter : {};
-  return { title: text(given.title), synopsis: text(readSummary(given)), notes: text(given.notes) };
-}
-
 module.exports = {
-  failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText,
-  answerLanguageRule, chapterOutline
+  failureReason, asIsNotice, sentTarget, placeSentText, answerLanguageRule
 };

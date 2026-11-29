@@ -25,11 +25,7 @@ const CRITICAL_FILES = [
   { src: 'src/components/Modals/ThreadSheetModal.js', dst: 'dist/src/components/Modals/ThreadSheetModal.js' },
   { src: 'src/components/Modals/ChapterSheetModal.js', dst: 'dist/src/components/Modals/ChapterSheetModal.js' },
   { src: 'src/components/ClaudeChat/ClaudeChat.js', dst: 'dist/src/components/ClaudeChat/ClaudeChat.js' },
-  { src: 'src/services/ai/BatchProcessor.js', dst: 'dist/src/services/ai/BatchProcessor.js' },
   { src: 'src/services/ai/CostOptimizer.js', dst: 'dist/src/services/ai/CostOptimizer.js' },
-  { src: 'src/services/ai/StoryContinuityTracker.js', dst: 'dist/src/services/ai/StoryContinuityTracker.js' },
-  { src: 'src/services/ai/HybridWritingFlow.js', dst: 'dist/src/services/ai/HybridWritingFlow.js' },
-  { src: 'src/services/ai/RefinementManager.js', dst: 'dist/src/services/ai/RefinementManager.js' },
   { src: 'src/services/story/PlotThreadTracker.js', dst: 'dist/src/services/story/PlotThreadTracker.js' }
 ];
 

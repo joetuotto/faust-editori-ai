@@ -245,7 +245,8 @@ describe('the old handlers choose no model themselves (A-L13, A-L16)', () => {
 
   test('no retired model id literal is left where requests are routed', () => {
     const root = path.join(__dirname, '..', '..');
-    const files = ['electron.js', 'preload.js', 'app.js', 'src/services/ai/HybridWritingFlow.js'];
+    // HybridWritingFlow.js, the fourth file here, went with the Hybrid dialog in long-manuscript stage P8
+    const files = ['electron.js', 'preload.js', 'app.js'];
     const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => (
       entry.isDirectory() ? walk(path.join(dir, entry.name)) : entry.name.endsWith('.js') ? [path.join(dir, entry.name)] : []));
     const all = [...files.map(file => path.join(root, file)), ...walk(path.join(root, 'src', 'components'))];

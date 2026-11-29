@@ -104,6 +104,8 @@ function createSuggestionController(deps = {}) {
                                   // ({ dropped: true } once its editor went: the dialog is still open)
   let bulkSnapshotId = null;      // snapshot taken for the bulk accept that is running
   const blockHandlers = new Set();
+  // Who is told of a decision on a draft (Tekoälyn luonnos): Magnum Opus marks the step of its outline (stage P8)
+  const decisionHandlers = new Set();
   // blockId → index of the attempt that was still being written when its chapter was left: its
   // request row exists only when the cancelled request ends, after the editor went (linkStoredBlock)
   const awaitingLog = new Map();
@@ -219,6 +221,8 @@ function createSuggestionController(deps = {}) {
       viewMode: shot ? shot.viewMode : 'changes',
       notice: shot ? shot.notice : null,
       blockStatus: draft ? draft.status : null,
+      // Which draft it is: Kirjoita rungosta knows the drafts of its steps by their ids (long-manuscript stage P8)
+      blockId: draft ? draft.id : null,
       // The finished draft is the current item of the review order: the bar names it (Tekoälyn luonnos)
       blockCurrent: !!draft && shot.currentId === draft.id,
       // A bulk accept leaves these; the bar says so
@@ -290,6 +294,24 @@ function createSuggestionController(deps = {}) {
         after: single ? String(group.items[0].insert || '') : null,
         snapshotId: extra.snapshotId == null ? null : extra.snapshotId
       });
+    }
+  }
+
+  // A decision on a draft, for whoever listens (onBlockDecision): the items of a decision that are drafts, by
+  // their ids. Every handler is called, whatever an earlier one did; an error of one is not passed on, so the
+  // decision itself, the log and the bar go on.
+  function blockDecided(decision, items, chapterId, extra = {}) {
+    if (decisionHandlers.size === 0 || !Array.isArray(items)) return;
+    for (const item of items) {
+      if (!item || !item.block || item.id == null) continue;
+      const event = { decision, blockId: String(item.id), chapterId, redo: !!extra.redo };
+      for (const handler of Array.from(decisionHandlers)) {
+        try {
+          handler(event);
+        } catch (error) {
+          // A broken listener must not undo the decision
+        }
+      }
     }
   }
 
@@ -372,9 +394,11 @@ function createSuggestionController(deps = {}) {
           switch (event.type) {
             case 'accepted':
               logDecisions('accepted', event.items, chapterId, { snapshotId: bulkSnapshotId });
+              blockDecided('accepted', event.items, chapterId);
               break;
             case 'rejected':
               logDecisions('rejected', event.items, chapterId);
+              blockDecided('rejected', event.items, chapterId);
               break;
             case 'block-action':
               runBlockHandlers(event.action, snapshot ? snapshot.block : null, chapterId);
@@ -457,7 +481,10 @@ function createSuggestionController(deps = {}) {
     }
 
     // Last, so that a failing log writer cannot keep the suggestions or the caret away
-    if (direction === 'undo' && accepted && hasText) logDecisions('accept_undone', accepted.items, step.chapterId);
+    if (direction === 'undo' && accepted && hasText) {
+      blockDecided('accept_undone', accepted.items, step.chapterId);
+      logDecisions('accept_undone', accepted.items, step.chapterId);
+    }
   }
 
   const controller = {
@@ -593,6 +620,7 @@ function createSuggestionController(deps = {}) {
         if (editor) editor.removeSuggestions(accepted.ids);
         else if (records.has(step.chapterId)) changeRecord(step.chapterId, null, state => model.reduce(state, { type: 'remove', ids: accepted.ids }));
 
+        blockDecided('accepted', accepted.items, step.chapterId, { redo: true });
         logDecisions('accepted', accepted.items, step.chapterId, { redo: true });
       } finally {
         publish();
@@ -660,6 +688,19 @@ function createSuggestionController(deps = {}) {
       if (typeof handler !== 'function') return () => {};
       blockHandlers.add(handler);
       return () => { blockHandlers.delete(handler); };
+    },
+
+    /**
+     * A decision on a draft (Tekoälyn luonnos): accepted (also by Tee uudelleen, `redo` true), rejected, or an
+     * accept undone by Kumoa (`accept_undone`; the draft is pending again). Suggestions that are not drafts are
+     * not reported here.
+     * @param {(event: {decision: 'accepted'|'rejected'|'accept_undone', blockId: string, chapterId: string, redo: boolean}) => void} handler
+     * @returns {() => void} unsubscribe
+     */
+    onBlockDecision(handler) {
+      if (typeof handler !== 'function') return () => {};
+      decisionHandlers.add(handler);
+      return () => { decisionHandlers.delete(handler); };
     },
 
     /**

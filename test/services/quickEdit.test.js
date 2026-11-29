@@ -3183,3 +3183,213 @@ describe('the wait for the base forms before a request is built (stage P6)', () 
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Long-manuscript stage P8: a step of a chapter's outline (Magnum Opus, Kirjoita rungosta) is written through the same
+// write flow, without a prompt: one pending draft, never text in the chapter. Kirjoita tekoälyn kanssa… opens the
+// write prompt at the caret.
+// ---------------------------------------------------------------------------
+
+describe('a step of the outline (writeStep)', () => {
+  const MARKED = 'Ilta pimeni.\nÅke seisoi |rannalla|.\nKolmas kappale.';
+  const STEP_TASK = { id: 'write', role: 'Kirjoitat lukua rungon mukaan.', rules: ['- Kirjoita vain askel.'], instruction: 'Kirjoita rungon askel 2/3: Åke löytää kirjeen.', instructionLabel: 'rungon askel', answerTokens: 1600 };
+  const stepOf = (h, overrides = {}) => h.quick.writeStep({
+    chapterId: 'chapter-1', place: 'end', direction: 'Åke löytää kirjeen.', buildTask: jest.fn(() => STEP_TASK), ...overrides
+  });
+
+  test('at the end of the chapter: one draft block with the step\'s task, role prose; the text is not touched', async () => {
+    const h = harness({ marked: MARKED });
+    const buildTask = jest.fn(() => STEP_TASK);
+    const result = await stepOf(h, { buildTask });
+    expect(result).toEqual({ ok: true, blockId: 'b1' });
+    const text = MARKED.replace(/\|/g, '');
+    expect(buildTask).toHaveBeenCalledWith(h.project);
+    expect(h.context.build.mock.calls[0][0]).toMatchObject({ task: STEP_TASK, chapterId: 'chapter-1', text, cursor: text.length, role: 'prose', answerTokens: 1600 });
+    expect(h.editor.startInsertBlock).toHaveBeenCalledWith({
+      pos: text.length,
+      meta: { source: 'faust', action: 'outline-step', actionLabel: 'Kirjoita rungosta', instruction: 'Åke löytää kirjeen.', provider: null, model: 'cherry:proosa-malli', requestLogId: null }
+    });
+    expect(h.lastCall.opts).toMatchObject({ role: 'prose', maxTokens: 1600, thinking: 'off' });
+    expect(h.lastCall.opts.meta).toEqual({ action: 'outline-step', actionLabel: 'Kirjoita rungosta', instruction: 'Åke löytää kirjeen.', chapterId: 'chapter-1' });
+    // No prompt opens, and the answer goes to the block only
+    expect(h.ui.openPrompt).not.toHaveBeenCalled();
+    h.lastCall.accept('Kirje oli kostea ja sen reunat repeytyneet.');
+    await flush();
+    expect(h.editor.getInsertBlock()).toMatchObject({ status: 'done', text: 'Kirje oli kostea ja sen reunat repeytyneet.' });
+    expect(h.editor.value).toBe(text);
+    expect(h.editor.proposeChanges).not.toHaveBeenCalled();
+  });
+
+  // Review of the stage, A-02: a step at a caret inside a sentence split the sentence in two
+  test('at the cursor: a step is a paragraph of its own, after the paragraph the caret (or the selection) is in', async () => {
+    const h = harness({ marked: MARKED });
+    await stepOf(h, { place: 'cursor' });
+    const text = MARKED.replace(/\|/g, '');
+    expect(h.editor.startInsertBlock.mock.calls[0][0].pos).toBe(text.indexOf('rannalla.') + 'rannalla.'.length);
+    // Inside a word of the last paragraph: the end of the chapter
+    const inWord = harness({ marked: 'Ilta pim|eni. Åke seisoi rannalla.' });
+    await inWord.quick.writeStep({ chapterId: 'chapter-1', place: 'cursor', buildTask: () => STEP_TASK });
+    expect(inWord.editor.startInsertBlock.mock.calls[0][0].pos).toBe('Ilta pimeni. Åke seisoi rannalla.'.length);
+    // Inside a sentence of the first of two paragraphs written with a blank line between
+    const middle = harness({ marked: 'Rannalla Aino löysi sinetöi|dyn lippaan, jossa oli isän kirje.\n\nToinen kappale.' });
+    await middle.quick.writeStep({ chapterId: 'chapter-1', place: 'cursor', buildTask: () => STEP_TASK });
+    expect(middle.editor.startInsertBlock.mock.calls[0][0].pos).toBe('Rannalla Aino löysi sinetöidyn lippaan, jossa oli isän kirje.'.length);
+  });
+
+  test('at the cursor at a paragraph\'s start (or on an empty line) the step goes before the paragraph', async () => {
+    const start = harness({ marked: '|Ensimmäinen kappale.\nToinen kappale.' });
+    await start.quick.writeStep({ chapterId: 'chapter-1', place: 'cursor', buildTask: () => STEP_TASK });
+    expect(start.editor.startInsertBlock.mock.calls[0][0].pos).toBe(0);
+    const second = harness({ marked: 'Ensimmäinen kappale.\n  |Toinen kappale.' });
+    await second.quick.writeStep({ chapterId: 'chapter-1', place: 'cursor', buildTask: () => STEP_TASK });
+    expect(second.editor.startInsertBlock.mock.calls[0][0].pos).toBe('Ensimmäinen kappale.\n  '.length);
+    const blank = harness({ marked: 'Ensimmäinen.\n\n|\n\nToinen.' });
+    await blank.quick.writeStep({ chapterId: 'chapter-1', place: 'cursor', buildTask: () => STEP_TASK });
+    expect(blank.editor.startInsertBlock.mock.calls[0][0].pos).toBe('Ensimmäinen.\n\n'.length);
+  });
+
+  // Review of the stage, A-01: a step written at the end of a long chapter landed out of sight
+  test('the page goes to the draft when its place is out of sight, and stays when the place is in view with room under it', async () => {
+    const far = harness({ marked: MARKED });
+    far.editor.clientHeight = 600;
+    far.editor.scrollToPos = jest.fn();
+    far.editor.lineTopOf = jest.fn(() => ({ top: 2400, bottom: 2420 }));
+    await stepOf(far);
+    const text = MARKED.replace(/\|/g, '');
+    expect(far.editor.lineTopOf).toHaveBeenCalledWith(text.length);
+    expect(far.editor.scrollToPos).toHaveBeenCalledWith(text.length, 75);
+    // Low on the screen: no room for the text that streams in under it
+    const low = harness({ marked: MARKED });
+    low.editor.clientHeight = 600;
+    low.editor.scrollToPos = jest.fn();
+    low.editor.lineTopOf = jest.fn(() => ({ top: 330, bottom: 350 }));
+    await stepOf(low);
+    expect(low.editor.scrollToPos).toHaveBeenCalledTimes(1);
+    const near = harness({ marked: MARKED });
+    near.editor.clientHeight = 600;
+    near.editor.scrollToPos = jest.fn();
+    near.editor.lineTopOf = jest.fn(() => ({ top: 120, bottom: 140 }));
+    await stepOf(near, { place: 'cursor' });
+    expect(near.editor.scrollToPos).not.toHaveBeenCalled();
+    // The text is not touched by the scroll
+    expect(far.editor.value).toBe(text);
+  });
+
+  test('refused with a reason and nothing sent: Tekoäly pois, another chapter, a protected chapter, a draft waiting, a request running', async () => {
+    const off = harness({ marked: MARKED, settings: { aiOff: true } });
+    expect(await stepOf(off)).toMatchObject({ ok: false, code: 'ai-off' });
+
+    const elsewhere = harness({ marked: MARKED });
+    expect(await stepOf(elsewhere, { chapterId: 'chapter-2' })).toEqual({ ok: false, code: 'no-editor', message: 'Pikamuokkaus toimii, kun jokin luku on auki.' });
+
+    const blocked = harness({ marked: MARKED });
+    blocked.state.blockedChapters.add('chapter-1');
+    expect(await stepOf(blocked)).toEqual({ ok: false, code: 'noAI', message: NO_AI });
+
+    const waiting = harness({ marked: MARKED });
+    waiting.editor.revealPos = jest.fn();
+    await stepOf(waiting);
+    waiting.lastCall.accept('Ensimmäinen luonnos.');
+    await flush();
+    expect(await stepOf(waiting)).toEqual({ ok: false, code: 'conflict', message: promptMessage('conflict') });
+    expect(waiting.editor.revealPos).toHaveBeenCalledWith(waiting.editor.getInsertBlock().pos);
+
+    // A step still being written: one request at a time
+    const busy = harness({ marked: MARKED });
+    await stepOf(busy);
+    expect(await stepOf(busy)).toEqual({ ok: false, code: 'busy', message: 'Edellinen tekoälypyyntö on vielä käynnissä.' });
+    expect(busy.ai.requestEdit).toHaveBeenCalledTimes(1);
+
+    for (const h of [off, elsewhere, blocked]) {
+      expect(h.ai.requestEdit).not.toHaveBeenCalled();
+      expect(h.editor.startInsertBlock).not.toHaveBeenCalled();
+    }
+    expect(waiting.ai.requestEdit).toHaveBeenCalledTimes(1);
+  });
+
+  test('an open Pikamuokkaus prompt holds the step; a step that is no longer in the outline sends nothing', async () => {
+    const h = harness({ marked: MARKED });
+    h.quick.open();
+    expect(await stepOf(h)).toEqual({ ok: false, code: 'prompt', message: 'Pikamuokkaus on auki. Sulje se ensin.' });
+    const gone = harness({ marked: MARKED });
+    expect(await stepOf(gone, { buildTask: () => null })).toEqual({ ok: false, code: 'refused', message: 'Askelta ei enää ole luvun rungossa.' });
+    expect(gone.ai.requestEdit).not.toHaveBeenCalled();
+    expect(gone.editor.startInsertBlock).not.toHaveBeenCalled();
+    const blockedByBuilder = harness({ marked: MARKED });
+    blockedByBuilder.state.nextBuilt = { blocked: 'noAI' };
+    expect(await stepOf(blockedByBuilder)).toEqual({ ok: false, code: 'noAI', message: NO_AI });
+  });
+
+  test('Uusi yritys of the step\'s draft writes the same step again, its task built again from the outline as it is then', async () => {
+    const h = harness({ marked: MARKED });
+    const buildTask = jest.fn(() => STEP_TASK);
+    await stepOf(h, { buildTask });
+    h.lastCall.accept('Ensimmäinen yritys.');
+    await flush();
+    h.blockAction('retry');
+    await flush();
+    expect(buildTask).toHaveBeenCalledTimes(2);
+    expect(h.editor.retryInsertBlock).toHaveBeenCalledWith('b1');
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(2);
+    expect(h.lastCall.opts.meta.action).toBe('outline-step');
+  });
+
+  test('a step that fails with nothing to show tells its owner, and no write prompt opens', async () => {
+    const h = harness({ marked: MARKED });
+    const onGone = jest.fn();
+    await stepOf(h, { onGone });
+    h.lastCall.fail('error', 'Ei ehdotusta: malli ei vastannut.');
+    await flush();
+    expect(h.editor.getInsertBlock()).toBeNull();
+    expect(onGone).toHaveBeenCalledWith('error', 'Ei ehdotusta: malli ei vastannut.');
+    expect(h.ui.openPrompt).not.toHaveBeenCalled();
+    expect(h.notify).not.toHaveBeenCalled();
+    // Without an owner the reason is a notice
+    const plain = harness({ marked: MARKED });
+    await stepOf(plain);
+    plain.lastCall.fail('error', 'Ei ehdotusta: malli ei vastannut.');
+    await flush();
+    expect(plain.notify).toHaveBeenCalledWith('error', 'Ei ehdotusta: malli ei vastannut.');
+    expect(plain.ui.openPrompt).not.toHaveBeenCalled();
+  });
+
+  // Review of the stage, C-04: a stop is not a failure (R-21)
+  test('a step stopped before its first whole sentence tells its owner as info, not as a failure', async () => {
+    const h = harness({ marked: MARKED });
+    const onGone = jest.fn();
+    await stepOf(h, { onGone });
+    h.lastCall.stream('<teksti>Kirje oli');
+    h.blockAction('stop');
+    await flush();
+    expect(h.editor.getInsertBlock()).toBeNull();
+    expect(onGone).toHaveBeenCalledTimes(1);
+    expect(onGone).toHaveBeenCalledWith('info', promptMessage('no-sentence'));
+    expect(h.ui.openPrompt).not.toHaveBeenCalled();
+  });
+
+  test('the step waits for the base forms of the chapter and of the step\'s words, then builds', async () => {
+    let release;
+    const lemmasReady = jest.fn(() => new Promise((resolve) => { release = resolve; }));
+    const h = harness({ marked: MARKED, deps: { lemmasReady } });
+    const pending = stepOf(h);
+    await flush();
+    expect(lemmasReady).toHaveBeenCalledWith('chapter-1', h.editor.value, ['Åke löytää kirjeen.']);
+    expect(h.context.build).not.toHaveBeenCalled();
+    release(true);
+    expect(await pending).toEqual({ ok: true, blockId: 'b1' });
+    expect(h.context.build).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Kirjoita tekoälyn kanssa… opens the write prompt (open with mode write)', () => {
+  test('at the caret, and after a selection rather than over it', () => {
+    const h = harness({ marked: 'Ilta pimeni.\nÅke seisoi |rannalla|.', deps: { writeAtCursor: true } });
+    expect(h.quick.open({ mode: 'write' })).toBe(true);
+    expect(h.prompt.mode).toBe('write');
+    expect(h.editor.captureRange).toHaveBeenCalledWith('Ilta pimeni.\nÅke seisoi rannalla'.length, 'Ilta pimeni.\nÅke seisoi rannalla'.length, { highlight: false });
+    // Without the mode a selection opens the edit prompt as before
+    const edit = harness({ marked: 'Ilta pimeni.\nÅke seisoi |rannalla|.', deps: { writeAtCursor: true } });
+    edit.quick.open();
+    expect(edit.prompt.mode).toBe('edit');
+  });
+});

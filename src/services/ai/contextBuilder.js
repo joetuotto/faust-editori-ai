@@ -128,6 +128,19 @@ const TASK_PROFILES = {
     payloadTag: 'teksti',
     payloadLabel: 'luvun teksti'
   },
+  // Ehdota runko (outlinePass.js, long-manuscript stage P8): the rules, the book's core, the names as they are
+  // spelled, the chapter's summary in use and the steps the outline has already. Never the chapter's text, never
+  // another chapter's outline: an outline goes out only as the instruction of its own chapter's step.
+  outline: {
+    role: 'Olet kustannustoimittaja. Suunnittelet käsikirjoituksen luvulle kohtausrungon.',
+    parts: ['brief', 'names', 'chapterSummary'],
+    limits: {},
+    namesLead: 'Erisnimet ja termit kirjoitetaan näin',
+    // The summary is the request's main text: the names it mentions are the ones the steps are written with
+    mentionsInSummary: true,
+    payloadTag: 'runko',
+    payloadLabel: 'nykyinen runko'
+  },
   // Tunnista juonilangat (threadPass.js, long-manuscript stage P5): the rules, the book's core and the list of
   // chapters the pass builds itself (their summaries, never the text of the chapter the request is built on)
   threads: {
@@ -561,8 +574,12 @@ function buildContext({
   }
 
   // Mentions are looked for in what is being sent, as capped by the limits
-  // and before any budget cut; an excluded part is not searched
-  const searched = [payload, excluded.has('before') ? '' : before, excluded.has('after') ? '' : after, instruction].join('\n');
+  // and before any budget cut; an excluded part is not searched. A task whose main text is the chapter's own
+  // summary (Ehdota runko) looks there too (review of stage P8, A-07: the names part held none of its names).
+  const ownSummary = profile.mentionsInSummary === true && wanted.has('chapterSummary') && !excluded.has('chapterSummary')
+    ? headLines(summaryLine(chapter), CHAPTER_SUMMARY_MAX_CHARS)
+    : '';
+  const searched = [payload, excluded.has('before') ? '' : before, excluded.has('after') ? '' : after, instruction, ownSummary].join('\n');
   const chosen = selectForContext({
     entries: Array.isArray(project.codex) ? project.codex : [],
     text: searched,

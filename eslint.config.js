@@ -99,7 +99,6 @@ module.exports = [
         callAIProvider: 'readonly',
         CharacterGenerator: 'readonly',
         ComplexityAnalyzer: 'readonly',
-        RefinementManager: 'readonly',
 
         // Electron globals
         electronAPI: 'readonly',

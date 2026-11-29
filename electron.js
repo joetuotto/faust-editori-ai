@@ -700,11 +700,6 @@ ipcMain.handle('dialog:unsaved-changes', async () => {
   return ['save', 'discard', 'cancel'][response] || 'cancel';
 });
 
-// Magnum Opus, all chapters (Kirjoita kaikki luvut…): left out of the menu by the owner's decision of the
-// long-manuscript plan (contract 2.3) until writing from the outline replaces Magnum Opus (stage P8).
-// app.js hides its button and ignores its action by a constant of the same name.
-const BOOK_RUN_SHOWN = false;
-
 // Application menu. Every item either uses a native role or sends one action
 // to the renderer (see the menu handler in app.js); nothing here is a stub.
 function createMenu() {
@@ -966,13 +961,14 @@ function createMenu() {
               item('Pika-arvio', 'ai-quick-check'),
               item('Tee tiivistelmä', 'ai-summary'),
               separator,
+              // Magnum Opus writes the open chapter from its outline, one step at a time (long-manuscript stage P8): the
+              // whole-chapter and the whole-book runs that replaced the text are gone
               {
                 label: 'Magnum Opus',
-                toolTip: 'Tekoäly kirjoittaa kokonaisia lukuja alusta loppuun',
+                toolTip: 'Tekoäly kirjoittaa luvun rungosta askel kerrallaan. Jokainen askel tulee luonnokseksi, jonka hyväksyt tai hylkäät.',
                 submenu: [
-                  item('Kirjoita luku…', 'magnum-opus-chapter'),
-                  // Hidden until writing from the outline replaces it (BOOK_RUN_SHOWN)
-                  ...(BOOK_RUN_SHOWN ? [item('Kirjoita kaikki luvut…', 'magnum-opus-all')] : [])
+                  item('Kirjoita rungosta', 'magnum-opus-outline'),
+                  item('Ehdota runko', 'propose-outline')
                 ]
               },
               separator,

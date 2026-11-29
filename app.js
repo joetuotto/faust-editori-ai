@@ -15,13 +15,11 @@ import { useSetting } from './src/components/useSetting.js';
 import { AiModelBadge } from './src/components/AiModelSettings.js';
 import { BookBriefFields, ChapterNoAIField, useNoAIGuard } from './src/components/ContextFields.js';
 import { normalizeContextFields, MESSAGES, isChapterBlocked } from './src/services/ai/contextBuilder.js';
-import { modelLabel } from './src/services/format.fi.js';
+import { modelLabel, AI_OFF_SENTENCE } from './src/services/format.fi.js';
 // failureReason: the reason in '<Toiminto> epäonnistui: <syy>.'; asIsNotice: a stop, the switch and
-// the wire guard shown as they are (R-21); bookRunPlan: Magnum Opus without "Ei tekoälylle" chapters;
-// sentTarget / placeSentText: an old path's result goes back to the text it was made for (R-18, R-19);
-// answerLanguageRule: the old prompts' answer language (menu spec D.7); chapterOutline: what Magnum Opus
-// is told about a chapter
-import { failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText, answerLanguageRule, chapterOutline } from './src/services/ai/oldPaths.js';
+// the wire guard shown as they are (R-21); sentTarget / placeSentText: an old path's result goes back to
+// the text it was made for (R-18, R-19); answerLanguageRule: the old prompts' answer language (menu spec D.7)
+import { failureReason, asIsNotice, sentTarget, placeSentText, answerLanguageRule } from './src/services/ai/oldPaths.js';
 // When a chapter's text and its summary last changed (stampEdits, in the project setter) and the chapter
 // tree: a chapter is found by its id also under another chapter (long-manuscript stage P1)
 import { stampEdits, summaryState, flatChapters, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
@@ -93,6 +91,15 @@ import { locateQuote } from './src/editor/locateQuote.js';
 import { projectKind } from './src/services/story/codex.js';
 import { QuickCheckResult } from './src/components/QuickCheckResult.js';
 import { ChapterReviewBadge, OldAdviceSection } from './src/components/ChapterReviewBadge.js';
+// Runko and Magnum Opus rebuilt on it (long-manuscript stage P8): the outline of a chapter and its editor (Tietopaneeli
+// ▸ Luku, the card view's popover), Ehdota runko and the task of one step on the request layer, the run of Kirjoita
+// rungosta with its bar in the dock, and the versions of an old file (nothing writes a new one any more)
+import { OutlineEditor } from './src/components/OutlineEditor.js';
+import { OutlineBar } from './src/components/OutlineBar.js';
+import { BEATS_TEXT, outlineLabel, proposalsOf, withProposals } from './src/services/story/beats.js';
+import { runChapterOutline, stepTask, proposeNotice, stepNotice, OUTLINE_TEXT } from './src/services/ai/outlinePass.js';
+import { createOutlineRun, outlineCommandState, startAction, OUTLINE_RUN_TEXT } from './src/services/story/outlineRun.js';
+import { findVersion, restoreVersion as restoreChapterVersion, rateVersion as rateChapterVersion } from './src/services/project/chapterVersions.js';
 import {
   TextPromptDialog, ConfirmDialog, ShortcutsDialog, ExportDialog, CollectionDialog,
   shortcut, shortcutKeys, count, countParts
@@ -113,16 +120,13 @@ import {
   Popover, usePopover, SigilButton, Tooltip, VoiceButton, Dialog, layerStack, Tabs, Rating, DiffView
 } from './src/components/ui.js';
 
-// Why a tekoäly command is disabled while no model is chosen (menu spec B.8: <Verb> ensin …)
-const NO_MODEL_REASON = 'Valitse ensin malli';
-
-// What Magnum Opus writes a chapter from (menu spec A.1, with the summary and the notes the prompt now gets: stage P1)
-const MAGNUM_OPUS_TIP = 'Magnum Opus – kirjoita luku tekoälyllä: tekoäly kirjoittaa koko luvun ja käyttää pohjana luvun otsikkoa, tiivistelmää, muistiinpanoja ja aiempia lukuja. Jos luvussa on jo tekstiä, se korvataan; tästä kysytään ensin.';
-
-// Magnum Opus, all chapters (Kirjoita kaikki luvut…): hidden everywhere by the owner's decision of the
-// long-manuscript plan (contract 2.3) until writing from the outline replaces Magnum Opus (stage P8). The code
-// stays; electron.js leaves the menu item out by its own constant of the same name.
-const BOOK_RUN_SHOWN = false;
+// What Magnum Opus does since the long-manuscript stage P8: it writes the chapter from its outline, one step at a
+// time, each step a draft the author accepts or rejects (menu spec G). The whole-chapter run that replaced the
+// text and the whole-book run are gone.
+const MAGNUM_OPUS_TIP = OUTLINE_TEXT.writeTip;
+// Luvun versiot without versions: nothing writes a new version since stage P8 (the old Magnum Opus and Kirjoita luku
+// uudelleen did, when they replaced the chapter's text)
+const VERSIONS_EMPTY_HINT = 'Tekoäly ei korvaa luvun tekstiä, joten uusia versioita ei synny. Tilannekuva tallentaa koko projektin (Tiedosto ▸ Tilannekuvat).';
 
 const { createElement: e, useState, useEffect, useLayoutEffect, useRef, useMemo } = React;
 
@@ -345,8 +349,7 @@ const formatCostFi = (amount) => {
   return 'noin ' + value.toLocaleString('fi-FI', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $';
 };
 
-// CharacterGenerator, callAIProvider, and RefinementManager
-// are now loaded from src/services/ai/ as IIFE modules
+// CharacterGenerator and callAIProvider are loaded from src/services/ai/ as IIFE modules
 
 // Create default project structure
 const createDefaultProject = () => ({
@@ -714,9 +717,7 @@ function FAUSTApp() {
     setSelectedThread(null);
   };
 
-  // Refinement state
-  const [showRegenerateDialog, setShowRegenerateDialog] = useState(false);
-  const [regenerateFeedback, setRegenerateFeedback] = useState('');
+  // Luvun versiot (an old file's versions: read, rated, restored)
   const [showVersionHistory, setShowVersionHistory] = useState(false);
   const [showVersionComparison, setShowVersionComparison] = useState(false);
   const [comparisonVersionId, setComparisonVersionId] = useState(null);
@@ -727,15 +728,14 @@ function FAUSTApp() {
   // A proposal is not a plot thread: it is added to project.plotThreads only when the author confirms it.
   const [threadProposals, setThreadProposals] = useState(null);
 
-  // HybridWritingFlow state
-  const [showContinueDialog, setShowContinueDialog] = useState(false);
-  const [hybridMode, setHybridMode] = useState('continue'); // 'continue', 'expand', 'rewrite', 'scene'
-  const [continueParagraphs, setContinueParagraphs] = useState(2);
-  const [continuePreview, setContinuePreview] = useState('');
-  const [continuingWriting, setContinuingWriting] = useState(false);
-  const [hybridInput, setHybridInput] = useState(''); // For outline/instructions/scene description
-  const [hybridTargetWords, setHybridTargetWords] = useState(1000);
-  const [hybridStyle, setHybridStyle] = useState('vivid'); // 'vivid', 'concise', 'descriptive', 'dialogue-heavy'
+  // Runko (stage P8): the Luku tab's outline takes the focus, with the hint when Kirjoita rungosta found no outline
+  // ({ tick, chapterId, hint }); the chapter whose Ehdota runko runs; the model each chapter's proposals came from;
+  // the card view's popover of one chapter's outline
+  const [outlineFocus, setOutlineFocus] = useState({ tick: 0, chapterId: null, hint: false });
+  const [outlineProposing, setOutlineProposing] = useState(null);
+  const [outlineModels, setOutlineModels] = useState({});
+  const outlinePop = usePopover();
+  const [outlineCardId, setOutlineCardId] = useState(null);
 
   // Voice state
   const [voiceInputAvailable, setVoiceInputAvailable] = useState(false);
@@ -806,9 +806,7 @@ function FAUSTApp() {
 
   // Settings state
 
-  // AI Generation state
-  const [isGenerating, setIsGenerating] = useState(false);
-  // The one busy notification of a running Magnum Opus, rewrite or analysis (R-61): its handle is held
+  // The one busy notification of a running analysis (R-61): its handle is held
   // here, its text (and the batch progress, when the main process reports one) follows the run, and it
   // closes before the run's result is shown. Never a box above the text as well.
   const busyRef = useRef(null);
@@ -820,17 +818,15 @@ function FAUSTApp() {
     if (busyRef.current) busyRef.current.close();
     busyRef.current = null;
   };
-  // Which Magnum Opus command runs (the busy face goes on its button): null | 'one' | 'all'
-  const [magnumOpusRun, setMagnumOpusRun] = useState(null);
   // Which of Analysoi luku, Pika-arvio and Tee tiivistelmä runs: null | 'analyze' | 'quick' | 'summary'
   const [analysisBusy, setAnalysisBusy] = useState(null);
 
   // The tekoälyn lähde as the main process reports it ({ provider, model, ... }); null until known,
   // which counts as "not Cherry Studio". AIProviderSettings keeps it current (onProviderChange).
   const [aiSource, setAiSource] = useState(null);
-  // No model is chosen for the old paths (a first run: the source is set, its model is not). Their
-  // commands on screen are then disabled with NO_MODEL_REASON instead of failing after the press.
-  // False while the settings are not read yet.
+  // No model is chosen as the default (a first run: the source is set, its model is not): Magnum Opus's
+  // Kustannusarvio then has no model to estimate. False while the settings are not read yet.
+  // The commands of the request layer have no model rule of their own (stage P8 review, C-05).
   const noDefaultModel = !!aiSource && !(aiSource.provider === 'cherry' ? aiSource.model : aiSource.anthropicModel);
 
   // Panel collapse state
@@ -921,7 +917,6 @@ function FAUSTApp() {
     [codexDraftsRef, summaryDraftsRef].forEach(ref => { if (ref.current) ReactDOM.flushSync(() => ref.current.flush()); });
   };
   const codexDraftsPending = () => [codexDraftsRef, summaryDraftsRef].some(ref => !!(ref.current && ref.current.pending()));
-  const callAIRef = useRef(null);             // the callAIWithMode of the latest render, for long-lived services
   const menuHandlerRef = useRef(null);        // see the menu handler
   const quickEditRef = useRef(null);          // Pikamuokkaus (Cmd+K): the quick-edit controller, created below
   // Kielenhuolto's suspect-word guard: Voikko, else the system spell checker, else none (refreshed at start)
@@ -966,15 +961,10 @@ function FAUSTApp() {
   const [projectEpoch, setProjectEpoch] = useState(0);
   // What the old paths SENT to the model (sentTarget: chapter, text, offsets, project epoch), stored
   // together with the result it answers, so that result goes back there and nowhere else
-  const oldPathTargetRef = useRef({ voice: null, rewrite: null, liminal: null });
+  const oldPathTargetRef = useRef({ voice: null, liminal: null });
 
-  // AI Modules refs
-  const batchProcessorRef = useRef(null);
-  const bookRunRef = useRef(false);             // a whole-book run is under way: the processor reads bookRunPlan(project).lent
+  // AI Modules refs (the AI writing modes' cost counter stays until stage P11)
   const costOptimizerRef = useRef(null);
-  const continuityTrackerRef = useRef(null);
-  const hybridFlowRef = useRef(null);
-  const refinementManagerRef = useRef(null);
   const plotThreadTrackerRef = useRef(null);
 
   // Get active chapter (by its id wherever it stands: a file made elsewhere may hold chapters under a chapter)
@@ -1012,6 +1002,40 @@ function FAUSTApp() {
       askConfirm: (...args) => askConfirm(...args)
     });
   }
+  // Magnum Opus from the outline (stage P8): the run of Kirjoita rungosta and the drafts of its steps. A step is
+  // written through the write flow of Pikamuokkaus (writeStep, role prose) as one pending draft; the suggestion
+  // layer tells of a decision on a draft, and an accepted step's draft marks the step written (outlineRun.js).
+  // Nothing of this writes a chapter's text: the author's accept does. A failed step names its chapter.
+  const [, setOutlineTick] = useState(0);
+  const outlineRunRef = useRef(null);
+  const stepGoneRef = useRef(() => {});
+  if (!outlineRunRef.current) {
+    outlineRunRef.current = createOutlineRun({
+      findChapter: (chapterId) => findChapter(projectRef.current.structure, chapterId),
+      setChapter: (chapterId, fn) => {
+        setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, fn) }));
+        setUnsavedChanges(true);
+      },
+      writeStep: (options) => quickEditRef.current.writeStep({
+        chapterId: options.chapterId,
+        place: options.place,
+        direction: options.direction,
+        // Built again for Uusi yritys: the outline as it is then
+        buildTask: (current) => {
+          const chapter = findChapter(current && current.structure, options.chapterId);
+          return chapter
+            ? stepTask({ beats: chapter.beats, beatId: options.beatId, projectKind: projectKind(current), language: current.language })
+            : null;
+        },
+        // Read at the time of the call: the run is made once, the notice's function in every render (C-11)
+        onGone: (kind, text) => stepGoneRef.current(options.chapterId, kind, text)
+      }),
+      onChange: () => setOutlineTick(tick => tick + 1)
+    });
+    suggestionsRef.current.onBlockDecision((event) => outlineRunRef.current.onBlockDecision(event));
+  }
+  // Magnum Opus is writing while a step's draft streams in the open chapter: the other AI commands wait for it
+  const isGenerating = outlineRunRef.current.isWriting(suggestionInfo);
   // What the editor tells of the manuscript goes to Pikamuokkaus. A right click is first reported to main as it
   // is, without AI commands: Kirjaa valinta… of Jatkuvuuskirja is a local command that stays with "Tekoäly pois"
   // and in a chapter marked "Ei tekoälylle" (stage P4). Pikamuokkaus then reports the same click with its own
@@ -1064,7 +1088,6 @@ function FAUSTApp() {
   const totalWords = countProjectWords(project.structure);
   const chapterWords = countWords(activeChapter?.content);
   const chapterCharacters = countCharacters(activeChapter?.content);
-  const activeChapterIndex = project.structure.findIndex(ch => ch.id === activeChapterId);
 
   // Apply theme: at once on the first run, with the swipe when the author switches
   const themeAppliedRef = useRef(false);
@@ -1280,10 +1303,11 @@ function FAUSTApp() {
       case 'ai-analyze': runAnalyze(); break;
       case 'ai-quick-check': runQuickCheck(); break;
       case 'ai-summary': runSummary(); break;
-      case 'magnum-opus-chapter': if (activeChapter) generateChapter(activeChapter.id); break;
-      // Kirjoita kaikki luvut… is hidden until writing from the outline replaces it (BOOK_RUN_SHOWN)
-      case 'magnum-opus-all': if (BOOK_RUN_SHOWN) askAndGenerateAllChapters(); break;
-      case 'show-ai-writing': openAiWriting(); break;
+      // Magnum Opus (stage P8): Kirjoita rungosta and Ehdota runko of the open chapter; Kirjoita tekoälyn kanssa…
+      // opens the write prompt of Pikamuokkaus at the caret (its old dialog is gone)
+      case 'magnum-opus-outline': writeFromOutline(); break;
+      case 'propose-outline': runProposeOutline(); break;
+      case 'show-ai-writing': openWritePrompt(); break;
       case 'voice-edit': if (voiceState === 'idle') handleVoiceEdit(); break;
       case 'show-ai-settings': openAISettings(); break;
       // Kielen työkalut (I-06): each shows its tab; with "Tekoäly pois" the menu has no Kielenhuolto…
@@ -1598,6 +1622,18 @@ function FAUSTApp() {
   const threadNoticesRef = useRef(null);
   if (!threadNoticesRef.current) threadNoticesRef.current = createChapterNotices();
   const threadNotices = threadNoticesRef.current;
+  // The same for Runko and Magnum Opus (stage P8), by chapter:
+  //   'propose'  Ehdota runko that ended with proposals while the outline was not on screen, or failed: goes when
+  //              the chapter's next Ehdota runko starts
+  //   'step'     a step of Kirjoita rungosta that failed with nothing to show: goes when the chapter's next step starts
+  // Näytä opens the chapter's Runko through the showOutlineEditor of the newest render.
+  const outlineNoticesRef = useRef(null);
+  if (!outlineNoticesRef.current) outlineNoticesRef.current = createChapterNotices();
+  const outlineNotices = outlineNoticesRef.current;
+  const openOutlineRef = useRef(null);
+  const showOutlineAction = (chapterId) => ({ label: OUTLINE_TEXT.show, onClick: () => openOutlineRef.current(chapterId) });
+  // The chapters whose outline is on screen in this render (the Luku tab, the card view's popover)
+  const outlineShownRef = useRef(new Set());
   const openThreadsRef = useRef(null);         // the Projekti tab with the proposals, as the newest render opens it
   const threadRunRef = useRef(null);           // the running thread detection's handle ({ done, cancel })
   const rejectedThreadsRef = useRef(new Set()); // names of the proposals rejected in this project since it was opened
@@ -2514,9 +2550,15 @@ function FAUSTApp() {
     suggestionsRef.current.reset();
     // The Pikamuokkaus prompt, its request and its attempts belong to the previous project
     if (quickEditRef.current) quickEditRef.current.reset();
-    // The old paths' results on screen (voice, Liminal Engine, Kirjoita tekoälyn kanssa) and their targets
-    oldPathTargetRef.current = { voice: null, rewrite: null, liminal: null };
-    setVoiceDiffView(null); setAiSuggestion(null); setContinuePreview('');
+    // The old paths' results on screen (voice, Liminal Engine) and their targets
+    oldPathTargetRef.current = { voice: null, liminal: null };
+    setVoiceDiffView(null); setAiSuggestion(null);
+    // Kirjoita rungosta: the run, its bar and which draft belongs to which step are the previous book's (stage P8)
+    outlineRunRef.current.reset();
+    outlineNotices.closeAll();
+    setOutlineModels({});
+    setOutlineCardId(null);
+    outlinePop.close();
     // A Liitä muokkauksina dialog compared the previous project's text (reset() dropped its target)
     setPasteEditsRequest(null);
     // Miksi? answers belong to the previous project's changes (Kielen työkalut remounts with the epoch)
@@ -2966,28 +3008,6 @@ function FAUSTApp() {
     return response;
   };
 
-  // Long-lived services call through this ref, so they always reach the
-  // callAIWithMode of the latest render
-  callAIRef.current = callAIWithMode;
-  const callAIStable = (...args) => callAIRef.current(...args);
-
-  // RefinementManager reads the reply as a string (or .content / .text), while callAIWithMode
-  // answers { success, data }. This hands it the text and turns a failed or empty answer into
-  // an error, so that a failure never becomes an empty new text of the chapter.
-  const refinementCall = async (prompt, options) => {
-    const response = await callAIStable(prompt, options);
-    if (typeof response === 'string') {
-      if (!response.trim()) throw new Error('tekoäly ei palauttanut tekstiä');
-      return response;
-    }
-    // The error as main gave it: the caller's catch makes the reason, and a stop or the switch
-    // keeps its sentence whole for asIsNotice (R-21)
-    if (!response || response.success === false) throw new Error(String((response && response.error) || 'tuntematon virhe'));
-    const text = response.data || response.content || response.text || '';
-    if (!String(text).trim()) throw new Error('tekoäly ei palauttanut tekstiä');
-    return text;
-  };
-
   // AI Cast Analysis
   const analyzeCast = async (characterTypes) => {
     const prompt = `You are a character psychologist analyzing a book's cast.
@@ -3401,469 +3421,193 @@ ${answerLanguageRule(project.language, [])}`;
     }
   };
 
-  // BUG-18: before tekoäly replaces a chapter, the author's text is kept. When the text differs
-  // from the chapter's current version (or there is none), it is added to the versions as
-  // 'Oma teksti' (generatedFrom.mode 'manual'); the next version's id counts this one too.
-  const versionsKeepingOwnText = (chapter) => {
-    const versions = chapter.versions || [];
-    const text = chapter.content || '';
-    if (!text.trim()) return versions;
-    const current = versions.find(v => v.id === chapter.currentVersion) || versions[versions.length - 1];
-    if (current && current.content === text) return versions;
-    return [...versions, {
-      id: `v${versions.length + 1}`,
-      content: text,
-      timestamp: new Date().toISOString(),
-      generatedFrom: {
-        mode: 'manual',
-        prompt: null,
-        model: null,
-        basedOn: chapter.currentVersion || (current ? current.id : null)
-      },
-      userRating: null,
-      userFeedback: null,
-      wordCount: countWords(text)
-    }];
+  // ---------------------------------------------------------------------
+  // Magnum Opus from the outline (long-manuscript stage P8). Kirjoita rungosta opens the bar of the open chapter
+  // (OutlineBar.js), where the author chooses where a step goes; Kirjoita seuraava askel writes the first step that
+  // is not written as one pending draft through the write flow of Pikamuokkaus (role prose). The draft is part of the
+  // chapter only when the author accepts it, and the accept marks the step written (outlineRun.js). Nothing here
+  // writes a chapter's text. Gone with this stage: the old Magnum Opus (BatchProcessor: a whole chapter written and
+  // the text replaced, the whole book in one run) and Kirjoita luku uudelleen (RefinementManager).
+  // ---------------------------------------------------------------------
+
+  // Tietopaneeli ▸ Luku with the chapter's Runko: from Kirjoita rungosta on a chapter without an outline (with the
+  // hint) and from Näytä of Ehdota runko's notice (through openOutlineRef, as the newest render opens it)
+  const showOutlineEditor = (chapterId, options = {}) => {
+    if (!findChapter(projectRef.current.structure, chapterId)) return;
+    if (focusMode) toggleFocusMode();
+    if (liveContentRef.current.chapterId !== chapterId) setActiveChapterId(chapterId);
+    showInspectorTab('chapter');
+    setOutlineFocus(prev => ({ tick: prev.tick + 1, chapterId, hint: options.hint === true }));
+  };
+  openOutlineRef.current = showOutlineEditor;
+
+  // A step that ended with nothing to show (a failure, a stop before the first sentence): the notice names the
+  // chapter, and the chapter's next step closes it (outlinePass.js stepNotice says what it reads)
+  const stepGoneNotice = (chapterId, kind, text) => {
+    const said = stepNotice(kind, text, titleOfChapter(chapterId));
+    outlineNotices.put('step', chapterId, notify(said.kind, said.text, said.keep ? { duration: 0 } : undefined));
+  };
+  stepGoneRef.current = stepGoneNotice;
+
+  // Kirjoita seuraava askel (and Yritä uudelleen after a rejected draft): the run's next step as a draft. Only the
+  // bar's button sends a step: Kirjoita rungosta itself never does (stage P8 review, A-05).
+  const writeNextStep = async () => {
+    const run = outlineRunRef.current;
+    const current = run.current();
+    if (!current || aiDisabled || sigilBusy('write')) return;
+    const chapter = findChapter(projectRef.current.structure, current.chapterId);
+    if (chapter && chapter.noAI === true) { notify('warning', MESSAGES.noAI); return; }
+    const epoch = projectEpochRef.current;
+    // What the chapter's step before left on screen is no longer the news
+    outlineNotices.close('step', current.chapterId);
+    const result = await run.writeNext();
+    if (projectEpochRef.current !== epoch || result.ok) return;
+    if (result.code === 'all-done') notify('info', OUTLINE_TEXT.allDone);
+    else if (result.code === 'noAI') notify('warning', MESSAGES.noAI);
+    else if (result.message) notify(result.code === 'conflict' || result.code === 'prompt' ? 'warning' : 'info', result.message);
   };
 
-  const AI_NOT_READY = 'Tekoälytoiminnot latautuvat vielä. Odota hetki ja yritä uudelleen.';
-  const ALL_CHAPTERS_NO_AI = 'Kaikki luvut on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.';
+  // Näytä luonnos of the bar: the page goes to the step's draft, which may stand out of sight (stage P8 review, A-01)
+  const showStepDraft = () => {
+    const editor = editorRef.current;
+    const block = editor && typeof editor.getInsertBlock === 'function' ? editor.getInsertBlock() : null;
+    if (!block || !Number.isFinite(block.pos) || typeof editor.scrollToPos !== 'function') return;
+    editor.scrollToPos(block.pos, Math.round((editor.clientHeight || 0) / 8));
+  };
 
-  // Magnum Opus, one chapter. Asks before it replaces a chapter that has text; nothing is
-  // marked busy before the answer, so Peruuta and Esc leave no busy state.
-  const generateChapter = async (chapterId) => {
-    if (isGenerating) return;
-    // Analysoi luku, Pika-arvio or Tee tiivistelmä runs: the stone's tile says so in its tooltip, and a
-    // command from the menu or the Tekoäly tab gets the same sentence
+  // Kirjoita rungosta (the stone, Työkalut ▸ Tekoäly ▸ Magnum Opus, the Tekoäly tab, the Runko section and the card's
+  // popover): it opens the bar of the chapter, where the author chooses where a step goes and writes it with
+  // Kirjoita seuraava askel. It never sends a request itself, so one press does one thing in every state (stage P8
+  // review, A-05); with the bar already open it shows the step's draft when one waits. A chapter without an outline
+  // opens the Runko editor with a hint instead. Waits for the other AI commands (waitReason of chapterReview.js).
+  const writeFromOutline = (chapterId) => {
+    const id = chapterId || (activeChapter ? activeChapter.id : null);
+    if (aiDisabled) return;
+    if (!id || !findChapter(projectRef.current.structure, id)) { notify('info', OUTLINE_RUN_TEXT.noChapter); return; }
     if (sigilBusy('write')) return;
-    // The chapter to write, open or not, is marked "Ei tekoälylle" (R-27)
-    if ((findChapter(project.structure, chapterId) || {}).noAI === true) { notify('warning', MESSAGES.noAI); return; }
-    if (!window.electronAPI) {
-      console.error('[Generate] Electron API not available');
+    const run = outlineRunRef.current;
+    const current = run.current();
+    const onScreen = !corkboardEnabled && liveContentRef.current.chapterId === id;
+    if (current && current.chapterId === id && onScreen) {
+      if (focusMode) toggleFocusMode();
+      if (run.isStepDraft(suggestionInfo)) showStepDraft();
       return;
     }
+    const action = startAction(run.open(id));
+    if (action === 'noAI') { notify('warning', MESSAGES.noAI); return; }
+    if (action === 'editor-hint') { showOutlineEditor(id, { hint: true }); return; }
+    if (action === 'editor-done') { notify('info', OUTLINE_TEXT.allDone); showOutlineEditor(id); return; }
+    if (action !== 'bar') return;
+    // The bar stands in the editor's dock: the chapter opens in the editor
+    if (focusMode) toggleFocusMode();
+    if (corkboardEnabled) setCorkboardEnabled(false);
+    if (liveContentRef.current.chapterId !== id) setActiveChapterId(id);
+  };
 
-    if (!batchProcessorRef.current) {
-      console.error('[Generate] BatchProcessor not initialized');
-      notify('warning', AI_NOT_READY);
-      return;
-    }
-
-    const target = findChapter(project.structure, chapterId);
-    if (!target) return;
-    const targetText = chapterText(target);
-    if (targetText.trim()) {
-      const replace = await askConfirm(
-        'Korvataanko luvun teksti?',
-        `Magnum Opus: luvussa ”${target.title || 'Nimetön luku'}” on jo tekstiä (${count(countWords(targetText), 'sana')}). ` +
-          'Tekoäly ei jatka sitä, vaan kirjoittaa luvun alusta ja korvaa nykyisen tekstin.\n\n' +
-          'Nykyinen teksti tallennetaan ensin luvun versioksi (Oma teksti), joten voit palauttaa sen luvun versioista.',
-        'Korvaa teksti',
-        'Peruuta',
-        { danger: true }
-      );
-      if (!replace) return;
-    }
-
-    setIsGenerating(true);
-    setMagnumOpusRun('one');
-    showBusy('Magnum Opus: valmistellaan…');
-
+  // Ehdota runko (stage P8): the request layer with the role analysis (outlinePass.js), from the chapter's summary in
+  // use and the book's core. The steps come back as the chapter's proposals (withProposals): nothing is in the outline
+  // before the author accepts it, and they wait until accepted or rejected. The command waits for the other AI
+  // commands and holds them while it runs; its notice names the chapter and offers Näytä (outlinePass.js proposeNotice).
+  const runProposeOutline = async (chapterId) => {
+    const id = chapterId || (activeChapter ? activeChapter.id : null);
+    if (aiDisabled) return;
+    if (!id || !findChapter(projectRef.current.structure, id)) { notify('info', OUTLINE_RUN_TEXT.noChapter); return; }
+    if (sigilBusy('outline')) return;
+    const chapter = findChapter(projectRef.current.structure, id);
+    if (chapter.noAI === true) { notify('warning', MESSAGES.noAI); return; }
+    if (!readSummary(chapter).trim()) { notify('warning', OUTLINE_TEXT.noSummary); return; }
+    if (proposalsOf(chapter).length > 0) { notify('warning', OUTLINE_TEXT.waiting); return; }
+    const epoch = projectEpochRef.current;
+    const startedAt = new Date().toISOString();
+    // What an earlier run of this chapter left on screen is no longer the news
+    outlineNotices.close('propose', id);
+    setAnalysisBusy('outline');
+    setOutlineProposing(id);
     try {
-      // Find chapter index. BatchProcessor numbers the chapter by its place among the top-level chapters and reads
-      // the ones before it, so a chapter under another chapter cannot be written this way.
-      const chapterIndex = project.structure.findIndex(ch => ch.id === chapterId);
-      if (chapterIndex === -1) {
-        throw new Error('lukua ei löytynyt');
-      }
-
-      const chapter = project.structure[chapterIndex];
-
-      // Use BatchProcessor to generate chapter
-      showBusy('Magnum Opus: tekoäly kirjoittaa lukua…');
-
-      // The processor reads the chapter's title, its summary in use and its notes (chapterOutline). It used to be
-      // handed the bare title, so the prompt read "CHAPTER n: undefined" and had no summary (stage P1).
-      const result = await batchProcessorRef.current.generateChapter(
-        chapterOutline(chapter),
-        chapterIndex,
-        project.ai.currentMode
-      );
-
-      if (result.success) {
-        showBusy('Tallennetaan luvun tekstiä…');
-
-        // Extract continuity data if available
-        let continuityData = null;
-        if (continuityTrackerRef.current && result.content) {
-          showBusy('Päivitetään tarinan tietoja…');
-          await continuityTrackerRef.current.extractFromChapter(chapterIndex, result.content);
-          continuityData = continuityTrackerRef.current.getContextForChapter(chapterIndex + 1);
-        }
-
-        // Update chapter content with version history
-        setProject(prev => ({
-          ...prev,
-          structure: updateChapter(prev.structure, chapterId, ch => {
-            const versions = versionsKeepingOwnText(ch);
-
-            // Create version object
-            const newVersion = {
-              id: `v${versions.length + 1}`,
-              content: result.content,
-              timestamp: new Date().toISOString(),
-              generatedFrom: {
-                mode: project.ai.currentMode,
-                model: result.model || project.ai?.model || '',
-                prompt: result.prompt || 'Chapter generation',
-                basedOn: versions.length > 0 ? versions[versions.length - 1].id : null
-              },
-              userRating: null,
-              userFeedback: null,
-              wordCount: result.wordCount,
-              cost: result.cost || 0
-            };
-
-            return {
-              ...ch,
-              content: result.content,
-              wordCount: result.wordCount,
-              versions: [...versions, newVersion],
-              currentVersion: newVersion.id,
-              continuityData: continuityData,
-              modified: new Date().toISOString()
-            };
-          }),
-          targets: {
-            ...prev.targets,
-            currentTotal: prev.structure.reduce((sum, ch) =>
-              sum + (ch.id === chapterId ? result.wordCount : ch.wordCount), 0
-            )
-          }
-        }));
-
+      const result = await runChapterOutline({ getProject: () => projectRef.current, chapterId: id }).done;
+      // Another project was opened meanwhile: the answer belongs to the one that asked
+      if (projectEpochRef.current !== epoch) return;
+      const now = findChapter(projectRef.current.structure, id);
+      const fresh = result.outcome === 'ok' && now ? proposalsOf(withProposals(now, result.steps, startedAt)).length : 0;
+      const told = proposeNotice({
+        result, fresh, title: titleOfChapter(id), shown: outlineShownRef.current.has(id), noAIMessage: MESSAGES.noAI
+      });
+      if (told.write) {
+        setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, id, ch => withProposals(ch, result.steps, startedAt)) }));
         setUnsavedChanges(true);
-
-        // Show cost info if available (after the busy notification has closed)
-        closeBusy();
-        notify('success', `Valmis: ${count(result.wordCount || 0, 'sana')}.` +
-          (result.cost ? ` Hinta: ${formatCostFi(result.cost)}.` : ''));
-
-        console.log('[Generate] Success:', result.wordCount, 'words', result.cost ? `$${result.cost}` : '');
-      } else {
-        throw new Error(result.error || 'tuntematon virhe');
+        setOutlineModels(prev => ({ ...prev, [id]: modelLabel(result.model) || null }));
       }
-
-    } catch (error) {
-      console.error('[Generate] Exception:', error);
-      closeBusy();
-      const asIs = asIsNotice(error);
-      if (asIs) notify(asIs.kind, asIs.text);
-      else notify('error', 'Luvun kirjoittaminen epäonnistui: ' + failureReason(error) + '.');
+      if (told.notice) {
+        const { kind, text, keep, show } = told.notice;
+        const options = keep ? { duration: 0, ...(show ? { action: showOutlineAction(id) } : {}) } : undefined;
+        outlineNotices.put('propose', id, notify(kind, text, options));
+      }
     } finally {
-      closeBusy();
-      setIsGenerating(false);
-      setMagnumOpusRun(null);
+      setAnalysisBusy(null);
+      setOutlineProposing(null);
     }
   };
 
-  // Magnum Opus, all chapters: the question first (the button and the menu call this)
-  const askAndGenerateAllChapters = async () => {
-    if (isGenerating || analysisBusy) return;
-    if (!batchProcessorRef.current) {
-      notify('warning', AI_NOT_READY);
-      return;
-    }
-    // Chapters marked "Ei tekoälylle" are left out of the run (contracts.md rule 16)
-    const plan = bookRunPlan(project);
-    if (plan.written === 0) {
-      notify('warning', ALL_CHAPTERS_NO_AI);
-      return;
-    }
-    const price = aiSource && aiSource.provider === 'cherry'
-      ? 'Hinta riippuu Cherry Studiossa valitusta mallista.'
-      : 'Hinta: ei arviota tälle mallille.';
-    const which = plan.skipped.length === 0
-      ? `Magnum Opus: tekoäly kirjoittaa jokaisen luvun (${plan.written} kpl) alusta ja korvaa lukujen nykyisen tekstin.`
-      : `Magnum Opus: tekoäly kirjoittaa alusta jokaisen luvun, jota ei ole merkitty ”Ei tekoälylle” (${plan.written} kpl), ja korvaa niiden nykyisen tekstin. ` +
-        `Merkityt luvut (${plan.skipped.length} kpl) jäävät ennalleen.`;
-    const confirmed = await askConfirm(
-      'Korvataanko kaikkien lukujen teksti?',
-      which + '\n\n' +
-        price + '\n\n' +
-        'Tallenna ensin tilannekuva, niin voit palata nykyiseen tekstiin.',
-      'Kirjoita kaikki luvut',
-      'Peruuta',
-      { danger: true }
-    );
-    if (confirmed) generateAllChapters();
+  // Kirjoita rungosta and Ehdota runko for one chapter: what they do, and when they cannot run now, why (menu spec B.8;
+  // the rule is outlineRun.js outlineCommandState). With Tekoäly pois and in a chapter marked "Ei tekoälylle" the
+  // outline is still written by hand; the two say why they wait and send nothing. `write` is the Runko section's,
+  // where the editor is on screen: no outline or every step written disables it. `start` is the same command
+  // elsewhere (the Tekoäly tab): there it opens the Runko editor instead (stage P8 review, C-06).
+  const outlineCommands = (chapter) => {
+    if (!chapter) return { write: null, start: null, propose: null };
+    const run = outlineRunRef.current;
+    const writing = run.writingIn(chapter.id, suggestionInfo);
+    const proposing = outlineProposing === chapter.id;
+    const state = outlineCommandState({
+      chapter,
+      hasSummary: !!readSummary(chapter).trim(),
+      aiOff: aiDisabled,
+      writing,
+      generating: isGenerating,
+      proposing,
+      // A chapter holds one draft at a time: while one waits in the open chapter, the next step waits for it
+      draftWaits: !!suggestionInfo && suggestionInfo.chapterId === chapter.id && !!suggestionInfo.blockStatus,
+      held: sigilHeld(),
+      texts: {
+        aiOff: AI_OFF_SENTENCE, noAI: MESSAGES.noAI, noBeats: OUTLINE_TEXT.noBeats, allDone: OUTLINE_TEXT.allDone,
+        otherDraft: OUTLINE_RUN_TEXT.otherDraft, noSummary: OUTLINE_TEXT.noSummary, waiting: OUTLINE_TEXT.waiting, full: OUTLINE_TEXT.full
+      }
+    });
+    const writeReason = state.write.reason || state.write.empty;
+    return {
+      write: { onClick: () => writeFromOutline(chapter.id), disabled: !!writeReason, busy: writing, title: writeReason || MAGNUM_OPUS_TIP },
+      start: { onClick: () => writeFromOutline(chapter.id), disabled: !!state.write.reason, busy: writing, title: state.write.reason || MAGNUM_OPUS_TIP },
+      propose: { onClick: () => runProposeOutline(chapter.id), disabled: !!state.propose.reason, busy: proposing, title: state.propose.reason || OUTLINE_TEXT.proposeTip }
+    };
+  };
+  // A write of one chapter's outline (the Runko editor), and of its proposals with the outline (Hyväksy, Hylkää)
+  const writeBeats = (chapterId, fn) => {
+    setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, ch => ({ ...ch, beats: fn(ch.beats) })) }));
+    setUnsavedChanges(true);
+  };
+  const writeOutlineChapter = (chapterId, fn) => {
+    setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, fn) }));
+    setUnsavedChanges(true);
   };
 
-  // AI Generate All Chapters (Batch)
-  const generateAllChapters = async () => {
-    if (!window.electronAPI) {
-      console.error('[Batch Generate] Electron API not available');
-      return;
-    }
-
-    if (!batchProcessorRef.current) {
-      console.error('[Batch Generate] BatchProcessor not initialized');
-      notify('warning', AI_NOT_READY);
-      return;
-    }
-
-    // The chapters marked "Ei tekoälylle" are neither written nor read: the run reads a copy of the
-    // project in which they lend no text, in runs of their unprotected neighbours (rule 16)
-    const base = projectRef.current || project;
-    const plan = bookRunPlan(base);
-    if (plan.written === 0) {
-      notify('warning', ALL_CHAPTERS_NO_AI);
-      return;
-    }
-
-    setIsGenerating(true);
-    setMagnumOpusRun('all');
-    showBusy('Magnum Opus: valmistellaan…');
-    bookRunRef.current = true;
-    batchProcessorRef.current.project = plan.lent;
-
-    try {
-      // Set up progress callback
-      batchProcessorRef.current.onProgress = (current, total, status, info) => {
-        if (status === 'starting') {
-          showBusy(`Magnum Opus: tekoäly kirjoittaa lukua ${current + 1}/${total}…`);
-        } else if (status === 'completed') {
-          showBusy(`Luku ${current + 1}/${total} valmis: ${count((info && info.wordCount) || 0, 'sana')}.`);
-        } else if (status === 'error') {
-          // A failed chapter stays on screen; the run goes on with the next one. A stop or the
-          // switch reads as it is (once: the same notification replaces itself)
-          const asIs = asIsNotice(info && info.error);
-          if (asIs) notify(asIs.kind, asIs.text);
-          else notify('error', `Luvun ${current + 1} kirjoittaminen epäonnistui: ${failureReason(info && info.error)}.`);
-        }
-      };
-
-      // Get chapter outlines (a protected chapter's place is kept, it is never written). The same shape as for
-      // one chapter: the prompt reads `synopsis`, and the field written here used to be `outline` (stage P1).
-      const outlineChapters = plan.lent.structure.map(chapterOutline);
-
-      // Process the unprotected chapters, one run of neighbours at a time; a failed run ends it
-      const results = { success: true, results: [], errors: [] };
-      for (const run of plan.runs) {
-        const part = await batchProcessorRef.current.processChapters(
-          outlineChapters,
-          {
-            mode: base.ai.currentMode,
-            startFrom: run.startFrom,
-            stopAt: run.stopAt
-          }
-        );
-        results.results.push(...part.results);
-        results.errors.push(...part.errors);
-        if (!part.success) {
-          results.success = false;
-          break;
-        }
-      }
-      // Each result names its chapter by its place in the book the run read
-      const byId = new Map(results.results.map(result => [base.structure[result.chapterIndex].id, result]));
-
-      if (results.success) {
-        showBusy('Tallennetaan lukujen tekstiä…');
-
-        // Extract continuity data for all chapters
-        if (continuityTrackerRef.current) {
-          showBusy('Päivitetään tarinan tietoja…');
-          for (const result of results.results) {
-            if (result?.content) {
-              await continuityTrackerRef.current.extractFromChapter(result.chapterIndex, result.content);
-            }
-          }
-        }
-
-        // Update the written chapters with version history; a chapter marked "Ei tekoälylle" stays
-        setProject(prev => {
-          const structure = prev.structure.map((ch, idx) => {
-            const result = ch.noAI === true ? null : byId.get(ch.id);
-            if (!result) return ch;
-
-            const versions = versionsKeepingOwnText(ch);
-
-            // Create version object
-            const newVersion = {
-              id: `v${versions.length + 1}`,
-              content: result.content,
-              timestamp: new Date().toISOString(),
-              generatedFrom: {
-                mode: project.ai.currentMode,
-                model: result.model || project.ai?.model || '',
-                prompt: result.prompt || `Batch generation - Chapter ${idx + 1}`,
-                basedOn: versions.length > 0 ? versions[versions.length - 1].id : null,
-                batchGeneration: true
-              },
-              userRating: null,
-              userFeedback: null,
-              wordCount: result.wordCount,
-              cost: result.cost || 0
-            };
-
-            // Get continuity data if available
-            const continuityData = continuityTrackerRef.current
-              ? continuityTrackerRef.current.getContextForChapter(idx + 1)
-              : null;
-
-            return {
-              ...ch,
-              content: result.content,
-              wordCount: result.wordCount,
-              versions: [...versions, newVersion],
-              currentVersion: newVersion.id,
-              continuityData: continuityData,
-              modified: new Date().toISOString()
-            };
-          });
-          return {
-            ...prev,
-            structure,
-            targets: {
-              ...prev.targets,
-              currentTotal: structure.reduce((sum, ch) => sum + (ch.wordCount || 0), 0)
-            }
-          };
-        });
-
-        setUnsavedChanges(true);
-
-        // Show summary
-        const totalWords = results.results.reduce((sum, r) => sum + (r?.wordCount || 0), 0);
-        const totalCost = results.totalCost || 0;
-        const successCount = results.results.length;
-
-        closeBusy();
-        notify('success',
-          `Valmis: ${successCount}/${plan.written} lukua, ${count(totalWords, 'sana')}. Hinta: ${formatCostFi(totalCost)}.` +
-            (plan.skipped.length > 0 ? ` Ei tekoälylle -merkityt luvut (${plan.skipped.length} kpl) jäivät ennalleen.` : ''));
-
-        console.log('[Batch Generate] Success:', successCount, 'chapters', totalWords, 'words', `$${totalCost.toFixed(4)}`);
-      } else {
-        const firstError = results.errors && results.errors[0] && results.errors[0].error;
-        throw new Error(results.error || firstError || 'tuntematon virhe');
-      }
-
-    } catch (error) {
-      console.error('[Batch Generate] Exception:', error);
-      closeBusy();
-      const asIs = asIsNotice(error);
-      if (asIs) notify(asIs.kind, asIs.text);
-      else notify('error', 'Lukujen kirjoittaminen epäonnistui: ' + failureReason(error) + '.');
-    } finally {
-      // The processor follows the rendered project again
-      bookRunRef.current = false;
-      if (batchProcessorRef.current) batchProcessorRef.current.project = projectRef.current;
-      closeBusy();
-      setIsGenerating(false);
-      setMagnumOpusRun(null);
-    }
-  };
-
-  // Kirjoita luku uudelleen (the rewrite dialog). The työtapa is the project's current one.
-  // RefinementManager finds the chapter in the project it holds and writes the new version itself;
-  // it is handed the project with the author's own text already kept as a version (BUG-18),
-  // so the new version's number counts that one too.
-  const regenerateChapter = async () => {
-    if (isGenerating || analysisBusy) return;
-    if (!refinementManagerRef.current) {
-      notify('warning', AI_NOT_READY);
-      return;
-    }
-
-    // The button is disabled while the field is empty
-    const feedback = regenerateFeedback.trim();
-    if (!feedback) return;
-
-    const base = projectRef.current || project;
-    const chapter = findChapter(base.structure, activeChapterId);
-    if (!chapter) return;
-    const mode = base.ai.currentMode;
-
-    setIsGenerating(true);
-    showBusy('Valmistellaan…');
-
-    try {
-      // A copy: the manager pushes into the versions of the chapter it is given
-      const kept = versionsKeepingOwnText(chapter);
-      const prepared = { ...chapter, versions: [...kept] };
-      if (kept.length > (chapter.versions || []).length) {
-        prepared.currentVersion = kept[kept.length - 1].id;
-      }
-      refinementManagerRef.current.project = {
-        ...base,
-        structure: updateChapter(base.structure, chapter.id, () => prepared)
-      };
-
-      showBusy('Tekoäly kirjoittaa lukua uudelleen…');
-
-      const version = await refinementManagerRef.current.regenerateChapter(chapter.id, regenerateFeedback, mode);
-
-      // Extract continuity data
-      if (continuityTrackerRef.current && version && version.content) {
-        const chapterIndex = base.structure.findIndex(ch => ch.id === chapter.id);
-        if (chapterIndex !== -1) {
-          await continuityTrackerRef.current.extractFromChapter(chapterIndex, version.content);
-        }
-      }
-
-      setUnsavedChanges(true);
-      setShowRegenerateDialog(false);
-      setRegenerateFeedback('');
-      const number = String((version && version.id) || '').replace(/\D/g, '');
-      closeBusy();
-      notify('success', `Valmis: luvun uusi teksti tallennettiin versioksi ${number}.`);
-    } catch (error) {
-      console.error('[Regenerate] Exception:', error);
-      closeBusy();
-      const asIs = asIsNotice(error);
-      if (asIs) notify(asIs.kind, asIs.text);
-      else notify('error', 'Luvun kirjoittaminen uudelleen epäonnistui: ' + failureReason(error) + '.');
-    } finally {
-      // The manager follows the rendered project again
-      if (refinementManagerRef.current) refinementManagerRef.current.project = projectRef.current;
-      closeBusy();
-      setIsGenerating(false);
-    }
-  };
-
-  // Restore Previous Version
+  // Luvun versiot: the versions an old file holds are read, rated, commented and restored (chapterVersions.js).
+  // Nothing writes a new version since stage P8. A restore writes the chapter through the project setter, so its
+  // margin marks, bookmarks and the text's time follow the restored text.
   const restoreVersion = (versionId) => {
-    if (!refinementManagerRef.current) {
-      notify('warning', AI_NOT_READY);
+    const chapter = findChapter(projectRef.current.structure, activeChapterId);
+    if (!chapter || !findVersion(chapter, versionId)) {
+      notify('error', 'Version palautus epäonnistui: versiota ei löytynyt.');
       return;
     }
-
-    try {
-      // RefinementManager handles updating project state via setProject
-      refinementManagerRef.current.restoreVersion(activeChapterId, versionId);
-      setUnsavedChanges(true);
-    } catch (error) {
-      console.error('[Restore] Error:', error);
-      notify('error', 'Version palautus epäonnistui: ' + failureReason(error) + '.');
-    }
+    const now = new Date().toISOString();
+    setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, activeChapterId, ch => restoreChapterVersion(ch, versionId, now)), modified: now }));
+    setUnsavedChanges(true);
   };
 
-  // Rate Version
+  // Rate Version: the author's own stars and comment
   const rateVersion = (versionId, rating, feedback = null) => {
-    if (!refinementManagerRef.current) {
-      return;
-    }
-
-    try {
-      // RefinementManager handles updating project state via setProject
-      refinementManagerRef.current.rateVersion(activeChapterId, versionId, rating, feedback);
-      setUnsavedChanges(true);
-    } catch (error) {
-      console.error('[Rate] Error:', error);
-      notify('error', 'Oman arvion tallennus epäonnistui: ' + failureReason(error) + '.');
-    }
+    setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, activeChapterId, ch => rateChapterVersion(ch, versionId, rating, feedback)) }));
+    setUnsavedChanges(true);
   };
 
   // ---------------------------------------------------------------------
@@ -4447,236 +4191,12 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
     console.log('[Voice] Edit rejected');
   };
 
-  // Continue Writing from current cursor position
-  const handleContinueWriting = async () => {
-    if (!activeChapter || !hybridFlowRef.current) {
-      console.error('[HybridFlow] No active chapter or hybrid flow not initialized');
-      return;
-    }
-
-    setContinuingWriting(true);
-    setContinuePreview('');
-
-    try {
-      const epoch = projectEpochRef.current;
-      const result = await hybridFlowRef.current.continueFromText(
-        activeChapterIndex,
-        activeChapter.content,
-        {
-          paragraphs: continueParagraphs,
-          mode: project.ai.currentMode
-        }
-      );
-      if (epoch !== projectEpochRef.current) return;   // another project is open now (rule 14)
-
-      if (result.success) {
-        setContinuePreview(result.continuation);
-        console.log('[HybridFlow] Generated continuation:', result.continuation.substring(0, 100) + '...');
-      } else {
-        const asIs = asIsNotice(result.error);
-        if (asIs) notify(asIs.kind, asIs.text);
-        else notify('error', 'Ehdotuksen luonti epäonnistui: ' + failureReason(result.error) + '.');
-      }
-    } catch (error) {
-      console.error('[HybridFlow] Error:', error);
-      const asIs = asIsNotice(error);
-      if (asIs) notify(asIs.kind, asIs.text);
-      else notify('error', 'Ehdotuksen luonti epäonnistui: ' + failureReason(error) + '.');
-    } finally {
-      setContinuingWriting(false);
-    }
-  };
-
-  // Kirjoita tekoälyn kanssa ▸ Lisää luvun loppuun: the ehdotus goes after the chapter's text.
-  // Every kind of ehdotus can be added this way (continuation, from a summary, a scene).
-  const acceptContinuation = () => {
-    if (!continuePreview || !activeChapter) return;
-
-    const base = chapterText(activeChapter);
-    const newContent = base.trim() ? base + '\n\n' + continuePreview : continuePreview;
-    updateChapterContent(newContent, false, { noMerge: true });
-
-    setContinuePreview('');
-    setShowContinueDialog(false);
-    setHybridInput('');
-    console.log('[HybridFlow] Continuation accepted');
-  };
-
-  // Hylkää: the ehdotus goes; the dialog stays on its form with the input kept
-  const rejectContinuation = () => {
-    setContinuePreview('');
-    console.log('[HybridFlow] Continuation rejected');
-  };
-
-  // Kirjoita tekoälyn kanssa from the Tekoäly tab or the menu. On an empty chapter there is
-  // nothing to continue, so the dialog opens on Kirjoita kohtaus.
-  const openAiWriting = () => {
-    if (!activeChapter) {
-      notify('warning', 'Avaa ensin luku.');
-      return;
-    }
-    if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
-    if (!hybridFlowRef.current) {
-      notify('warning', 'Tekoälytoiminnot latautuvat vielä.');
-      return;
-    }
-    if (!chapterText(activeChapter).trim()) setHybridMode('scene');
-    setShowContinueDialog(true);
-  };
-
-  // Expand outline using HybridWritingFlow
-  const handleExpandOutline = async () => {
-    if (!activeChapter || !hybridFlowRef.current || !hybridInput.trim()) {
-      console.error('[HybridFlow] Missing requirements for expand');
-      return;
-    }
-
-    setContinuingWriting(true);
-    setContinuePreview('');
-
-    try {
-      const epoch = projectEpochRef.current;
-      const result = await hybridFlowRef.current.expandOutline(
-        activeChapterIndex,
-        hybridInput,
-        {
-          targetWords: hybridTargetWords,
-          style: hybridStyle,
-          mode: project.ai.currentMode
-        }
-      );
-      if (epoch !== projectEpochRef.current) return;   // another project is open now (rule 14)
-
-      if (result.success) {
-        setContinuePreview(result.content);
-        console.log('[HybridFlow] Outline expanded:', result.wordCount, 'words');
-      } else {
-        const asIs = asIsNotice(result.error);
-        if (asIs) notify(asIs.kind, asIs.text);
-        else notify('error', 'Ehdotuksen luonti epäonnistui: ' + failureReason(result.error) + '.');
-      }
-    } catch (error) {
-      console.error('[HybridFlow] Expand error:', error);
-      const asIs = asIsNotice(error);
-      if (asIs) notify(asIs.kind, asIs.text);
-      else notify('error', 'Ehdotuksen luonti epäonnistui: ' + failureReason(error) + '.');
-    } finally {
-      setContinuingWriting(false);
-    }
-  };
-
-  // Rewrite section using HybridWritingFlow
-  const handleRewriteSection = async () => {
-    if (!textSelection?.text || !hybridFlowRef.current || !hybridInput.trim()) {
-      console.error('[HybridFlow] Missing requirements for rewrite');
-      return;
-    }
-
-    setContinuingWriting(true);
-    setContinuePreview('');
-
-    try {
-      const target = sentTarget(activeChapter.id, textSelection, projectEpochRef.current);
-      const result = await hybridFlowRef.current.rewriteSection(
-        textSelection.text,
-        hybridInput,
-        { mode: project.ai.currentMode }
-      );
-      if (target.epoch !== projectEpochRef.current) return;   // another project is open now (rule 14)
-
-      if (result.success) {
-        oldPathTargetRef.current.rewrite = target;
-        setContinuePreview(result.rewritten);
-        console.log('[HybridFlow] Section rewritten');
-      } else {
-        const asIs = asIsNotice(result.error);
-        if (asIs) notify(asIs.kind, asIs.text);
-        else notify('error', 'Ehdotuksen luonti epäonnistui: ' + failureReason(result.error) + '.');
-      }
-    } catch (error) {
-      console.error('[HybridFlow] Rewrite error:', error);
-      const asIs = asIsNotice(error);
-      if (asIs) notify(asIs.kind, asIs.text);
-      else notify('error', 'Ehdotuksen luonti epäonnistui: ' + failureReason(error) + '.');
-    } finally {
-      setContinuingWriting(false);
-    }
-  };
-
-  // Generate scene using HybridWritingFlow
-  const handleGenerateScene = async () => {
-    if (!activeChapter || !hybridFlowRef.current || !hybridInput.trim()) {
-      console.error('[HybridFlow] Missing requirements for scene');
-      return;
-    }
-
-    setContinuingWriting(true);
-    setContinuePreview('');
-
-    try {
-      const epoch = projectEpochRef.current;
-      const length = hybridTargetWords <= 600 ? 'short' : hybridTargetWords >= 1500 ? 'long' : 'medium';
-      const result = await hybridFlowRef.current.generateScene(
-        activeChapterIndex,
-        hybridInput,
-        {
-          length,
-          focus: hybridStyle === 'dialogue-heavy' ? 'dialogue' : 'balanced',
-          mode: project.ai.currentMode
-        }
-      );
-      if (epoch !== projectEpochRef.current) return;   // another project is open now (rule 14)
-
-      if (result.success) {
-        setContinuePreview(result.scene);
-        console.log('[HybridFlow] Scene generated:', result.wordCount, 'words');
-      } else {
-        const asIs = asIsNotice(result.error);
-        if (asIs) notify(asIs.kind, asIs.text);
-        else notify('error', 'Ehdotuksen luonti epäonnistui: ' + failureReason(result.error) + '.');
-      }
-    } catch (error) {
-      console.error('[HybridFlow] Scene error:', error);
-      const asIs = asIsNotice(error);
-      if (asIs) notify(asIs.kind, asIs.text);
-      else notify('error', 'Ehdotuksen luonti epäonnistui: ' + failureReason(error) + '.');
-    } finally {
-      setContinuingWriting(false);
-    }
-  };
-
-  // Accept rewrite: replaces the text that was sent for rewriting
-  const acceptRewrite = () => {
-    if (!continuePreview || !activeChapter) return;
-    const newContent = placeOldPathText(oldPathTargetRef.current.rewrite, continuePreview);
-    if (newContent === null) return;
-
-    updateChapterContent(newContent, false, { noMerge: true });
-    setContinuePreview('');
-    setShowContinueDialog(false);
-    setTextSelection(null);
-    setHybridInput('');
-    console.log('[HybridFlow] Rewrite accepted');
-  };
-
-  // Korvaa koko luku…: a scene or an ehdotus from a summary replaces the whole chapter, after a question
-  const acceptExpansion = async () => {
-    if (!continuePreview || !activeChapter) return;
-
-    if (!(await askConfirm(
-      'Korvataanko koko luku?',
-      'Luvun nykyinen teksti korvataan ehdotuksella. Voit kumota muutoksen valitsemalla Muokkaa → Kumoa.',
-      'Korvaa luku',
-      'Peruuta',
-      { danger: true }
-    ))) return;
-
-    // For expand/scene, replace entire chapter content
-    updateChapterContent(continuePreview, false, { noMerge: true });
-    setContinuePreview('');
-    setShowContinueDialog(false);
-    setHybridInput('');
-    console.log('[HybridFlow] Expansion accepted');
+  // Kirjoita tekoälyn kanssa… (Työkalut ▸ Tekoäly and the Tekoäly tab): the write prompt of Pikamuokkaus at the caret
+  // (long-manuscript stage P8). Its draft is one pending block the author accepts or rejects. The old dialog of
+  // HybridWritingFlow (continue, from a summary, rewrite a selection, a scene) is gone: its Lisää luvun loppuun and
+  // Korvaa koko luku… wrote the model's text into the chapter from a preview.
+  const openWritePrompt = () => {
+    quickEditRef.current.open({ mode: 'write' });
   };
 
   // Track text selection in editor
@@ -5062,12 +4582,10 @@ ${contextPrompt}`;
     const loadAIModules = async () => {
       try {
         // Load all AI module scripts
+        // BatchProcessor, StoryContinuityTracker, HybridWritingFlow and RefinementManager went with the old Magnum Opus,
+        // Kirjoita luku uudelleen and the Hybrid dialog (long-manuscript stage P8). CostOptimizer stays until P11.
         const modules = [
-          { name: 'BatchProcessor', src: './src/services/ai/BatchProcessor.js' },
           { name: 'CostOptimizer', src: './src/services/ai/CostOptimizer.js' },
-          { name: 'StoryContinuityTracker', src: './src/services/ai/StoryContinuityTracker.js' },
-          { name: 'HybridWritingFlow', src: './src/services/ai/HybridWritingFlow.js' },
-          { name: 'RefinementManager', src: './src/services/ai/RefinementManager.js' },
           { name: 'PlotThreadTracker', src: './src/services/story/PlotThreadTracker.js' }
         ];
 
@@ -5101,39 +4619,6 @@ ${contextPrompt}`;
               console.log('[AI] CostOptimizer initialized');
             }
 
-            if (window.StoryContinuityTracker) {
-              continuityTrackerRef.current = new window.StoryContinuityTracker(project);
-              console.log('[AI] StoryContinuityTracker initialized');
-            }
-
-            if (window.HybridWritingFlow) {
-              hybridFlowRef.current = new window.HybridWritingFlow(
-                window.electronAPI,
-                project,
-                continuityTrackerRef.current
-              );
-              console.log('[AI] HybridWritingFlow initialized');
-            }
-
-            if (window.BatchProcessor) {
-              batchProcessorRef.current = new window.BatchProcessor(
-                window.electronAPI,
-                project,
-                costOptimizerRef.current,
-                continuityTrackerRef.current,
-                callAIStable // AI mode-aware call, always the current one
-              );
-              console.log('[AI] BatchProcessor initialized with AI Writing Modes');
-            }
-
-            // Initialize RefinementManager from dynamically loaded module
-            refinementManagerRef.current = new window.RefinementManager(
-              project,
-              setProject,
-              refinementCall // the reply as text; a failed request throws
-            );
-            console.log('[AI] RefinementManager initialized');
-
             if (window.PlotThreadTracker) {
               plotThreadTrackerRef.current = new window.PlotThreadTracker(project);
               console.log('[AI] PlotThreadTracker initialized');
@@ -5156,19 +4641,6 @@ ${contextPrompt}`;
   useEffect(() => {
     if (costOptimizerRef.current) {
       costOptimizerRef.current.project = project;
-    }
-    if (continuityTrackerRef.current) {
-      continuityTrackerRef.current.project = project;
-    }
-    if (hybridFlowRef.current) {
-      hybridFlowRef.current.project = project;
-    }
-    if (batchProcessorRef.current) {
-      // During a whole-book run the chapters marked "Ei tekoälylle" lend no text (rule 16)
-      batchProcessorRef.current.project = bookRunRef.current ? bookRunPlan(project).lent : project;
-    }
-    if (refinementManagerRef.current) {
-      refinementManagerRef.current.project = project;
     }
     if (plotThreadTrackerRef.current) {
       plotThreadTrackerRef.current.project = project;
@@ -5383,6 +4855,27 @@ ${contextPrompt}`;
     });
   };
   const explainAllowed = !aiDisabled && !!activeChapter && !isChapterBlocked(project, activeChapter.id);
+  // The bar of Kirjoita rungosta for the open chapter (stage P8); not with Tekoäly pois or in focus mode
+  const outlineView = aiHidden || corkboardEnabled ? null : outlineRunRef.current.view({
+    chapterId: activeChapter ? activeChapter.id : null,
+    info: suggestionInfo,
+    aiOff: aiDisabled,
+    held: waitReason('write', sigilHeld()),
+    noAIMessage: MESSAGES.noAI,
+    aiOffMessage: AI_OFF_SENTENCE
+  });
+  const dockOutlineBar = outlineView ? e(OutlineBar, {
+    view: outlineView,
+    onPlace: (place) => outlineRunRef.current.setPlace(place),
+    onWrite: () => writeNextStep(),
+    onShow: () => showStepDraft(),
+    onClose: () => outlineRunRef.current.close()
+  }) : null;
+  // Whose outline is on screen now: a finished Ehdota runko of that chapter needs no notice
+  outlineShownRef.current = new Set([
+    showInspector && inspectorTab === 'chapter' && !focusMode && activeChapter ? activeChapter.id : null,
+    outlinePop.open ? outlineCardId : null
+  ].filter(Boolean));
   const dockSuggestionBar = e(SuggestionBar, {
     info: suggestionInfo,
     controller: suggestionsRef.current,
@@ -6161,6 +5654,24 @@ ${contextPrompt}`;
                         (chapter.content.length > 100 ? chapter.content.substring(0, 100) + '…' : chapter.content))
                   : e('p', { className: 'faust-meta' }, 'Ei tiivistelmää'),      // an inline row (M B.16): the body shows the tiivistelmä
 
+                // The outline (stage P8): Runko: 4 askelta, or Lisää runko… on a card without one. Both open the Runko
+                // editor in a popover; the press belongs to the link, not to the card under it
+                e('button', {
+                  type: 'button',
+                  className: 'faust-link faust-card__outline',
+                  'data-outline': 'card',
+                  title: BEATS_TEXT.cardTip,
+                  'aria-expanded': outlinePop.open && outlineCardId === chapter.id,
+                  onClick: (ev) => {
+                    ev.stopPropagation();
+                    if (outlinePop.open && outlineCardId === chapter.id) { outlinePop.close(); return; }
+                    outlinePop.anchorRef.current = ev.currentTarget;
+                    setOutlineCardId(chapter.id);
+                    outlinePop.setOpen(true);
+                  },
+                  onKeyDown: (ev) => ev.stopPropagation()
+                }, outlineLabel(chapter.beats) || BEATS_TEXT.cardEmpty),
+
                 // Card foot: status, words, and what stands where the score used to (stage P3): an old score as
                 // Vanha arvio, else the chapter's open findings as a link to Tarkistus, or nothing. In a narrow
                 // card the third readout takes a line of its own instead of running over the card's edge.
@@ -6180,7 +5691,30 @@ ${contextPrompt}`;
               title: 'Lisää uusi luku loppuun (' + shortcut('CmdOrCtrl+Shift+N') + ')',
               onClick: () => addChapter()
             }, '+ Uusi luku')
-          )
+          ),
+
+          // The outline of one card's chapter, the same editor as on the Luku tab (stage P8)
+          outlinePop.open && (() => {
+            const chapter = findChapter(project.structure, outlineCardId);
+            if (!chapter) return null;
+            const commands = outlineCommands(chapter);
+            return e(Popover, {
+              ...outlinePop.popoverProps,
+              title: `${BEATS_TEXT.title} – ${chapter.title || 'Nimetön luku'}`,
+              width: 400,
+              className: 'faust-popover--result'
+            },
+              e(OutlineEditor, {
+                chapter,
+                compact: true,
+                onBeats: (fn) => writeBeats(chapter.id, fn),
+                onChapter: (fn) => writeOutlineChapter(chapter.id, fn),
+                // Kirjoita rungosta opens the chapter in the editor, where the bar stands
+                write: commands.write && { ...commands.write, onClick: () => { outlinePop.close(); writeFromOutline(chapter.id); } },
+                propose: commands.propose,
+                model: outlineModels[chapter.id] || null
+              }));
+          })()
         ) :
 
         // Primary editor pane (normal view)
@@ -6279,20 +5813,21 @@ ${contextPrompt}`;
               tooltipOff: resultPop.open && !!sigilResult && sigilResult.kind === 'summary',
               onClick: () => runSummary()
             }),
-            // Magnum Opus writes the whole chapter; generateChapter asks first when the chapter has text
+            // Magnum Opus writes the chapter from its outline, one step at a time, each step a draft the author decides
+            // (stage P8): a press opens the bar of Kirjoita rungosta, whose own button writes the next step
             e(SigilButton, {
               key: 'magnum-opus',
               sigil: 'stone',
               label: 'Magnum Opus',
               primary: true,
-              // generateChapter returns while an analysis runs, so the stone waits too (V 4.5)
+              // writeFromOutline returns while another AI command runs, so the stone waits too (V 4.5)
               disabled: !!analysisBusy,
               busy: isGenerating,
               tooltip: isGenerating
-                ? 'Magnum Opus on käynnissä: tekoäly kirjoittaa lukua…'
+                ? sigilTip('write', MAGNUM_OPUS_TIP, { busy: 'write' })
                 : sigilTip('write', MAGNUM_OPUS_TIP, held),
               latin: isGenerating ? 'Opus in progressu' : undefined,
-              onClick: () => generateChapter(activeChapterId)
+              onClick: () => writeFromOutline()
             })
           );
 
@@ -6954,7 +6489,9 @@ ${contextPrompt}`;
               );
             })() : null;
 
-            return e('div', { className: 'faust-dock' }, voiceDiffView ? voiceCard : dockSuggestionsFirst ? dockSuggestionBar : voiceBarShown ? voiceBar : dockSuggestionBar);
+            // Kirjoita rungosta (stage P8) after pending suggestions and before the voice bar: its own draft is a block in
+            // the text, not one of the suggestions the bar counts
+            return e('div', { className: 'faust-dock' }, voiceDiffView ? voiceCard : dockSuggestionsFirst ? dockSuggestionBar : dockOutlineBar || (voiceBarShown ? voiceBar : dockSuggestionBar));
           })()
         )
       ),
@@ -7490,6 +7027,22 @@ ${contextPrompt}`;
             }, 'Kaikki luvun tiedot…')
           ),
 
+          // Runko (stage P8): the chapter's outline, written by hand also with "Tekoäly pois" and in a chapter marked
+          // "Ei tekoälylle"; Kirjoita rungosta and Ehdota runko under it say why they wait when they cannot run
+          inspectorTab === 'chapter' && activeChapter && (() => {
+            const commands = outlineCommands(activeChapter);
+            return e(OutlineEditor, {
+              chapter: activeChapter,
+              onBeats: (fn) => writeBeats(activeChapter.id, fn),
+              onChapter: (fn) => writeOutlineChapter(activeChapter.id, fn),
+              write: commands.write,
+              propose: commands.propose,
+              hint: outlineFocus.hint && outlineFocus.chapterId === activeChapter.id,
+              focusKey: outlineFocus.chapterId === activeChapter.id ? outlineFocus.tick : 0,
+              model: outlineModels[activeChapter.id] || null
+            });
+          })(),
+
           // The advice an old analysis stored in the chapter, a section of its own after Kaikki luvun tiedot… (R-39,
           // MV-66), under a heading that says it is old. Nothing writes it any more (stage P3), and it goes with
           // the old score when the chapter gets its first new Pika-arvio.
@@ -7646,44 +7199,39 @@ ${contextPrompt}`;
             );
           })(),
 
-          // Continue Writing (HybridWritingFlow); not in a chapter marked "Ei tekoälylle"
+          // Kirjoita tekoälyn kanssa: the write prompt of Pikamuokkaus at the caret (stage P8; the old dialog is gone);
+          // not in a chapter marked "Ei tekoälylle"
           inspectorTab === 'ai' && !aiDisabled && !chapterNoAI && e('section', { className: 'faust-section' },
             e('div', { className: 'faust-section__head' }, e('div', { className: 'faust-section__title' }, 'Kirjoita tekoälyn kanssa')),
 
             e('button', {
               className: 'faust-btn faust-btn--block faust-btn--primary',
-              onClick: () => openAiWriting(),
-              disabled: !activeChapter || !hybridFlowRef.current,
-              title: !activeChapter ? 'Avaa ensin luku' : !hybridFlowRef.current ? 'Tekoälytoiminnot latautuvat vielä.' : undefined
+              onClick: () => openWritePrompt(),
+              disabled: !activeChapter || corkboardEnabled,
+              title: !activeChapter ? 'Avaa ensin luku' : corkboardEnabled ? 'Kätke ensin korttinäkymä' : undefined
             }, 'Kirjoita tekoälyn kanssa…'),
 
             e('div', { className: 'faust-meta', style: { marginTop: 'var(--sp-2)' } },
-              'Tekoäly jatkaa tekstiä, kirjoittaa tiivistelmästä tekstiä, kirjoittaa valinnan uudelleen tai kirjoittaa kohtauksen.')
+              'Tekoäly kirjoittaa kohdistimen kohdalle luonnoksen ohjeesi mukaan. Luonnos tulee lukuun vasta, kun hyväksyt sen.')
           ),
 
-          // Batch Generation
+          // Magnum Opus (stage P8): it writes the open chapter from its outline, one step at a time, each step a draft
+          // the author accepts or rejects. Its model is the Proosa role's.
           inspectorTab === 'ai' && !aiDisabled && (() => {
-            // Which of the two commands runs (the busy face goes on that button; a rewrite runs neither)
-            const oneRunning = magnumOpusRun === 'one';
-            const allRunning = magnumOpusRun === 'all';
-            const runningTip = 'Magnum Opus on käynnissä: tekoäly kirjoittaa lukua…';
-            const notReadyTip = 'Tekoälytoiminnot latautuvat vielä.';
-            const busyFace = e('span', { className: 'faust-spinner faust-spinner--sm', 'aria-hidden': 'true' });
+            // The command as the stone gives it: a chapter without an outline opens the Runko editor (C-06)
+            const write = activeChapter ? outlineCommands(activeChapter).start : null;
+            const writeTitle = write ? write.title : 'Avaa ensin luku';
             return e('section', { className: 'faust-section' },
               e('div', { className: 'faust-section__head' },
                 // A kept name is never set in capitals (M A.1); its sigil is drawn in the gold line
                 e('div', { className: 'faust-section__title' }, icons.stone({ size: 14, className: 'faust-icon--sigil' }), ' ', e('span', { className: 'faust-kept-name' }, 'Magnum Opus'))),
-              e('div', { className: 'faust-meta', style: { marginBottom: 'var(--sp-3)' } },
-                'Tekoäly kirjoittaa kokonaisia lukuja alusta loppuun.'),
+              e('div', { className: 'faust-meta', style: { marginBottom: 'var(--sp-3)' } }, OUTLINE_TEXT.description),
 
-              // Cost estimation: the model the chapters are written with comes first (R-17)
+              // Cost estimation: the model the steps are written with comes first (R-17)
               e('div', { className: 'faust-card faust-card--compact', style: { marginBottom: 'var(--sp-3)' } },
                 e('div', { className: 'faust-card__title' }, 'Kustannusarvio'),
                 // No link: the card stands on the tab the link opens (the model is chosen at the top of it)
-                e(AiModelBadge, { role: 'default', config: aiSource }),
-                // A count is a key-value row, as in Tekoälyn kustannukset below
-                // The number of chapters is the whole-book run's: not shown while that command is hidden
-                BOOK_RUN_SHOWN && e('div', { className: 'faust-kv' }, e('span', null, 'Lukuja:'), e('span', null, project.structure.length.toLocaleString('fi-FI'))),
+                e(AiModelBadge, { role: 'prose', config: aiSource }),
                 // Without a model there is no model whose price could be estimated: the line is left out
                 !noDefaultModel && e('div', { className: 'faust-meta' },
                   aiSource && aiSource.provider === 'cherry'
@@ -7691,31 +7239,17 @@ ${contextPrompt}`;
                     : 'Hinta: ei arviota tälle mallille')
               ),
 
-              // Magnum Opus, one chapter (W26); not in a chapter marked "Ei tekoälylle"
-              !chapterNoAI && e('button', {
-                className: 'faust-btn faust-btn--block',
-                onClick: () => generateChapter(activeChapterId),
-                disabled: !activeChapter || isGenerating || !batchProcessorRef.current || noDefaultModel,
-                'aria-busy': oneRunning || undefined,
-                title: isGenerating ? runningTip
-                  : !activeChapter ? 'Avaa ensin luku'
-                  : !batchProcessorRef.current ? notReadyTip
-                  : noDefaultModel ? NO_MODEL_REASON
-                  : MAGNUM_OPUS_TIP
-              }, oneRunning ? busyFace : icons.stone({ size: 14, className: 'faust-icon--sigil' }), oneRunning ? 'Kirjoitetaan lukua…' : 'Kirjoita luku…'),
-
-              // Magnum Opus, all chapters: not shown (BOOK_RUN_SHOWN)
-              BOOK_RUN_SHOWN && e('button', {
-                className: 'faust-btn faust-btn--block',
-                style: { marginTop: 'var(--sp-2)' },
-                onClick: () => askAndGenerateAllChapters(),
-                disabled: isGenerating || !batchProcessorRef.current || noDefaultModel,
-                'aria-busy': allRunning || undefined,
-                title: isGenerating ? runningTip
-                  : !batchProcessorRef.current ? notReadyTip
-                  : noDefaultModel ? NO_MODEL_REASON
-                  : 'Tekoäly kirjoittaa jokaisen luvun alusta ja korvaa nykyisen tekstin. Tästä kysytään ensin.'
-              }, allRunning ? busyFace : icons.stone({ size: 14, className: 'faust-icon--sigil' }), allRunning ? 'Kirjoitetaan lukuja…' : 'Kirjoita kaikki luvut…')
+              // Kirjoita rungosta of the open chapter: a disabled button says why (M B.8)
+              e('span', { title: writeTitle, style: { display: 'block' } },
+                e('button', {
+                  className: 'faust-btn faust-btn--block',
+                  onClick: () => writeFromOutline(),
+                  disabled: !write || write.disabled || write.busy,
+                  'aria-busy': write && write.busy ? 'true' : undefined,
+                  title: writeTitle
+                }, write && write.busy
+                  ? e('span', { className: 'faust-spinner faust-spinner--sm', 'aria-hidden': 'true' })
+                  : icons.stone({ size: 14, className: 'faust-icon--sigil' }), OUTLINE_TEXT.write))
             );
           })(),
 
@@ -7808,8 +7342,9 @@ ${contextPrompt}`;
               }
             })),
 
-          // Story Continuity Tracker
-          inspectorTab === 'project' && continuityTrackerRef.current && (() => {
+          // Tarinan tiedot: what project.continuity holds (the places of Paikat, the characters the old Magnum Opus picked
+          // from its chapters). StoryContinuityTracker, which wrote it, went in stage P8; the field stays readable.
+          inspectorTab === 'project' && (() => {
             const cont = project.continuity || {};
             const characters = Object.values(cont.characters || {});
             const locations = Object.values(cont.locations || {});
@@ -7883,8 +7418,8 @@ ${contextPrompt}`;
               e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
                 versions.length === 0
                   ? e('div', { className: 'faust-empty faust-empty--compact' },
-                      e('div', { className: 'faust-empty__title' }, 'Ei vielä versioita.'),
-                      e('div', { className: 'faust-empty__hint' }, 'Versio tallentuu, kun tekoäly kirjoittaa luvun tai kirjoittaa sen uudelleen.')
+                      e('div', { className: 'faust-empty__title' }, 'Ei versioita.'),
+                      e('div', { className: 'faust-empty__hint' }, VERSIONS_EMPTY_HINT)
                     )
                   : e('div', null, e('span', { className: 'faust-stat' }, e('b', null, versionTotal), versionNoun)),
 
@@ -7950,19 +7485,6 @@ ${contextPrompt}`;
                     )
                   );
                 }),
-
-                // Rewrite the chapter with an instruction
-                !aiDisabled && !chapterNoAI && e('button', {
-                  type: 'button',
-                  className: 'faust-btn faust-btn--block',
-                  title: 'Tekoäly kirjoittaa koko luvun uudelleen ohjeesi mukaan ja korvaa luvun nykyisen tekstin.',
-                  onClick: () => {
-                    if (chapterNoAI) { notify('warning', MESSAGES.noAI); return; }
-                    setShowRegenerateDialog(true);
-                  },
-                  disabled: isGenerating,
-                  'aria-busy': isGenerating
-                }, isGenerating && e('span', { className: 'faust-spinner faust-spinner--sm' }), isGenerating ? 'Kirjoitetaan…' : 'Kirjoita luku uudelleen…'),
 
                 // The whole list in the dialog Luvun versiot
                 versions.length > 0 && e('button', {
@@ -8877,97 +8399,9 @@ ${contextPrompt}`;
       );
     })() : null),
 
-    // The four dialogs below used to be children of the AI assistant panel,
-    // so they only opened while that panel was open. They belong to the window.
-    // Regenerate Dialog (Kirjoita luku uudelleen). A form: a press on the scrim does not close it.
-    // Busy while the rewrite runs (V 4.8): the instruction and the työtapa are locked, because the
-    // running request has already taken both; Peruuta and the close button stay.
-    e(ErrorBoundary, { label: 'Kirjoita luku uudelleen', onDismiss: () => setShowRegenerateDialog(false) }, showRegenerateDialog && e(Dialog, {
-      title: 'Kirjoita luku uudelleen – ' + ((activeChapter && activeChapter.title) || 'Nimetön luku'),
-      size: 'lg',
-      busy: isGenerating,
-      // Esc, the close button and Peruuta: the dialog closes and the instruction is cleared
-      onClose: () => {
-        setShowRegenerateDialog(false);
-        setRegenerateFeedback('');
-      },
-      footerStart: e('button', {
-        type: 'button',
-        className: 'faust-btn faust-btn--lg',
-        onClick: () => {
-          setShowRegenerateDialog(false);
-          setShowVersionHistory(true);
-        }
-      }, 'Luvun versiot'),
-      footer: e(React.Fragment, null,
-        e('button', {
-          type: 'button',
-          className: 'faust-btn faust-btn--lg',
-          onClick: () => {
-            setShowRegenerateDialog(false);
-            setRegenerateFeedback('');
-          }
-        }, 'Peruuta'),
-        e('button', {
-          type: 'button',
-          className: 'faust-btn faust-btn--lg faust-btn--primary',
-          onClick: () => regenerateChapter(),
-          // regenerateChapter returns at once while an analysis runs, so the button waits for it too
-          disabled: !regenerateFeedback.trim() || isGenerating || !!analysisBusy,
-          'aria-busy': isGenerating,
-          title: !regenerateFeedback.trim() ? 'Kirjoita ensin, mitä haluat muuttaa' : undefined
-        },
-          isGenerating ? e('span', { className: 'faust-spinner faust-spinner--sm', 'aria-hidden': 'true' }) : null,
-          isGenerating ? 'Kirjoitetaan…' : 'Kirjoita uudelleen'
-        )
-      )
-    },
-          // The text is replaced: a warning callout (M C.11 row 1; the second line is BUG-18's)
-          e('div', { className: 'faust-callout faust-callout--warning', style: { marginBottom: 'var(--sp-4)' } },
-            icons.warning({ size: 16, className: 'faust-callout__icon' }),
-            e('div', { className: 'faust-callout__body' },
-              e('div', null, 'Tekoäly kirjoittaa koko luvun uudelleen ohjeesi mukaan ja korvaa luvun nykyisen tekstin.'),
-              e('div', null, 'Nykyinen teksti tallennetaan ensin luvun versioksi.')
-            )
-          ),
-
-          // Instruction
-          e('label', { className: 'faust-field' },
-            e('span', { className: 'faust-field__label' }, 'Ohje tekoälylle'),
-            e('textarea', {
-              className: 'faust-textarea faust-textarea--author',
-              value: regenerateFeedback,
-              onChange: (ev) => setRegenerateFeedback(ev.target.value),
-              disabled: isGenerating,
-              placeholder: 'Esim. ”Tee tästä dramaattisempi”, ”Lisää dialogia”, ”Pidennä jännitystä”',
-              'data-autofocus': 'true'
-            }),
-            e('span', { className: 'faust-field__hint' }, 'Kerro, mitä haluat muuttaa.')
-          ),
-
-          // Työtapa: the one setting of the project (BUG-5), the same as on the Tekoäly tab
-          e('div', { className: 'faust-field' },
-            e('span', { id: 'regenerate-mode-label', className: 'faust-field__label' }, 'Tekoälyn työtapa'),
-            e('div', { className: 'faust-segmented faust-segmented--block', role: 'group', 'aria-labelledby': 'regenerate-mode-label' },
-              ['exploration', 'production', 'polish'].map(mode =>
-                e('button', {
-                  key: mode,
-                  type: 'button',
-                  className: 'faust-segmented__option',
-                  'aria-pressed': ((project.ai && project.ai.currentMode) || 'production') === mode,
-                  disabled: isGenerating,
-                  title: {
-                    exploration: 'Ideointi: tekoäly kokeilee rohkeasti ja tarjoaa vaihtoehtoja',
-                    production: 'Kirjoitus: tekoäly seuraa suunnitelmaa ja tarinan linjaa',
-                    polish: 'Viimeistely: tekoäly hioo kieltä ja tyyliä ja muuttaa sisältöä vain vähän'
-                  }[mode],
-                  onClick: () => setAIMode(mode)
-                }, labelOf('mode', mode))
-              )
-            )
-          )
-    )),
-
+    // The dialogs below used to be children of the AI assistant panel, so they only opened while that panel was
+    // open. They belong to the window. (Kirjoita luku uudelleen, the first of them, went in stage P8: it replaced
+    // the chapter's text with the model's.)
     // Version History Dialog (Luvun versiot). Shows things: a press on the scrim closes it.
     e(ErrorBoundary, { label: 'Luvun versiot', onDismiss: () => setShowVersionHistory(false) }, showVersionHistory && (() => {
       const chapterName = (activeChapter && activeChapter.title) || 'Nimetön luku';
@@ -9091,8 +8525,8 @@ ${contextPrompt}`;
                 })
               ) :
               e('div', { className: 'faust-empty' },
-                e('div', { className: 'faust-empty__title' }, 'Ei vielä versioita.'),
-                e('div', { className: 'faust-empty__hint' }, 'Versio tallentuu, kun tekoäly kirjoittaa luvun tai kirjoittaa sen uudelleen.')
+                e('div', { className: 'faust-empty__title' }, 'Ei versioita.'),
+                e('div', { className: 'faust-empty__hint' }, VERSIONS_EMPTY_HINT)
               )
       );
     })()),
@@ -9920,270 +9354,6 @@ ${contextPrompt}`;
               e('div', { className: 'faust-empty__title' }, 'Ei vielä taustamateriaalia.'),
               e('div', { className: 'faust-empty__hint' }, 'Lisää muistiinpanoja tai linkkejä.')
             )
-      );
-    })()),
-
-    // Kirjoita tekoälyn kanssa: continue the text, write from a summary, rewrite a selection, write a scene
-    e(ErrorBoundary, { label: 'Kirjoita tekoälyn kanssa', onDismiss: () => setShowContinueDialog(false) }, !aiDisabled && !chapterNoAI && showContinueDialog && (() => {
-      const chapterHasText = !!(activeChapter && chapterText(activeChapter).trim());
-      const hasSelection = !!textSelection?.text;
-      const closeWriting = () => {
-        setShowContinueDialog(false);
-        setContinuePreview('');
-        setHybridInput('');
-      };
-      // One request for the open tab: Luo ehdotus and Luo uusi ehdotus both send it
-      const requestSuggestion = () => {
-        if (hybridMode === 'continue') handleContinueWriting();
-        else if (hybridMode === 'expand') handleExpandOutline();
-        else if (hybridMode === 'rewrite') handleRewriteSection();
-        else if (hybridMode === 'scene') handleGenerateScene();
-      };
-      const requestBlocked = continuingWriting || noDefaultModel ||
-        (hybridMode === 'continue' && !chapterHasText) ||
-        (hybridMode !== 'continue' && !hybridInput.trim()) ||
-        (hybridMode === 'rewrite' && !hasSelection);
-      // A disabled Luo ehdotus names the reason of its tab's condition (M B.8, lead decision 3); a busy
-      // guard is silent (R-68)
-      const blockedReason = continuingWriting
-        ? undefined
-        : noDefaultModel
-          ? NO_MODEL_REASON
-        : hybridMode === 'continue' && !chapterHasText
-          ? 'Luvussa ei ole vielä tekstiä jatkettavaksi'
-          : hybridMode === 'rewrite' && !hasSelection
-            ? 'Valitse ensin teksti luvusta'
-            : hybridMode === 'expand' && !hybridInput.trim()
-              ? 'Kirjoita ensin tiivistelmä'
-              : hybridMode === 'scene' && !hybridInput.trim()
-                ? 'Kuvaile ensin kohtaus'
-                : hybridMode === 'rewrite' && !hybridInput.trim()
-                  ? 'Kirjoita ensin, mitä haluat muuttaa'
-                  : undefined;
-      const modeTabs = [
-        { mode: 'continue', text: 'Jatka tekstiä', tip: 'Tekoäly jatkaa luvun lopusta samalla tyylillä', disabled: !chapterHasText, disabledTip: 'Luvussa ei ole vielä tekstiä' },
-        { mode: 'expand', text: 'Kirjoita tiivistelmästä', tip: 'Tekoäly kirjoittaa tiivistelmästäsi tai juonirungostasi valmista tekstiä', disabled: false },
-        { mode: 'rewrite', text: 'Kirjoita valinta uudelleen', tip: 'Tekoäly kirjoittaa valitsemasi tekstin uudelleen ohjeesi mukaan', disabled: !hasSelection, disabledTip: 'Valitse ensin tekstistä kohta, jonka haluat kirjoittaa uudelleen' },
-        { mode: 'scene', text: 'Kirjoita kohtaus', tip: 'Tekoäly kirjoittaa kohtauksen kuvauksesi pohjalta', disabled: false }
-      ];
-      // The scene request knows three lengths (the thresholds of handleGenerateScene)
-      const sceneLength = hybridTargetWords <= 600
-        ? 'lyhyt (noin 500 sanaa)'
-        : hybridTargetWords >= 1500
-          ? `pitkä (noin ${(2000).toLocaleString('fi-FI')} sanaa)`
-          : `keskipitkä (noin ${(1000).toLocaleString('fi-FI')} sanaa)`;
-      const previewWords = continuePreview ? continuePreview.split(/\s+/).filter(Boolean).length : 0;
-      const appendsOrReplaces = hybridMode === 'expand' || hybridMode === 'scene';
-      // The filled part of a slider's track (the range recipe reads --value)
-      const trackFill = (value, min, max) => ({ '--value': Math.min(Math.max((value - min) / (max - min), 0), 1) * 100 + '%' });
-
-      // A form: a press on the scrim closes nothing; Esc does what the close button does (R-69, R-70)
-      return e(Dialog, {
-        title: 'Kirjoita tekoälyn kanssa',
-        // M C.14 row 19, with the comma Finnish puts before 'ennen kuin'
-        sub: e('span', { className: 'faust-dialog__lede' }, 'Tekoäly ehdottaa tekstiä. Mitään ei lisätä lukuun, ennen kuin hyväksyt ehdotuksen.'),
-        size: 'lg',
-        // Its tabs change the content in place: the panel keeps its top, so the tab row does not jump
-        className: 'faust-dialog--steady',
-        busy: continuingWriting,
-        onClose: closeWriting,
-        // The model the ehdotus is written with, or that none is chosen, as the Liminal Engine and the
-        // Kustannusarvio card say it. The link leaves the form as it is (only the window closes), so what
-        // was typed is there when the author comes back from the settings.
-        footerStart: e(AiModelBadge, {
-          role: 'default',
-          config: aiSource,
-          onOpenSettings: () => { setShowContinueDialog(false); openAISettings(); }
-        }),
-        footer: continuePreview
-          ? [
-              e('button', {
-                key: 'reject',
-                type: 'button',
-                className: 'faust-btn faust-btn--lg faust-btn--quiet',
-                onClick: () => rejectContinuation()
-              }, 'Hylkää'),
-              e('button', {
-                key: 'again',
-                type: 'button',
-                className: 'faust-btn faust-btn--lg',
-                disabled: continuingWriting,
-                onClick: requestSuggestion
-              }, 'Luo uusi ehdotus'),
-              appendsOrReplaces && e('button', {
-                key: 'replace',
-                type: 'button',
-                className: 'faust-btn faust-btn--lg',
-                onClick: () => acceptExpansion()
-              }, 'Korvaa koko luku…'),
-              e('button', {
-                key: 'accept',
-                type: 'button',
-                className: 'faust-btn faust-btn--lg faust-btn--primary',
-                onClick: () => (hybridMode === 'rewrite' ? acceptRewrite() : acceptContinuation())
-              }, hybridMode === 'rewrite' ? 'Korvaa valittu teksti' : 'Lisää luvun loppuun')
-            ]
-          // A form: Peruuta and its action at bottom right (M B.11)
-          : [
-              e('button', {
-                key: 'cancel',
-                type: 'button',
-                className: 'faust-btn faust-btn--lg',
-                onClick: closeWriting
-              }, 'Peruuta'),
-              e('button', {
-                key: 'request',
-                type: 'button',
-                className: 'faust-btn faust-btn--lg faust-btn--primary',
-                disabled: requestBlocked,
-                title: blockedReason,
-                'aria-busy': continuingWriting ? 'true' : undefined,
-                onClick: requestSuggestion
-              },
-                continuingWriting && e('span', { className: 'faust-spinner faust-spinner--sm' }),
-                continuingWriting ? 'Luodaan ehdotusta…' : 'Luo ehdotus'
-              )
-            ]
-      },
-            continuePreview
-              // The ehdotus
-              ? e('div', { className: 'faust-result' },
-                  e('div', { className: 'faust-result__head' },
-                    e('span', { className: 'faust-label' }, 'Ehdotus · ' + count(previewWords, 'sana'))
-                  ),
-                  e('div', { className: 'faust-result__body' },
-                    e('div', { className: 'faust-prose' }, continuePreview)
-                  )
-                )
-              // The request
-              : e(React.Fragment, null,
-                  // The shared tab row (arrow keys, Home, End; lead decision 5 of 18 Nov 2026). While a
-                  // suggestion is being created the other controls are disabled (V 4.8, busy).
-                  e('div', { style: { marginBottom: 'var(--sp-5)' } },
-                    e(Tabs, {
-                      label: 'Kirjoita tekoälyn kanssa',
-                      value: hybridMode,
-                      onChange: (mode) => { if (!continuingWriting) setHybridMode(mode); },
-                      items: modeTabs.map(tab => ({
-                        id: tab.mode,
-                        label: tab.text,
-                        title: tab.disabled ? tab.disabledTip : tab.tip,
-                        disabled: tab.disabled || continuingWriting
-                      }))
-                    })
-                  ),
-
-                  // Jatka tekstiä
-                  hybridMode === 'continue' && e('label', { className: 'faust-field' },
-                    e('span', { className: 'faust-field__label' }, `Kappaleiden määrä: ${continueParagraphs}`),
-                    e('input', {
-                      type: 'range',
-                      min: 1,
-                      max: 5,
-                      value: continueParagraphs,
-                      disabled: continuingWriting,
-                      style: trackFill(continueParagraphs, 1, 5),
-                      onChange: (ev) => setContinueParagraphs(parseInt(ev.target.value))
-                    }),
-                    e('span', { className: 'faust-field__hint' }, 'Tekoäly jatkaa luvun lopusta samalla tyylillä.')
-                  ),
-
-                  // Kirjoita tiivistelmästä
-                  hybridMode === 'expand' && e(React.Fragment, null,
-                    e('label', { className: 'faust-field' },
-                      e('span', { className: 'faust-field__label' }, 'Tiivistelmä tai juonirunko'),
-                      e('textarea', {
-                        className: 'faust-textarea faust-textarea--author',
-                        value: hybridInput,
-                        disabled: continuingWriting,
-                        onChange: (ev) => setHybridInput(ev.target.value),
-                        placeholder: 'Kirjoita lyhyt tiivistelmä tai juonirunko, josta tekoäly kirjoittaa valmista tekstiä…'
-                      })
-                    ),
-                    e('div', {
-                      style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 200px', gap: 'var(--sp-6)', alignItems: 'end', marginTop: 'var(--sp-4)' }
-                    },
-                      e('label', { className: 'faust-field' },
-                        e('span', { className: 'faust-field__label' }, `Pituus: noin ${hybridTargetWords.toLocaleString('fi-FI')} sanaa`),
-                        e('input', {
-                          type: 'range',
-                          min: 500,
-                          max: 4000,
-                          step: 500,
-                          value: hybridTargetWords,
-                          disabled: continuingWriting,
-                          style: trackFill(hybridTargetWords, 500, 4000),
-                          onChange: (ev) => setHybridTargetWords(parseInt(ev.target.value))
-                        })
-                      ),
-                      e('label', { className: 'faust-field', style: { marginTop: 0 } },
-                        e('span', { className: 'faust-field__label' }, 'Tyyli'),
-                        e('select', {
-                          className: 'faust-select',
-                          value: hybridStyle,
-                          disabled: continuingWriting,
-                          onChange: (ev) => setHybridStyle(ev.target.value)
-                        },
-                          e('option', { value: 'vivid' }, 'Eloisa'),
-                          e('option', { value: 'concise' }, 'Tiivis'),
-                          e('option', { value: 'descriptive' }, 'Kuvaileva'),
-                          e('option', { value: 'dialogue-heavy' }, 'Dialogipainotteinen')
-                        )
-                      )
-                    )
-                  ),
-
-                  // Kirjoita valinta uudelleen
-                  hybridMode === 'rewrite' && (hasSelection
-                    ? e(React.Fragment, null,
-                        e('div', { className: 'faust-excerpt', style: { marginBottom: 'var(--sp-4)' } },
-                          e('div', { className: 'faust-excerpt__caption' }, 'Valittu teksti'),
-                          e('div', { className: 'faust-excerpt__text' }, textSelection.text)
-                        ),
-                        e('label', { className: 'faust-field' },
-                          e('span', { className: 'faust-field__label' }, 'Ohje tekoälylle'),
-                          e('input', {
-                            type: 'text',
-                            className: 'faust-input',
-                            value: hybridInput,
-                            disabled: continuingWriting,
-                            onChange: (ev) => setHybridInput(ev.target.value),
-                            placeholder: 'esim. ”tee dramaattisemmaksi”, ”lisää dialogia”, ”tiivistä”'
-                          })
-                        )
-                      )
-                    : e('div', { className: 'faust-empty' },
-                        e('div', { className: 'faust-empty__title' }, 'Valitse ensin tekstistä kohta, jonka haluat kirjoittaa uudelleen.')
-                      )
-                  ),
-
-                  // Kirjoita kohtaus
-                  hybridMode === 'scene' && e(React.Fragment, null,
-                    e('label', { className: 'faust-field' },
-                      e('span', { className: 'faust-field__label' }, 'Kohtauksen kuvaus'),
-                      e('textarea', {
-                        className: 'faust-textarea faust-textarea--author',
-                        value: hybridInput,
-                        disabled: continuingWriting,
-                        onChange: (ev) => setHybridInput(ev.target.value),
-                        placeholder: 'Kuvaile kohtaus lyhyesti: keitä on paikalla, mitä tapahtuu, mikä on tunnelma…'
-                      })
-                    ),
-                    e('label', { className: 'faust-field' },
-                      e('span', { className: 'faust-field__label' }, 'Pituus: ' + sceneLength),
-                      e('input', {
-                        type: 'range',
-                        min: 300,
-                        max: 2500,
-                        step: 100,
-                        value: hybridTargetWords,
-                        disabled: continuingWriting,
-                        style: trackFill(hybridTargetWords, 300, 2500),
-                        onChange: (ev) => setHybridTargetWords(parseInt(ev.target.value))
-                      })
-                    )
-                  )
-                )
       );
     })()),
 

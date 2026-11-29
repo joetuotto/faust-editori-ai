@@ -85,8 +85,9 @@ const MODULES = {
   // I-02 review: what the old AI paths of app.js share
   // Final pass, package E: the old prompts' answer language (T-096) and the summary next to the author's own (T-010)
   // Long-manuscript stage P1 adds chapterOutline (what Magnum Opus is told about a chapter); P2 takes Tee tiivistelmä's
-  // old path away (SUMMARY_NOTES, summaryNote); P3 takes away the summary Analysoi luku wrote (ownSummary, summaryFields)
-  'src/services/ai/oldPaths.js': ['failureReason', 'asIsNotice', 'bookRunPlan', 'sentTarget', 'placeSentText', 'answerLanguageRule', 'chapterOutline'],
+  // old path away (SUMMARY_NOTES, summaryNote); P3 takes away the summary Analysoi luku wrote (ownSummary, summaryFields);
+  // P8 takes away bookRunPlan and chapterOutline with the old Magnum Opus they served
+  'src/services/ai/oldPaths.js': ['failureReason', 'asIsNotice', 'sentTarget', 'placeSentText', 'answerLanguageRule'],
   // contracts.md 2.2: existing files that a stage extended (I-01, I-03)
   'utils/manuscript.js': ['decodeText', 'splitIntoChapters', 'importDocument'],
   'src/editor/textTools.js': ['WORD_CHAR', 'TODO_PATTERN_SOURCE', 'UNDERLINE_PATTERN_SOURCE', 'continueList', 'buildSearchPattern', 'countWords'],
@@ -123,7 +124,14 @@ const MODULES = {
   'src/services/language/lemmaCache.js': ['createLemmaCache', 'getLemmaCache', 'lemmasReady', 'projectTerms', 'LEMMA_CACHE'],
   'src/services/language/lemmaSearch.js': ['LEMMA_SEARCH', 'LEMMA_SEARCH_TEXT', 'searchWord', 'searchAllForms', 'groupByChapter', 'formsFound', 'runFormSearch'],
   // Stage P5: Tunnista juonilangat on the request layer. It proposes threads; the author confirms them
-  'src/services/ai/threadPass.js': ['THREADS', 'THREAD_TEXT', 'THREAD_TYPE_LABELS', 'REASONS', 'threadCount', 'proposalCount', 'threadMaterial', 'chapterBlock', 'threadPayload', 'threadRules', 'threadTask', 'planThreads', 'parseThreads', 'mergeProposals', 'judgeAnswer', 'runThreads', 'runBookThreads', 'alreadyThread', 'threadFromProposal', 'chapterWords', 'threadChapters', 'withoutRejected', 'rejectedSentence', 'leftOutSentence', 'threadsReport']
+  'src/services/ai/threadPass.js': ['THREADS', 'THREAD_TEXT', 'THREAD_TYPE_LABELS', 'REASONS', 'threadCount', 'proposalCount', 'threadMaterial', 'chapterBlock', 'threadPayload', 'threadRules', 'threadTask', 'planThreads', 'parseThreads', 'mergeProposals', 'judgeAnswer', 'runThreads', 'runBookThreads', 'alreadyThread', 'threadFromProposal', 'chapterWords', 'threadChapters', 'withoutRejected', 'rejectedSentence', 'leftOutSentence', 'threadsReport'],
+  // Stage P8: Runko, the outline of a chapter (chapter.beats, the proposals of Ehdota runko), Ehdota runko and the task of
+  // one step on the request layer, the run of Kirjoita rungosta (its bar and which draft is which step's), and the
+  // versions of an old file, read, rated and restored without RefinementManager
+  'src/services/story/beats.js': ['BEATS', 'BEATS_TEXT', 'normalizeBeats', 'makeBeatId', 'newBeatId', 'addBeat', 'editBeat', 'moveBeat', 'removeBeat', 'markDone', 'nextBeat', 'beatPosition', 'beatCount', 'outlineLabel', 'outlineSummary', 'normalizeProposals', 'proposalsOf', 'withProposals', 'acceptProposals', 'rejectProposals'],
+  'src/services/ai/outlinePass.js': ['OUTLINE', 'OUTLINE_TEXT', 'REASONS', 'outlineLines', 'proposeRules', 'proposeTask', 'parseOutline', 'judgeOutline', 'runOutline', 'runChapterOutline', 'proposeNotice', 'stepReason', 'stepNotice', 'stepRules', 'stepTask'],
+  'src/services/story/outlineRun.js': ['createOutlineRun', 'outlineCommandState', 'startAction', 'OUTLINE_RUN_TEXT', 'PLACES'],
+  'src/services/project/chapterVersions.js': ['findVersion', 'restoreVersion', 'rateVersion']
 };
 
 // The editor cores: the factory is called with CodeMirror and must return these names.

@@ -6,16 +6,18 @@
 // version restore (which used to change the chapter in place, so no update ever saw the text before it), and the
 // consistency checker's marks arriving on a text that changed during the run.
 //
-// No docblock: jsdom, because RefinementManager.js is a plain script that hangs itself on window.
+// The version restore lived in RefinementManager.js until the long-manuscript stage P8 removed it with Kirjoita luku
+// uudelleen; it is src/services/project/chapterVersions.js now, written through the setter as app.js does.
 const fs = require('fs');
 const path = require('path');
 const { followEdits } = require('../../src/editor/annotationMapping');
+const { restoreVersion, findVersion } = require('../../src/services/project/chapterVersions');
+const { findChapter, updateChapter } = require('../../src/services/project/chapterTimes');
 
 const read = (file) => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
 
 beforeAll(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
-  require('../../src/services/ai/RefinementManager.js');
 });
 afterAll(() => console.log.mockRestore());
 
@@ -23,7 +25,7 @@ const V1 = 'Aino astui laiturille. Asemalla ei ollut ketään. Hän nosti laukku
 const V2 = 'Oli jo ilta, kun juna pysähtyi. Aino astui laiturille. Asemalla ei ollut ketään. Hän nosti laukkunsa ja lähti kävelemään.';
 const noteOn = (text, words, id) => ({ id, type: 'user_note', position: text.indexOf(words), length: words.length, content: 'Huomautus' });
 
-describe('Palauta versio (RefinementManager.restoreVersion)', () => {
+describe('Palauta versio (chapterVersions.restoreVersion through the setter, as app.js restoreVersion)', () => {
   // The app's state and its setter: every update through followEdits, as in app.js
   function setup() {
     const marks = [noteOn(V2, 'laukkunsa', 'm1')];
@@ -35,7 +37,15 @@ describe('Palauta versio (RefinementManager.restoreVersion)', () => {
       }]
     };
     const setProject = (update, edit) => { project = followEdits(project, typeof update === 'function' ? update(project) : update, edit); };
-    const manager = new window.RefinementManager(project, setProject, async () => '');
+    // app.js: a version that is not there writes nothing; else the chapter through updateChapter and the one setter
+    const manager = {
+      restoreVersion(chapterId, versionId) {
+        const chapter = findChapter(project.structure, chapterId);
+        if (!chapter || !findVersion(chapter, versionId)) return false;
+        setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, chapterId, ch => restoreVersion(ch, versionId, '2026-11-29T10:00:00.000Z')) }));
+        return true;
+      }
+    };
     return { manager, marks, state: () => project, rendered: project };
   }
 
@@ -59,11 +69,12 @@ describe('Palauta versio (RefinementManager.restoreVersion)', () => {
     expect(marks[0].position).toBe(V2.indexOf('laukkunsa'));
   });
 
-  test('an unknown version or chapter still throws, and nothing is written', () => {
+  test('an unknown version or chapter writes nothing', () => {
     const { manager, state, rendered } = setup();
-    expect(() => manager.restoreVersion('ch1', 'v9')).toThrow('Version v9 not found');
-    expect(() => manager.restoreVersion('ch9', 'v1')).toThrow('Chapter ch9 not found');
+    expect(manager.restoreVersion('ch1', 'v9')).toBe(false);
+    expect(manager.restoreVersion('ch9', 'v1')).toBe(false);
     expect(state()).toBe(rendered);
+    expect(restoreVersion(rendered.structure[0], 'v9')).toBe(rendered.structure[0]);
   });
 });
 

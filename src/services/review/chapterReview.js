@@ -59,22 +59,26 @@ const TEXT = Object.freeze({
 // The four commands of the sigil bar by the names their tiles and menu items carry
 const SIGIL_NAMES = Object.freeze({ analyze: 'Analysoi luku', quick: 'Pika-arvio', summary: 'Tee tiivistelmä', write: 'Magnum Opus' });
 // Every command that holds the others while it runs, and waits for them: the four, Poimi kirjaukset of
-// Jatkuvuuskirja (long-manuscript stage P4), and the three of stage P5: the Jatkuvuus check over the whole book
-// and with reasoning (Tarkistus), and Tunnista juonilangat (the Projekti tab). They have no tile but follow
-// the same rule.
+// Jatkuvuuskirja (long-manuscript stage P4), the three of stage P5: the Jatkuvuus check over the whole book
+// and with reasoning (Tarkistus), and Tunnista juonilangat (the Projekti tab), and Ehdota runko of the Runko
+// section (stage P8). They have no tile but follow the same rule. Kirjoita rungosta and Kirjoita seuraava
+// askel are Magnum Opus (`write`): while a step is written, the others say Magnum Opus is running.
 const RUN_NAMES = Object.freeze({
   ...SIGIL_NAMES,
   ledger: 'Poimi kirjaukset',
   book: 'Tarkista koko kirja',
   thorough: 'Tarkista perusteellisesti',
-  threads: 'Tunnista juonilangat'
+  threads: 'Tunnista juonilangat',
+  outline: 'Ehdota runko'
 });
 // The commands that are checks of Tarkistus themselves: a check started on that tab holds them
 const CHECK_COMMANDS = Object.freeze(['analyze', 'quick', 'book', 'thorough']);
 // What a running command is doing, after '<Name> on käynnissä: '
 const BUSY_WORDS = Object.freeze({
   book: 'tekoäly lukee kirjaa luku kerrallaan…',
-  threads: 'tekoäly lukee lukujen tiivistelmiä…'
+  threads: 'tekoäly lukee lukujen tiivistelmiä…',
+  outline: 'tekoäly lukee luvun tiivistelmää…',
+  write: 'tekoäly kirjoittaa rungon askelta…'
 });
 
 // The tempo words of the old analysis (menu spec A)
@@ -222,11 +226,12 @@ const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} 
 /**
  * Why a command of the sigil bar cannot start now: what runs, in the words that follow the command's
  * name in its tooltip ('Pika-arvio: Analysoi luku on vielä käynnissä.'). Null when nothing holds it.
- * @param {'analyze'|'quick'|'summary'|'write'|'ledger'|'book'|'thorough'|'threads'} tile the command asked about
- *   ('ledger': Poimi kirjaukset; 'book': Tarkista koko kirja; 'thorough': Tarkista perusteellisesti; 'threads':
- *   Tunnista juonilangat)
+ * @param {'analyze'|'quick'|'summary'|'write'|'ledger'|'book'|'thorough'|'threads'|'outline'} tile the command asked
+ *   about ('ledger': Poimi kirjaukset; 'book': Tarkista koko kirja; 'thorough': Tarkista perusteellisesti; 'threads':
+ *   Tunnista juonilangat; 'outline': Ehdota runko; 'write': Magnum Opus, also Kirjoita rungosta and Kirjoita seuraava askel)
  * @param {{busy?: string|null, generating?: boolean, checkRunning?: boolean}} [state]
- *   busy: which of the commands of RUN_NAMES runs, Magnum Opus apart; generating: Magnum Opus is writing;
+ *   busy: which of the commands of RUN_NAMES runs, Magnum Opus apart; generating: Magnum Opus is writing (a step of
+ *   the outline is being written);
  *   checkRunning: a check started in Tarkistus runs (it holds the commands that are checks themselves)
  * @returns {string|null}
  */

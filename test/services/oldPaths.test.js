@@ -5,18 +5,17 @@
 // they are (reconcile R-21), the whole-book run without the chapters marked "Ei tekoälylle"
 // (contracts.md rule 16), and the guard that sends an old path's result back to the text it was
 // made for (I-03 step 8, R-18, R-19; contracts.md 10.2, 11.2 C and rule 14). Final pass, package E:
-// the answer language of the old prompts (T-096, menu spec D.7). Long-manuscript stages P1 and P2: what
-// Magnum Opus is told about the chapter it writes (chapterOutline), and Tee tiivistelmä's old path is gone
-// (summaryPass.js has the new one). Stage P3: Analysoi luku and Pika-arvio are checks of Tarkistus, and with
-// their old paths went the summary Analysoi luku wrote next to the author's own (T-010, summaryFields).
+// the answer language of the old prompts (T-096, menu spec D.7). Long-manuscript stage P2: Tee tiivistelmä's old path
+// is gone (summaryPass.js has the new one). Stage P3: Analysoi luku and Pika-arvio are checks of Tarkistus, and with
+// their old paths went the summary Analysoi luku wrote next to the author's own (T-010, summaryFields). Stage P8: the old
+// Magnum Opus (one chapter, the whole book), Kirjoita luku uudelleen and the Hybrid dialog are gone, with the plan of the
+// whole-book run (bookRunPlan) and what Magnum Opus was told about a chapter (chapterOutline).
 const fs = require('fs');
 const path = require('path');
 const {
-  failureReason, asIsNotice, bookRunPlan, sentTarget, placeSentText,
-  answerLanguageRule, chapterOutline
+  failureReason, asIsNotice, sentTarget, placeSentText, answerLanguageRule
 } = require('../../src/services/ai/oldPaths');
 const oldPaths = require('../../src/services/ai/oldPaths');
-const BatchProcessor = require('../../src/services/ai/BatchProcessor');
 
 const WIRE = 'Kehotteessa on tekstiä luvusta ”Saapuminen”, joka on merkitty Ei tekoälylle (”Laiturilla ei ollut ketään, vain lumi, j…”). Mitään ei lähetetty.';
 
@@ -51,46 +50,7 @@ describe('asIsNotice (R-21)', () => {
   });
 });
 
-describe('bookRunPlan (Magnum Opus, all chapters)', () => {
-  const chapter = (id, extra = {}) => ({
-    id, title: `Luku ${id}`, content: `Teksti ${id}, jonka pituus on yli kaksikymmentä merkkiä.`, synopsis: `Tiivistelmä ${id}`, ...extra
-  });
-
-  test('without a protected chapter the whole book is one run and the project is lent as it is', () => {
-    const project = { title: 'Kirja', structure: [chapter('a'), chapter('b'), chapter('c')] };
-    const plan = bookRunPlan(project);
-    expect(plan.runs).toEqual([{ startFrom: 0, stopAt: 3 }]);
-    expect(plan.written).toBe(3);
-    expect(plan.skipped).toEqual([]);
-    expect(plan.lent).toBe(project);
-  });
-
-  test('a protected chapter is not written, keeps its place, and lends no text or summary to the others', () => {
-    const own = chapter('b', { noAI: true, synopsisAI: 'Oma tiivistelmä', synopsisManual: 'Käsin' });
-    const project = { title: 'Kirja', structure: [chapter('a'), own, chapter('c'), chapter('d'), chapter('e', { noAI: true })] };
-    const plan = bookRunPlan(project);
-    expect(plan.runs).toEqual([{ startFrom: 0, stopAt: 1 }, { startFrom: 2, stopAt: 4 }]);
-    expect(plan.written).toBe(3);
-    expect(plan.skipped).toEqual([{ id: 'b', title: 'Luku b' }, { id: 'e', title: 'Luku e' }]);
-
-    // The run reads the book at its full length: a chapter's number and the chapters before it stay
-    expect(plan.lent.structure.map(ch => ch.id)).toEqual(['a', 'b', 'c', 'd', 'e']);
-    expect(plan.lent.structure[1]).toMatchObject({ id: 'b', title: 'Luku b', noAI: true, content: '', synopsis: '', synopsisAI: '', synopsisManual: '' });
-    expect(plan.lent.structure[2]).toBe(project.structure[2]);
-    // The author's project is not changed
-    expect(project.structure[1].content).toBe(own.content);
-    expect(JSON.stringify(plan.lent)).not.toContain('Oma tiivistelmä');
-  });
-
-  test('a book whose chapters are all protected has nothing to write', () => {
-    const plan = bookRunPlan({ structure: [chapter('a', { noAI: true })] });
-    expect(plan.runs).toEqual([]);
-    expect(plan.written).toBe(0);
-    expect(bookRunPlan(null)).toMatchObject({ runs: [], written: 0, skipped: [] });
-  });
-});
-
-describe('the old-path guard (voice editing, Hybrid rewrite, Liminal Engine)', () => {
+describe('the old-path guard (voice editing, Liminal Engine)', () => {
   const TEXT = 'Laiturilla ei ollut ketään. Kaupunki oli pienempi kuin hän muisti. Asema oli kylmä.';
   const SENT = 'Kaupunki oli pienempi kuin hän muisti.';
   const start = TEXT.indexOf(SENT);
@@ -134,14 +94,13 @@ describe('the old-path guard (voice editing, Hybrid rewrite, Liminal Engine)', (
   };
 
   test('each target is stored together with the result it answers, never when the request is sent (I-03 review)', () => {
+    // The Hybrid dialog's rewrite of a selection went with the dialog (stage P8)
     const stores = app.match(/oldPathTargetRef\.current\.(voice|rewrite|liminal) = [^;]+;/g) || [];
     expect(stores).toEqual([
       'oldPathTargetRef.current.voice = target;',
-      'oldPathTargetRef.current.rewrite = target;',
       'oldPathTargetRef.current.liminal = target;'
     ]);
     expect(body('handleVoiceEdit')).toMatch(/oldPathTargetRef\.current\.voice = target;\s*setVoiceDiffView\(diffResult\);/);
-    expect(body('handleRewriteSection')).toMatch(/oldPathTargetRef\.current\.rewrite = target;\s*setContinuePreview\(result\.rewritten\);/);
     expect(body('sendAiAssistantMessage')).toMatch(/oldPathTargetRef\.current\.liminal = target;\s*setAiSuggestion\(\{/);
     // A new request with a selection takes the older result off the screen
     expect(body('handleVoiceEdit')).toMatch(/setVoiceDiffView\(null\);[\s\S]*sentTarget\(/);
@@ -150,14 +109,16 @@ describe('the old-path guard (voice editing, Hybrid rewrite, Liminal Engine)', (
 
   test('accepting goes through placeSentText with the open chapter and the project epoch', () => {
     expect(body('placeOldPathText')).toMatch(/placeSentText\(liveText, target, \{ chapterId: activeChapter\.id, epoch: projectEpochRef\.current \}, revised\)/);
-    ['acceptVoiceEdit', 'acceptRewrite', 'applyAiSuggestion'].forEach(name => {
-      expect(body(name)).toMatch(/placeOldPathText\(oldPathTargetRef\.current\.(voice|rewrite|liminal), /);
+    ['acceptVoiceEdit', 'applyAiSuggestion'].forEach(name => {
+      expect(body(name)).toMatch(/placeOldPathText\(oldPathTargetRef\.current\.(voice|liminal), /);
       expect(body(name)).not.toMatch(/textSelection\.(start|end|text)/);
     });
   });
 
   test('openProject leaves no old-path result or target behind (X-25)', () => {
-    expect(body('openProject')).toMatch(/suggestionsRef\.current\.reset\(\);[\s\S]*oldPathTargetRef\.current = \{ voice: null, rewrite: null, liminal: null \};\s*setVoiceDiffView\(null\); setAiSuggestion\(null\); setContinuePreview\(''\);/);
+    expect(body('openProject')).toMatch(/suggestionsRef\.current\.reset\(\);[\s\S]*oldPathTargetRef\.current = \{ voice: null, liminal: null \};\s*setVoiceDiffView\(null\); setAiSuggestion\(null\);/);
+    // The run of Kirjoita rungosta and its notices are the previous book's (stage P8)
+    expect(body('openProject')).toMatch(/outlineRunRef\.current\.reset\(\);\s*outlineNotices\.closeAll\(\);/);
   });
 
   // Final-pass review (T-101, measured): Vie… opened from the menu over the start-up recovery question held it inert
@@ -306,97 +267,61 @@ describe('no old path writes a chapter\'s summary any more (stage P3)', () => {
   });
 });
 
-describe('Magnum Opus is told the chapter\'s title, summary and notes (long-manuscript stage P1)', () => {
-  const project = {
-    title: 'Lumen alla',
-    language: 'fi',
-    targets: { totalWords: 80000 },
-    ai: { currentMode: 'production', modes: { production: { temperature: 0.7, maxTokens: 4096 } } },
-    characters: [],
-    structure: []
-  };
-  const chapter = {
-    id: 'c3',
-    title: 'Talo mäellä',
-    synopsis: 'Aino löytää isän työhuoneesta lukitun lippaan. [TODO: tarkista vuosi]',
-    synopsisManual: 'Aino löytää isän työhuoneesta lukitun lippaan. [TODO: tarkista vuosi]',
-    notes: '  Yö, pakkasta. Äidin kirje jää avaamatta.  '
-  };
-
-  test('chapterOutline: the title, the summary in use and the notes, without [TODO: …] notes', () => {
-    expect(chapterOutline(chapter)).toEqual({
-      title: 'Talo mäellä',
-      synopsis: 'Aino löytää isän työhuoneesta lukitun lippaan.',
-      notes: 'Yö, pakkasta. Äidin kirje jää avaamatta.'
-    });
-  });
-
-  test('the summary is the one in use: an older file\'s AI summary counts, a proposal that waits does not', () => {
-    expect(chapterOutline({ title: 'Luku', synopsis: '', synopsisAI: 'Koneen tiivistelmä.' }).synopsis).toBe('Koneen tiivistelmä.');
-    expect(chapterOutline({ title: 'Luku', synopsis: '', synopsisAI: 'Ehdotus.', synopsisAIPending: true }).synopsis).toBe('');
-    expect(chapterOutline({ title: 'Luku', synopsis: 'Oma.', synopsisAI: 'Ehdotus.', synopsisAIPending: true }).synopsis).toBe('Oma.');
-  });
-
-  test('a chapter without fields, or no chapter, gives empty strings', () => {
-    expect(chapterOutline({})).toEqual({ title: '', synopsis: '', notes: '' });
-    expect(chapterOutline(null)).toEqual({ title: '', synopsis: '', notes: '' });
-    expect(chapterOutline({ title: 5, notes: null })).toEqual({ title: '', synopsis: '', notes: '' });
-  });
-
-  test('the prompt BatchProcessor builds from it names the chapter and carries its summary and notes', () => {
-    const processor = new BatchProcessor({}, project, null, null, null);
-    const prompt = processor.buildGenerationPrompt(chapterOutline(chapter), 2, '');
-    expect(prompt).toContain('CHAPTER 3: Talo mäellä\n');
-    expect(prompt).toContain('Synopsis: Aino löytää isän työhuoneesta lukitun lippaan.\n');
-    expect(prompt).toContain('Notes: Yö, pakkasta. Äidin kirje jää avaamatta.\n');
-    expect(prompt).not.toContain('undefined');
-    expect(prompt).not.toContain('TODO');
-    // What the old call sites gave the prompt: a bare title, and an object whose summary sat in `outline`
-    expect(processor.buildGenerationPrompt('Talo mäellä', 2, '')).toContain('CHAPTER 3: undefined');
-    expect(processor.buildGenerationPrompt({ title: 'Talo mäellä', outline: 'Tiivistelmä.' }, 2, '')).not.toContain('Tiivistelmä.');
-  });
-
-  test('both commands hand the processor that shape', () => {
-    expect(appBody('generateChapter')).toMatch(/batchProcessorRef\.current\.generateChapter\(\s*chapterOutline\(chapter\),\s*chapterIndex,\s*project\.ai\.currentMode\s*\)/);
-    expect(appBody('generateAllChapters')).toContain('const outlineChapters = plan.lent.structure.map(chapterOutline);');
-    expect(APP).not.toMatch(/outline: ch\.synopsis/);
-    expect(APP).not.toMatch(/generateChapter\(\s*chapter\.title,/);
-  });
-
-  test('the whole-book run reads no summary of a chapter marked "Ei tekoälylle"', () => {
-    const book = {
-      structure: [
-        { id: 'a', title: 'Yksi', content: 'x', synopsis: 'Ensimmäinen.' },
-        { id: 'b', title: 'Kaksi', content: 'y', synopsis: 'Suojattu.', synopsisManual: 'Suojattu.', noAI: true }
-      ]
-    };
-    const outlines = bookRunPlan(book).lent.structure.map(chapterOutline);
-    expect(outlines[0].synopsis).toBe('Ensimmäinen.');
-    expect(outlines[1]).toEqual({ title: 'Kaksi', synopsis: '', notes: '' });
-  });
-});
-
-describe('Kirjoita kaikki luvut… is not reachable (owner\'s decision 2.3 of the long-manuscript plan)', () => {
+describe('the old Magnum Opus, Kirjoita luku uudelleen and the Hybrid dialog are gone (long-manuscript stage P8)', () => {
   const ELECTRON = fs.readFileSync(path.join(__dirname, '..', '..', 'electron.js'), 'utf8');
+  const POST_BUILD = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'post-build.js'), 'utf8');
+  const exists = (file) => fs.existsSync(path.join(__dirname, '..', '..', file));
 
-  test('the switch is off in both files', () => {
-    expect(APP).toMatch(/^const BOOK_RUN_SHOWN = false;$/m);
-    expect(ELECTRON).toMatch(/^const BOOK_RUN_SHOWN = false;$/m);
+  test('their functions, services, constants and state are not in the app, and their files are gone', () => {
+    for (const name of ['generateChapter', 'generateAllChapters', 'askAndGenerateAllChapters', 'regenerateChapter', 'versionsKeepingOwnText',
+      'handleContinueWriting', 'handleExpandOutline', 'handleRewriteSection', 'handleGenerateScene', 'acceptContinuation',
+      'acceptRewrite', 'acceptExpansion', 'openAiWriting', 'refinementCall', 'callAIStable']) {
+      expect(APP).not.toMatch(new RegExp(`const ${name} = `));
+    }
+    for (const word of ['batchProcessorRef', 'refinementManagerRef', 'hybridFlowRef', 'continuityTrackerRef', 'bookRunRef', 'BOOK_RUN_SHOWN',
+      'magnumOpusRun', 'setIsGenerating', 'showContinueDialog', 'continuePreview', 'showRegenerateDialog', 'regenerateFeedback',
+      'bookRunPlan', 'chapterOutline', 'window.BatchProcessor', 'window.RefinementManager', 'window.HybridWritingFlow', 'window.StoryContinuityTracker']) {
+      expect(APP).not.toContain(word);
+    }
+    expect(ELECTRON).not.toContain('BOOK_RUN_SHOWN');
+    expect(ELECTRON).not.toMatch(/magnum-opus-(chapter|all)/);
+    expect(ELECTRON).not.toContain("'Kirjoita luku…'");
+    expect(ELECTRON).not.toContain("'Kirjoita kaikki luvut…'");
+    for (const name of ['BatchProcessor', 'RefinementManager', 'HybridWritingFlow', 'StoryContinuityTracker']) {
+      expect(exists(`src/services/ai/${name}.js`)).toBe(false);
+      expect(POST_BUILD).not.toContain(`${name}.js`);
+    }
+    expect(oldPaths).not.toHaveProperty('bookRunPlan');
+    expect(oldPaths).not.toHaveProperty('chapterOutline');
+    // The AI writing modes' cost counter stays until stage P11 (decision 6 of the program)
+    expect(exists('src/services/ai/CostOptimizer.js')).toBe(true);
+    expect(POST_BUILD).toContain('CostOptimizer.js');
+    expect(APP).toContain("{ name: 'CostOptimizer', src: './src/services/ai/CostOptimizer.js' }");
   });
 
-  test('the menu item, the button and the menu action all stand behind it', () => {
-    expect(ELECTRON).toContain("...(BOOK_RUN_SHOWN ? [item('Kirjoita kaikki luvut…', 'magnum-opus-all')] : [])");
-    expect(ELECTRON.match(/magnum-opus-all/g)).toHaveLength(1);
-    expect(APP).toContain("case 'magnum-opus-all': if (BOOK_RUN_SHOWN) askAndGenerateAllChapters(); break;");
-    // The one button that offers it, and no other caller of the question or of the run
-    expect(APP).toMatch(/BOOK_RUN_SHOWN && e\('button', \{\s*className: 'faust-btn faust-btn--block',\s*style: \{ marginTop: 'var\(--sp-2\)' \},\s*onClick: \(\) => askAndGenerateAllChapters\(\),/);
-    expect(APP.match(/askAndGenerateAllChapters\(\)/g)).toHaveLength(2);
-    expect(APP.match(/\bgenerateAllChapters\(\)/g)).toHaveLength(1);
-    expect(APP.match(/'Kirjoita kaikki luvut…'/g)).toHaveLength(1);
+  test('Magnum Opus\'s menu holds Kirjoita rungosta and Ehdota runko, and Kirjoita tekoälyn kanssa… opens the write prompt', () => {
+    expect(ELECTRON).toContain("item('Kirjoita rungosta', 'magnum-opus-outline'),");
+    expect(ELECTRON).toContain("item('Ehdota runko', 'propose-outline')");
+    expect(ELECTRON).toContain("item('Kirjoita tekoälyn kanssa…', 'show-ai-writing'),");
+    expect(APP).toContain("case 'magnum-opus-outline': writeFromOutline(); break;");
+    expect(APP).toContain("case 'propose-outline': runProposeOutline(); break;");
+    expect(APP).toContain("case 'show-ai-writing': openWritePrompt(); break;");
+    expect(appBody('openWritePrompt')).toContain("quickEditRef.current.open({ mode: 'write' });");
+    // The stone and the Tekoäly tab start the same command
+    expect(APP).toContain('onClick: () => writeFromOutline()');
+    expect(APP.match(/\bwriteFromOutline\(/g).length).toBeGreaterThanOrEqual(4);
   });
 
-  test('the code of the run is still there for stage P8 to remove', () => {
-    expect(APP).toContain('const askAndGenerateAllChapters = async () => {');
-    expect(APP).toContain('const generateAllChapters = async () => {');
+  test('project.continuity stays readable: the places and the Tarinan tiedot section read it, nothing in the app extracts into it', () => {
+    expect(APP).toContain("inspectorTab === 'project' && (() => {\n            const cont = project.continuity || {};");
+    expect(APP).not.toMatch(/extractFromChapter|continuityData/);
+    // The places are kept under it as before
+    expect(APP).toContain('const locations = project.continuity.locations;');
+  });
+
+  test('Luvun versiot are read, rated and restored without RefinementManager', () => {
+    expect(appBody('restoreVersion')).toContain('restoreChapterVersion(ch, versionId, now)');
+    expect(appBody('rateVersion')).toContain('rateChapterVersion(ch, versionId, rating, feedback)');
+    expect(APP).not.toContain("'Kirjoita luku uudelleen…'");
   });
 });

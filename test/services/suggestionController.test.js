@@ -413,9 +413,10 @@ describe('counting and the bar', () => {
     const count = () => env.setInfo.mock.calls.length;
     expect(count()).toBe(1);
     expect(lastInfo()).toEqual({
-      // rejectedBlock: final polish round 2 (BarInfo names a rejected draft apart from the rejected count)
+      // rejectedBlock: final polish round 2 (BarInfo names a rejected draft apart from the rejected count); blockId:
+      // long-manuscript stage P8 (Kirjoita rungosta knows the drafts of its steps by their ids)
       chapterId: 'luku-1', pending: 0, rejected: 0, rejectedBlock: false, currentIndex: -1, viewMode: 'changes', notice: null,
-      blockStatus: null, blockCurrent: false, dialoguePending: 0, elsewhere: [], closed: false, current: null
+      blockStatus: null, blockId: null, blockCurrent: false, dialoguePending: 0, elsewhere: [], closed: false, current: null
     });
 
     first.proposeChanges(FOUR, { meta: META });
@@ -701,6 +702,84 @@ describe('usage log', () => {
     expect(logged(env)).toEqual([expect.objectContaining({
       decision: 'accepted', scope: 'single', action: 'write-here', count: 1, before: '', after: ' Sumu nousi.', charsAdded: 12, charsRemoved: 0
     })]);
+  });
+});
+
+// Long-manuscript stage P8: Kirjoita rungosta marks a step of the outline written when its draft is accepted
+describe('decisions on a draft (onBlockDecision)', () => {
+  const STEP_META = { ...META, action: 'outline-step', actionLabel: 'Kirjoita rungosta', instruction: 'Åke löytää kirjeen.' };
+  const finished = () => {
+    let state = M.reduce(M.createState(), { type: 'blockStart', id: 'b7', pos: 22, meta: STEP_META, docText: SAMPLE });
+    state = M.reduce(state, { type: 'blockAppend', id: 'b7', text: 'Kirje oli kostea ja sen reunat repeytyneet.' });
+    return M.reduce(state, { type: 'blockFinish', id: 'b7' });
+  };
+
+  test('an accepted and a rejected draft are told with the draft\'s id and chapter; the bar info names the draft', () => {
+    const { controller, env } = setup();
+    const heard = [];
+    controller.onBlockDecision((event) => heard.push(event));
+    const props = controller.editorProps('luku-1');
+
+    const state = finished();
+    props.onSuggestionsChange(M.snapshot(state), { type: 'block', action: 'finish', blockId: 'b7' });
+    expect(env.setInfo.mock.calls[env.setInfo.mock.calls.length - 1][0]).toMatchObject({ blockId: 'b7', blockStatus: 'done' });
+
+    const mapper = M.makeMapper([M.blockChange(state, SAMPLE)]);
+    const accepted = M.reduce(state, { type: 'blockAccepted', id: 'b7', insert: ' Kirje oli kostea ja sen reunat repeytyneet.', mapPos: mapper.mapPos, touchesRange: mapper.touchesRange });
+    props.onSuggestionsChange(M.snapshot(accepted), accepted.event);
+    expect(heard).toEqual([{ decision: 'accepted', blockId: 'b7', chapterId: 'luku-1', redo: false }]);
+
+    const rejected = M.reduce(finished(), { type: 'blockReject', id: 'b7', insert: 'x' });
+    props.onSuggestionsChange(M.snapshot(rejected), rejected.event);
+    expect(heard[1]).toEqual({ decision: 'rejected', blockId: 'b7', chapterId: 'luku-1', redo: false });
+  });
+
+  test('ordinary suggestions are not drafts: accepting them tells nothing', () => {
+    const { controller, open } = setup();
+    const heard = [];
+    controller.onBlockDecision((event) => heard.push(event));
+    const first = open('luku-1');
+    first.proposeChanges(FOUR, { meta: META });
+    controller.acceptAll();
+    first.proposeChanges([at(SAMPLE, 'sanoi', 'kuiskasi')], { meta: META });
+    expect(heard).toEqual([]);
+  });
+
+  test('Kumoa of an accepted draft is told as accept_undone and Tee uudelleen as accepted with redo', () => {
+    const { controller } = setup();
+    const heard = [];
+    controller.onBlockDecision((event) => heard.push(event));
+    const state = finished();
+    const mapper = M.makeMapper([M.blockChange(state, SAMPLE)]);
+    const insert = ' Kirje oli kostea ja sen reunat repeytyneet.';
+    const accepted = M.reduce(state, { type: 'blockAccepted', id: 'b7', insert, mapPos: mapper.mapPos, touchesRange: mapper.touchesRange });
+    const newContent = SAMPLE.slice(0, 22) + insert + SAMPLE.slice(22);
+    const step = { chapterId: 'luku-1', oldContent: SAMPLE, newContent, meta: { suggestions: { ids: accepted.event.ids, items: accepted.event.items } } };
+
+    controller.afterHistory('undo', step);
+    controller.beforeHistory('redo', step);
+    expect(heard).toEqual([
+      { decision: 'accept_undone', blockId: 'b7', chapterId: 'luku-1', redo: false },
+      { decision: 'accepted', blockId: 'b7', chapterId: 'luku-1', redo: true }
+    ]);
+  });
+
+  test('a listener that throws does not stop the others, the log or the bar; unsubscribing ends the calls', () => {
+    const { controller, env } = setup();
+    const heard = [];
+    controller.onBlockDecision(() => { throw new Error('rikki'); });
+    const stop = controller.onBlockDecision((event) => heard.push(event.decision));
+    const props = controller.editorProps('luku-1');
+    const state = finished();
+    const mapper = M.makeMapper([M.blockChange(state, SAMPLE)]);
+    const accepted = M.reduce(state, { type: 'blockAccepted', id: 'b7', insert: ' Kirje.', mapPos: mapper.mapPos, touchesRange: mapper.touchesRange });
+    expect(() => props.onSuggestionsChange(M.snapshot(accepted), accepted.event)).not.toThrow();
+    expect(heard).toEqual(['accepted']);
+    expect(logged(env)).toHaveLength(1);
+    stop();
+    props.onSuggestionsChange(M.snapshot(accepted), accepted.event);
+    expect(heard).toEqual(['accepted']);
+    expect(controller.onBlockDecision(null)()).toBeUndefined();
   });
 });
 

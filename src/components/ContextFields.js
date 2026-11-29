@@ -98,7 +98,8 @@ export function ChapterNoAIField({ chapter, onChange }) {
       }),
       'Ei tekoälylle'),
     e('div', { className: 'faust-field__hint' },
-      'Tämän luvun tekstiä, tiivistelmää ja Jatkuvuuskirjan kirjauksia ei lähetetä millekään mallille, eivätkä tekoälytoiminnot käynnisty tässä luvussa.')
+      // The outline is named since stage P8, when it is sent too (as its own chapter's step and Ehdota runko's <runko>)
+      'Tämän luvun tekstiä, tiivistelmää, runkoa ja Jatkuvuuskirjan kirjauksia ei lähetetä millekään mallille, eivätkä tekoälytoiminnot käynnisty tässä luvussa.')
   );
 }
 

@@ -448,9 +448,10 @@ describe('the tooltips of the sigil bar', () => {
   test('Poimi kirjaukset of Jatkuvuuskirja joins the rule (stage P4): it holds the tiles and waits for them', () => {
     // The four tiles keep their names; the extraction has no tile, only a name to wait for
     expect(Object.keys(SIGIL_NAMES)).toEqual(['analyze', 'quick', 'summary', 'write']);
-    // (and the three commands of stage P5, which follow the same rule: see below)
+    // (and the three commands of stage P5 and Ehdota runko of stage P8, which follow the same rule: see below)
     expect(RUN_NAMES).toEqual({
-      ...SIGIL_NAMES, ledger: 'Poimi kirjaukset', book: 'Tarkista koko kirja', thorough: 'Tarkista perusteellisesti', threads: 'Tunnista juonilangat'
+      ...SIGIL_NAMES, ledger: 'Poimi kirjaukset', book: 'Tarkista koko kirja', thorough: 'Tarkista perusteellisesti', threads: 'Tunnista juonilangat',
+      outline: 'Ehdota runko'
     });
     // While it runs, every tile and every menu command says so
     for (const tile of ['analyze', 'quick', 'summary', 'write']) {
@@ -781,15 +782,30 @@ describe('the wiring of the two analyses (stage P3)', () => {
     expect(APP).toContain('const held = { tooShort, ...sigilHeld() };');
     // The two older tiles get their reason by the same rule
     expect(APP).toMatch(/tooltip: sigilTip\('summary', 'Tee tiivistelmä: tekoäly lukee koko luvun ja ehdottaa sille tiivistelmää\.[^']*', held\),/);
-    expect(APP).toMatch(/tooltip: isGenerating\s*\? 'Magnum Opus on käynnissä: tekoäly kirjoittaa lukua…'\s*: sigilTip\('write', MAGNUM_OPUS_TIP, held\),/);
+    // Magnum Opus writes a step of the outline (stage P8): its busy tile says so in the words of chapterReview.js
+    expect(APP).toMatch(/tooltip: isGenerating\s*\? sigilTip\('write', MAGNUM_OPUS_TIP, \{ busy: 'write' \}\)\s*: sigilTip\('write', MAGNUM_OPUS_TIP, held\),/);
+    expect(sigilTip('write', 'kuvaus', { busy: 'write' })).toBe('Magnum Opus on käynnissä: tekoäly kirjoittaa rungon askelta…');
     // A menu item cannot be disabled: the command answers with the same reason instead of doing nothing
     const busy = body('sigilBusy');
     expect(busy).toContain('if (!isGenerating && !analysisBusy) return false;');
     expect(busy).toContain('const reason = waitNotice(tile, sigilHeld());');
     expect(busy).toContain("if (reason) notify('warning', reason);");
     expect(body('runSummary')).toContain("if (!activeChapter || sigilBusy('summary')) return;");
-    // Magnum Opus: its own run is told by its busy tile; a run of one of the other three is said
-    expect(body('generateChapter')).toMatch(/if \(isGenerating\) return;[\s\S]{0,260}if \(sigilBusy\('write'\)\) return;/);
+    // Magnum Opus (stage P8): Kirjoita rungosta and Kirjoita seuraava askel wait by the same rule, and so does Ehdota runko
+    expect(body('writeFromOutline')).toContain("if (sigilBusy('write')) return;");
+    expect(body('writeNextStep')).toContain("if (!current || aiDisabled || sigilBusy('write')) return;");
+    // (with no chapter open Ehdota runko says so first, as Kirjoita rungosta does: stage P8 review, C-14)
+    expect(body('runProposeOutline')).toContain("if (sigilBusy('outline')) return;");
+    // While a step is written, the other commands say Magnum Opus runs; Ehdota runko holds them and waits for them
+    expect(APP).toContain('const isGenerating = outlineRunRef.current.isWriting(suggestionInfo);');
+    for (const tile of ['analyze', 'quick', 'summary', 'ledger', 'outline']) {
+      expect(waitReason(tile, { generating: true })).toBe('Magnum Opus on vielä käynnissä.');
+    }
+    for (const tile of ['analyze', 'quick', 'summary', 'write', 'ledger', 'threads']) {
+      expect(waitReason(tile, { busy: 'outline' })).toBe('Ehdota runko on vielä käynnissä.');
+    }
+    expect(sigilTip('outline', 'kuvaus', { busy: 'outline' })).toBe('Ehdota runko on käynnissä: tekoäly lukee luvun tiivistelmää…');
+    expect(waitReason('outline', { checkRunning: true })).toBeNull();
   });
 
   test('the three places that drew the score draw the badge, the findings and the old advice', () => {

@@ -7,7 +7,8 @@
 // version restore, a restored tilannekuva, an import, and a project that opens. Then it reads app.js for the
 // wiring that Jest cannot run.
 //
-// No docblock: jsdom, because RefinementManager.js is a plain script that hangs itself on window.
+// The version restore is src/services/project/chapterVersions.js since the long-manuscript stage P8 (RefinementManager.js
+// went with Kirjoita luku uudelleen).
 const fs = require('fs');
 const path = require('path');
 const { followEdits } = require('../../src/editor/annotationMapping');
@@ -15,12 +16,12 @@ const { stampEdits, summaryState, findChapter, updateChapter } = require('../../
 const { withOwnSummary } = require('../../src/services/project/chapterSummary');
 const { CommandManager, UpdateContentCommand } = require('../../src/utils/CommandManager');
 const { buildSelection, buildChapterDocs, applyImport } = require('../../src/services/project/importPlan');
+const { restoreVersion } = require('../../src/services/project/chapterVersions');
 
 const read = (file) => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
 
 beforeAll(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
-  require('../../src/services/ai/RefinementManager.js');
 });
 afterAll(() => console.log.mockRestore());
 
@@ -150,7 +151,7 @@ describe('the step of the undo history (typing, accepted suggestions and drafts,
   });
 });
 
-describe('Palauta versio (RefinementManager.restoreVersion)', () => {
+describe('Palauta versio (chapterVersions.restoreVersion through the setter)', () => {
   test('the restored text is a change of the text now; the summary written for the later text is stale', () => {
     const V1 = TEXT;
     const V2 = 'Oli jo ilta. ' + TEXT;
@@ -164,8 +165,7 @@ describe('Palauta versio (RefinementManager.restoreVersion)', () => {
       }]
     });
     expect(summaryState(app.chapter('ch1'))).toBe('fresh');
-    const manager = new window.RefinementManager(app.state(), app.setProject, async () => '');
-    manager.restoreVersion('ch1', 'v1');
+    app.setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, 'ch1', ch => restoreVersion(ch, 'v1')) }));
     expect(app.chapter('ch1').content).toBe(V1);
     expect(app.chapter('ch1').textModified).toBe(app.now());
     expect(summaryState(app.chapter('ch1'))).toBe('stale');
@@ -261,12 +261,14 @@ describe('the wiring of app.js', () => {
     expect(app.match(/\bopenProject\(/g)).toHaveLength(3);
   });
 
-  test('the old writers of a chapter\'s text go through the setter: Magnum Opus, the fallbacks without a history step', () => {
-    expect(body('generateChapter')).toMatch(/structure: updateChapter\(prev\.structure, chapterId, ch => \{\s*const versions = versionsKeepingOwnText\(ch\);/);
+  test('the writers of a chapter\'s text go through the setter: the fallbacks without a history step, Palauta versio', () => {
+    // The old Magnum Opus and Kirjoita luku uudelleen are gone (stage P8): no model output is written to a chapter's text
+    expect(app).not.toMatch(/const (generateChapter|generateAllChapters|regenerateChapter) = /);
     expect(body('updateChapterContent')).toContain('structure: updateChapter(prev.structure, activeChapter.id, ch => ({ ...ch, content: newContent, wordCount: words.length }))');
     expect(body('setChapterText')).toContain('structure: updateChapter(prev.structure, chapterId, ch => ({ ...ch, content: newContent, wordCount: countWords(newContent) }))');
-    // RefinementManager (Kirjoita luku uudelleen, Palauta versio) is given the same setter
-    expect(app).toMatch(/new window\.RefinementManager\(\s*project,\s*setProject,/);
+    // Palauta versio writes the stored version through the same setter (chapterVersions.js, no RefinementManager)
+    expect(body('restoreVersion')).toContain('setProject(prev => ({ ...prev, structure: updateChapter(prev.structure, activeChapterId, ch => restoreChapterVersion(ch, versionId, now)), modified: now }));');
+    expect(app).not.toContain('RefinementManager(');
   });
 
   test('the open chapter and the chapter of an analysis are found by id wherever they stand', () => {

@@ -270,9 +270,9 @@ describe('context parts and the Ei tekoälylle hint', () => {
     expect(session.getExclude('write')).toEqual(['ledgerState', 'ledgerOpen', 'ledger']);
   });
 
-  test('the Luku tab says that the entries of a chapter marked Ei tekoälylle are not sent either', () => {
+  test('the Luku tab says that the entries (and since stage P8 the outline) of a chapter marked Ei tekoälylle are not sent either', () => {
     expect(read('src/components/ContextFields.js')).toContain(
-      "'Tämän luvun tekstiä, tiivistelmää ja Jatkuvuuskirjan kirjauksia ei lähetetä millekään mallille, eivätkä tekoälytoiminnot käynnisty tässä luvussa.'");
+      "'Tämän luvun tekstiä, tiivistelmää, runkoa ja Jatkuvuuskirjan kirjauksia ei lähetetä millekään mallille, eivätkä tekoälytoiminnot käynnisty tässä luvussa.'");
   });
 });
 
