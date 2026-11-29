@@ -165,7 +165,9 @@ describe('Tekoäly pois and Pysäytä tekoäly in the menu (R-6, A-L18)', () => 
     const ai = aiSubmenu();
     expect(labels(ai).slice(-3)).toEqual(['Pysäytä tekoäly', 'Tekoälyasetukset…', 'Tekoäly pois']);
     expect(ai.find(item => item.label === 'Pysäytä tekoäly').accelerator).toBe('CmdOrCtrl+.');
-    expect(labels(submenu(lastMenu(), 'Näytä'))).toContain('Keskustelu');
+    // The second chat went in the long-manuscript stage P9: Liminal Engine is the one assistant
+    expect(labels(submenu(lastMenu(), 'Näytä'))).toContain('Liminal Engine (tekoälyavustaja)');
+    expect(labels(submenu(lastMenu(), 'Näytä'))).not.toContain('Keskustelu');
   });
 
   test('the old handlers refuse while the switch is on, and no client is made', async () => {

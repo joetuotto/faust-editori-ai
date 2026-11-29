@@ -38,6 +38,9 @@ const withUnit = (line) => String(line || '').replace(/^Lähetetään: /, 'Lähe
 // A part's name standing alone on its row (menu spec B.1): 'tehtävän säännöt' → 'Tehtävän säännöt'
 const alone = (label) => { const text = String(label || ''); return text.charAt(0).toLocaleUpperCase('fi') + text.slice(1); };
 const ORDER_NOTE = 'Jos tila loppuu, osat jätetään pois tässä järjestyksessä: aiempien lukujen tiivistelmät, Jatkuvuuskirjan mainittujen tila ja avoimet lupaukset, teksti valinnan jälkeen, mainitut kohteet, Jatkuvuuskirjan aiemmat kirjaukset, teksti ennen valintaa, aina mukana olevat kohteet, käsin lisätyt kohteet, erisnimet, vältettävät sanat, käsikirjoituksen ydin, tyyliohje. Käsiteltävä teksti ja oma ohjeesi lähetetään aina.';
+// Liminal Engine's talk sends the summaries of every other chapter (contextBuilder's summariesAll; stage P9 fix round 1,
+// C-04): the note names them so
+const orderNote = (built) => (built && built.summariesAll === true ? ORDER_NOTE.replace('aiempien lukujen tiivistelmät', 'muiden lukujen tiivistelmät') : ORDER_NOTE);
 
 const STATE_TEXT = { dropped: 'ei mahtunut', cut: 'osa ei mahtunut', excluded: 'pois' };
 
@@ -300,7 +303,7 @@ export function ContextRow(props) {
         e('option', { value: '' }, 'Lisää kohde…'),
         manualOffered.map(choice => e('option', { key: choice.id, value: `codex:${choice.id}` },
           `${choice.name} · ${choice.typeLabel} · ${choice.stateLabel}`))),
-      e('div', { className: 'faust-field__hint' }, ORDER_NOTE)
+      e('div', { className: 'faust-field__hint' }, orderNote(built))
     ),
     dialog
   );
@@ -359,6 +362,8 @@ export function useContextPreview(args = {}) {
       exclude, include, role, answerTokens
     });
   }, [disabled, taskId, spec && spec.role, spec && spec.instruction, spec && spec.payload, spec && spec.rules && spec.rules.join('\n'),
+    // The assistant's earlier turns take room (overheadChars), and its selection comes and goes (payloadTag): stage P9
+    spec && spec.overheadChars, spec && spec.payloadTag, spec && spec.summariesAll,
     project, chapterId, text, cursor, from, to, exclude, include, role, answerTokens, lemmaTable]);
 
   const systemAsUser = built && built.model ? getAIClient().modelSettings(built.model).systemAsUser === true : false;

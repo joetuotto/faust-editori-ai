@@ -131,7 +131,11 @@ const MODULES = {
   'src/services/story/beats.js': ['BEATS', 'BEATS_TEXT', 'normalizeBeats', 'makeBeatId', 'newBeatId', 'addBeat', 'editBeat', 'moveBeat', 'removeBeat', 'markDone', 'nextBeat', 'beatPosition', 'beatCount', 'outlineLabel', 'outlineSummary', 'normalizeProposals', 'proposalsOf', 'withProposals', 'acceptProposals', 'rejectProposals'],
   'src/services/ai/outlinePass.js': ['OUTLINE', 'OUTLINE_TEXT', 'REASONS', 'outlineLines', 'proposeRules', 'proposeTask', 'parseOutline', 'judgeOutline', 'runOutline', 'runChapterOutline', 'proposeNotice', 'stepReason', 'stepNotice', 'stepRules', 'stepTask'],
   'src/services/story/outlineRun.js': ['createOutlineRun', 'outlineCommandState', 'startAction', 'OUTLINE_RUN_TEXT', 'PLACES'],
-  'src/services/project/chapterVersions.js': ['findVersion', 'restoreVersion', 'rateVersion']
+  'src/services/project/chapterVersions.js': ['findVersion', 'restoreVersion', 'rateVersion'],
+  // Stage P9: Liminal Engine, the one assistant on the request layer. The turns of the conversation (for the session
+  // only), what of them goes with a request (the oldest folded into one recap line), the role of a question, the rules
+  // (ASKING_RULE for Kysyvä tila), the request, the answer as a turn and what its actions can do now
+  'src/services/ai/assistantSession.js': ['ASSISTANT', 'ASKING_RULE', 'ASSISTANT_RULES', 'ASSISTANT_TEXT', 'ACTION_REASONS', 'createTurn', 'appendTurn', 'updateTurn', 'answeredPairs', 'recapLine', 'protectedPairs', 'createPairGuard', 'historyForRequest', 'historyBudget', 'asksForText', 'questionNames', 'requestRole', 'assistantRules', 'openChapterLabel', 'assistantTask', 'assistantRequest', 'plainAnswer', 'askingOf', 'answerFromResult', 'questionTarget', 'draftOf', 'answerActions', 'startQuestion', 'chapterTextNow', 'prepareRequest']
 };
 
 // The editor cores: the factory is called with CodeMirror and must return these names.
@@ -205,7 +209,10 @@ const RETIRED_WORDINGS = [
   'Kirjan kansio',
   'Kirjan ydin',
   // Long-manuscript stage P3 (contract decision 2.2): the numeric score went; an old one reads Vanha arvio
-  'Laatuarvio'
+  'Laatuarvio',
+  // Stage P9 (decision 2.6): the second chat went; Liminal Engine is the one assistant
+  'Liminal Engine – keskustelu',
+  'Avaa erillinen keskustelu'
 ];
 
 // contracts.md section 2.2: names that a later stage adds to an existing file and that a module of a P task

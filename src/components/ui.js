@@ -1,7 +1,7 @@
 /**
  * src/components/ui.js - FAUST's shared components, drawn with the classes of
  * styles/faust-components.css. Everything here is also on window.FaustUI for the script-tag
- * components (AnnotationMargin, the Modals, ClaudeChat), which read it at render or call time.
+ * components (AnnotationMargin, the Modals), which read it at render or call time.
  *
  * Part 1, notifications: the replacement for the native alert box.
  *   notify(kind, text, { detail, action, duration })   kind: 'success' | 'info' | 'warning' | 'error' | 'busy'

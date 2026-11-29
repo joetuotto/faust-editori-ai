@@ -95,28 +95,27 @@ describe('the old-path guard (voice editing, Liminal Engine)', () => {
 
   test('each target is stored together with the result it answers, never when the request is sent (I-03 review)', () => {
     // The Hybrid dialog's rewrite of a selection went with the dialog (stage P8)
+    // Liminal Engine's Korvaa valittu teksti went in stage P9 (its answer goes through the suggestion layer now)
     const stores = app.match(/oldPathTargetRef\.current\.(voice|rewrite|liminal) = [^;]+;/g) || [];
     expect(stores).toEqual([
-      'oldPathTargetRef.current.voice = target;',
-      'oldPathTargetRef.current.liminal = target;'
+      'oldPathTargetRef.current.voice = target;'
     ]);
     expect(body('handleVoiceEdit')).toMatch(/oldPathTargetRef\.current\.voice = target;\s*setVoiceDiffView\(diffResult\);/);
-    expect(body('sendAiAssistantMessage')).toMatch(/oldPathTargetRef\.current\.liminal = target;\s*setAiSuggestion\(\{/);
     // A new request with a selection takes the older result off the screen
     expect(body('handleVoiceEdit')).toMatch(/setVoiceDiffView\(null\);[\s\S]*sentTarget\(/);
-    expect(body('sendAiAssistantMessage')).toMatch(/if \(target\) setAiSuggestion\(null\);/);
+    expect(app).not.toMatch(/sendAiAssistantMessage|applyAiSuggestion|setAiSuggestion/);
   });
 
   test('accepting goes through placeSentText with the open chapter and the project epoch', () => {
     expect(body('placeOldPathText')).toMatch(/placeSentText\(liveText, target, \{ chapterId: activeChapter\.id, epoch: projectEpochRef\.current \}, revised\)/);
-    ['acceptVoiceEdit', 'applyAiSuggestion'].forEach(name => {
-      expect(body(name)).toMatch(/placeOldPathText\(oldPathTargetRef\.current\.(voice|liminal), /);
+    ['acceptVoiceEdit'].forEach(name => {
+      expect(body(name)).toMatch(/placeOldPathText\(oldPathTargetRef\.current\.voice, /);
       expect(body(name)).not.toMatch(/textSelection\.(start|end|text)/);
     });
   });
 
   test('openProject leaves no old-path result or target behind (X-25)', () => {
-    expect(body('openProject')).toMatch(/suggestionsRef\.current\.reset\(\);[\s\S]*oldPathTargetRef\.current = \{ voice: null, liminal: null \};\s*setVoiceDiffView\(null\); setAiSuggestion\(null\);/);
+    expect(body('openProject')).toMatch(/suggestionsRef\.current\.reset\(\);[\s\S]*oldPathTargetRef\.current = \{ voice: null \};\s*setVoiceDiffView\(null\);/);
     // The run of Kirjoita rungosta and its notices are the previous book's (stage P8)
     expect(body('openProject')).toMatch(/outlineRunRef\.current\.reset\(\);\s*outlineNotices\.closeAll\(\);/);
   });

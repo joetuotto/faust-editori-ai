@@ -1637,8 +1637,7 @@ button.faust-ledger__quote:hover { color: var(--text); }
 .faust-panel .faust-textarea { padding: var(--sp-1) var(--sp-2); }      /* the side panel's fields share the --sm inset (8px) */
 /* The Liminal Engine's message field: a placeholder longer than the field ends in an ellipsis, not mid-word */
 .faust-aipanel .faust-panel__foot .faust-input { text-overflow: ellipsis; }
-/* One composer for both conversations: the field takes the line, its actions stand at its right end, bottom-aligned
-   (the keskustelu's .claude-chat-input has the same anatomy) */
+/* The composer of Liminal Engine: the field takes the line, its actions stand at its right end, bottom-aligned */
 .faust-composer { display: flex; align-items: flex-end; gap: var(--sp-2); }
 .faust-composer > :is(.faust-input, .faust-textarea) { flex: 1 1 auto; min-width: 0; width: auto; }
 
@@ -1728,30 +1727,11 @@ button.faust-ledger__quote:hover { color: var(--text); }
 .faust-focus-exit.faust-btn.is-idle { opacity: 0; }                 /* set after 2 s without pointer movement */
 .faust-focus-exit.faust-btn:is(:hover, :focus-visible) { opacity: 1; }
 
-/* ---- The chat window ---- */
-/* These rules replaced styles/claude-chat.css (deleted in XR-15); the class names are the
-   ones ClaudeChat.js uses. The Liminal Engine
-   conversation uses the same message classes (.chat-message.user / .assistant / .error,
+/* ---- The conversation of Liminal Engine ---- */
+/* These rules replaced styles/claude-chat.css (deleted in XR-15). The second chat (ClaudeChat.js and its box
+   claude-chat-container) went in the long-manuscript stage P9, when Liminal Engine became the one assistant
+   (src/components/AssistantPanel.js); the message classes stayed with it (.chat-message.user / .assistant / .error,
    .message-role, .streaming-indicator), so there is one conversation look. */
-.claude-chat-container {
-  position: fixed; right: calc(var(--right-col-w) + var(--sp-4)); bottom: calc(var(--footer-h) + var(--sp-4)); z-index: var(--z-dock);
-  width: min(400px, calc(100vw - 2 * var(--sp-4)));
-  max-height: min(560px, calc(100vh - var(--header-h) - var(--footer-h) - 2 * var(--sp-4)));      /* 16px above the status bar: the 60px were the reserve of the round launcher, which is now the header's Keskustelu button */
-  display: flex; flex-direction: column; overflow: hidden;
-  background: var(--surface-raised); color: var(--text);
-  border: var(--bw) solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-2);
-  font: var(--type-serif); animation: faust-rise var(--dur-fast) var(--ease-out);
-}
-.claude-chat-header { flex: none; display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 0 var(--sp-2) 0 var(--sp-4); border-bottom: var(--bw) solid var(--rule); }
-.claude-chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--type-title-pop); color: var(--text); }   /* one line; the whole title is in its tooltip */
-.claude-icon { color: var(--accent-line); display: inline-grid; }
-.claude-chat-controls { display: flex; align-items: center; gap: var(--sp-1); }
-.claude-chat-controls { flex: none; }
-.claude-chat-foot { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-half); padding: 0 var(--sp-4) var(--sp-2); }      /* the head's and the messages' 16px edge */   /* under the field: the key hint */
-/* Tyhjennä is a word button: its look is faust-btn faust-btn--quiet faust-btn--sm */
-.close-btn { width: var(--h-sm); height: var(--h-sm); display: inline-grid; place-items: center; padding: 0; background: none; border: 0; border-radius: var(--radius-sm); color: var(--text-2); font: var(--type-ui); }
-.close-btn:hover { background: var(--fill-hover); color: var(--text); }
-.claude-chat-messages { flex: 1 1 auto; min-height: 160px; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }
 .chat-message { max-width: 100%; padding: 0; border-radius: var(--radius-sm); }
 .chat-message.user { align-self: flex-end; max-width: 88%; padding: var(--sp-2) var(--sp-3); background: var(--fill-subtle); color: var(--text); font: var(--type-input); }
 .chat-message.assistant { align-self: stretch; color: var(--text); font: var(--type-serif); }
@@ -1763,17 +1743,25 @@ button.faust-ledger__quote:hover { color: var(--text); }
 /* I-02: the note under an answer that the answer limit cut */
 .message-note { margin-top: var(--sp-1); font: var(--type-quote); color: var(--text-3); }
 /* end I-02 */
-.insert-btn { margin-top: var(--sp-2); height: var(--h-sm); padding: 0 var(--sp-2); background: transparent; color: var(--text); border: var(--bw) solid var(--border); border-radius: var(--radius-sm); font: var(--type-meta); }
-.insert-btn:hover { background: var(--fill-hover); border-color: var(--border-control); }
 .streaming-indicator { display: flex; gap: var(--sp-1); padding: var(--sp-2) 0; }
 .streaming-indicator .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--text-3); animation: faust-dot 1.2s ease-in-out infinite; }
 .streaming-indicator .dot:nth-child(2) { animation-delay: 0.15s; }
 .streaming-indicator .dot:nth-child(3) { animation-delay: 0.3s; }
 @media (prefers-reduced-motion: reduce) { .streaming-indicator .dot { animation: none; opacity: 0.6; } }
-.claude-chat-error { display: none; }                      /* the error is shown once, as the bubble */
-.claude-chat-input { flex: none; display: flex; align-items: flex-end; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-top: var(--bw) solid var(--rule); }
-.claude-chat-input textarea { flex: 1; min-width: 0; padding: var(--sp-2) var(--sp-3); resize: none; background: var(--surface-sunken); color: var(--text); border: var(--bw) solid var(--border-control); border-radius: var(--radius-sm); font: var(--type-input); }
-.claude-chat-input textarea:focus-visible { border-color: var(--focus-ring); }
-/* Lähetä is a word button (faust-btn faust-btn--primary, busy through aria-busy): only its height
-   is the input row's */
-.send-btn { flex: none; height: var(--h-lg); }
+/* P9: the panel's own parts. The head holds Tyhjennä and ×; under it the model line and Kysyvä tila; the body is
+   the conversation; the foot the selection, Mitä malli näkee and the field. The foot scrolls on its own when the row's
+   list is open in a low window, so the field never leaves the panel. */
+.faust-assistant__head-actions { flex: none; display: flex; align-items: center; gap: var(--sp-1); }
+.faust-assistant__strip { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-half); padding: var(--sp-1) calc(var(--sp-4) + var(--scrollbar-w)) var(--sp-2) var(--sp-4); border-bottom: var(--bw) solid var(--rule); }
+.faust-assistant__body { display: flex; flex-direction: column; gap: var(--sp-3); }
+.faust-assistant__actions { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); margin-top: var(--sp-2); }
+.faust-assistant__folded { padding-bottom: var(--sp-2); border-bottom: var(--bw) dashed var(--rule); }
+.faust-assistant__left-out { margin-top: var(--sp-2); }      /* a pair that no longer goes to the model (fix round 1, A-01) */
+.faust-assistant__foot { display: flex; flex-direction: column; gap: var(--sp-2); max-height: 60%; overflow-y: auto; overscroll-behavior: contain; }
+/* A window lower than 720px: the field keeps two lines, so the conversation keeps its room. Kysyvä tila's hint stays
+   on the checkbox's title, the key hint on Lähetä's, and the selection shows one line (fix round 1, A-06) */
+@media (max-height: 719px) {
+  .faust-assistant__foot .faust-textarea { min-height: 56px; }
+  .faust-assistant__askhint, .faust-assistant__keys { display: none; }
+  .faust-assistant__foot .faust-excerpt__text { -webkit-line-clamp: 1; }
+}

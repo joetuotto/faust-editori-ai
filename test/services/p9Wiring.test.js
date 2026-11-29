@@ -1,0 +1,159 @@
+/** @jest-environment node */
+// Long-manuscript stage P9: one assistant on the request layer. The rules are tested in their own modules
+// (assistantSession, contextBuilder's assistant profile, quickEdit's insertDraft and suggestText, chapterReview's waiting
+// rule); this file reads the sources Jest cannot load (app.js and the components are ES modules for webpack) and checks
+// how they are wired: the panel replaces the old body and the second chat, it asks through aiClient, its answer reaches
+// a chapter only through the suggestion layer, it joins the waiting rule, and the removed parts are gone.
+const fs = require('fs');
+const path = require('path');
+
+const root = path.join(__dirname, '..', '..');
+const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+const exists = (file) => fs.existsSync(path.join(root, file));
+const app = read('app.js');
+const panel = read('src/components/AssistantPanel.js');
+const electron = read('electron.js');
+const preload = read('preload.js');
+const bodyOf = (name) => {
+  const start = app.indexOf(`  const ${name} = `);
+  if (start === -1) throw new Error(`app.js has no ${name}`);
+  const next = app.indexOf('\n  const ', start + 10);
+  return app.slice(start, next === -1 ? undefined : next);
+};
+
+describe('the second chat and the old panel body are gone (decision 2.6)', () => {
+  test('ClaudeChat: no file, no script tag, no copy in the build, no mount', () => {
+    expect(exists('src/components/ClaudeChat/ClaudeChat.js')).toBe(false);
+    expect(read('index.html')).not.toMatch(/ClaudeChat/);
+    expect(read('scripts/post-build.js')).not.toMatch(/ClaudeChat/);
+    expect(app).not.toMatch(/ClaudeChat|claudeChatOpen|setClaudeChatOpen|openChat\b|claude-chat/);
+    expect(read('styles/faust-components.css')).not.toMatch(/^\s*\.(claude-chat-|claude-icon|close-btn|insert-btn|send-btn)/m);
+  });
+
+  test('the menu item Näytä ▸ Keskustelu, the header\'s Keskustelu button and its "more" menu are gone', () => {
+    expect(electron).not.toMatch(/item\('Keskustelu'|toggle-chat-window/);
+    expect(app).not.toMatch(/toggle-chat-window|'Keskustelu'\)|headerMore|faust-header__more/);
+    expect(app).toMatch(/const LEAVES_FOCUS = \[\n {2}'toggle-sidebar', 'toggle-inspector', 'toggle-ai-panel', 'toggle-corkboard',/);
+  });
+
+  test('sendAiAssistantMessage, applyAiSuggestion and their state are gone; nothing reads the old memory log', () => {
+    expect(app).not.toMatch(/sendAiAssistantMessage|applyAiSuggestion|aiChatMessages|setAiSuggestion|aiChatProcessing|chatMemory/);
+    expect(app).not.toMatch(/oldPathTargetRef\.current\.liminal/);
+    // The two channels, their preload entries and the owner's file stay (P11 or the owner decides): no caller
+    expect(preload).toContain("loadChatMemory: () => ipcRenderer.invoke('chat:load-memory'),");
+    expect(preload).toContain("saveChatMemory: (entry) => ipcRenderer.invoke('chat:save-memory', entry),");
+    expect(electron).toContain("ipcMain.handle('chat:load-memory'");
+    expect(electron).toContain("ipcMain.handle('chat:save-memory'");
+    expect(app + panel).not.toMatch(/loadChatMemory|saveChatMemory/);
+  });
+});
+
+describe('the panel in the right column', () => {
+  test('app.js mounts AssistantPanel in the Liminal Engine slot, remounted with the project epoch', () => {
+    expect(app).toContain("import { AssistantPanel } from './src/components/AssistantPanel.js';");
+    expect(app).toContain("e('aside', { className: 'faust-aipanel faust-assistantpanel', 'data-state': engineShown ? 'open' : 'closed', 'aria-label': 'Liminal Engine' },");
+    expect(app).toMatch(/e\(AssistantPanel, \{\s*key: projectEpoch,\s*open: engineShown,/);
+    expect((app.match(/e\(AssistantPanel, \{/g) || []).length).toBe(1);
+  });
+
+  test('Esc, the close button and Tekoäly pois close it; focus mode remembers it; the conversation stays in the panel', () => {
+    expect(app).toContain("else if (aiAssistantOpen && !aiDisabled) closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false));");
+    expect(app).toContain("onClose: () => closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false)),");
+    expect(app).toMatch(/if \(!aiOff\) return;\s*if \(aiAssistantOpen\) setAiAssistantOpen\(false\);/);
+    expect(bodyOf('toggleFocusMode')).toContain('panelsBeforeFocusRef.current = { sidebarCollapsed, showInspector, aiAssistantOpen, corkboardEnabled, languagePanel, ledgerOpen };');
+    expect(app).toContain('const openLiminalEngine = () => setAiAssistantOpen(true);');
+    // The turns live in the panel's state; the app holds only the question field (for dictation)
+    expect(panel).toContain('const [turns, setTurns] = useState(NONE);');
+  });
+
+  test('Kysyvä tila is stored in the project; an old file without the field opens with it off', () => {
+    // assistantSession.js askingOf (tested there): only a project's own true turns it on
+    expect(app).toContain("import { askingOf } from './src/services/ai/assistantSession.js';");
+    expect(app).toContain('asking: askingOf(project),');
+    expect(app).toContain('onAsking: (on) => { setProject(prev => ({ ...prev, assistantAsking: on === true })); setUnsavedChanges(true); },');
+    expect(panel).toContain("e('input', { type: 'checkbox', checked: asking === true,");
+  });
+
+  test('dictation into the question field stays, through the shared voice input', () => {
+    expect(app).toMatch(/voice: voiceInputAvailable \? \{\s*state: aiChatVoiceState,/);
+    expect(app).toContain(': handleAiAssistantVoice');
+    expect(bodyOf('handleAiAssistantVoice')).toContain("voiceOwnerRef.current = 'engine';");
+    expect(panel).toContain('voice && e(VoiceButton, {');
+  });
+});
+
+describe('the request: aiClient, the assistant profile, the waiting rule', () => {
+  test('the panel asks through aiClient with a role and the context session; no old door', () => {
+    expect(panel).toContain('const handle = ai.request({');
+    expect(panel).toMatch(/role: start\.role,\s*system: prepared\.request\.system,\s*messages: prepared\.request\.messages,\s*maxTokens: start\.tokens,\s*thinking: ASSISTANT\.THINKING,/);
+    // What is sent is decided in assistantSession.js (startQuestion, chapterTextNow, prepareRequest: fix round 1, C-06)
+    expect(panel).toContain('const start = startQuestion({ input, asking, names, chapterId, epoch, selection: hasSelection ? selection : null, blocked, now: Date.now() });');
+    expect(panel).toContain('const prepared = prepareRequest({');
+    expect(panel).toContain('build: (args) => getContextSession().build(args),');
+    // The earlier pairs of a chapter marked Ei tekoälylle stay out, in the row and in the request (A-01)
+    expect(panel).toContain('leaveOut: leaveOutFor(projectRef.current)');
+    expect(panel).toContain('{ leaveOut: leaveOutFor(project) });');
+    expect(panel).toContain('useContextPreview({');
+    expect(panel).toContain("e(ContextRow, { ...preview.rowProps, sent: sent || undefined })");
+    expect(panel).not.toMatch(/callAIWithMode|claudeAPI|claudeAPIStream|electronAPI/);
+    // The base forms of the chapter and of the question are awaited a moment before the build (stage P6)
+    expect(panel).toContain('const waiting = lemmasReady({ project: projectRef.current, chapterId, text: textNow(), words: [question] });');
+  });
+
+  test('a question joins the waiting rule: it waits for the others and holds them while its answer comes', () => {
+    expect(app).toContain("held: analysisBusy === 'assistant' ? null : waitReason('assistant', sigilHeld()),");
+    expect(app).toContain("onBusy: (on) => setAnalysisBusy(current => (on ? 'assistant' : current === 'assistant' ? null : current)),");
+    expect(panel).toContain('const sendReason = !chapter ? NO_CHAPTER : held ? held : !input.trim() ? ASSISTANT_TEXT.needQuestion : null;');
+    // Pysäytä tekoäly stops every handle of the client, this one too; the panel's own Pysäytä stops its own
+    expect(app).toContain("case 'ai-stop-all': getAIClient().cancelAll(); break;");
+    expect(panel).toMatch(/function stop\(\) \{[\s\S]*?running\.handle\.cancel\(\);/);
+  });
+});
+
+describe('no control of the panel writes text', () => {
+  test('the panel never writes a chapter: its only ways into the text are the two callbacks', () => {
+    expect(panel).not.toMatch(/updateChapterContent|setProject|content\s*:|setChapterText|acceptInsertBlock|acceptSuggestion/);
+    expect(app).toContain('onInsertDraft: (options) => quickEditRef.current.insertDraft(options),');
+    expect(app).toMatch(/onSuggest: \(options\) => \{\s*const result = quickEditRef\.current\.suggestText\(options\);\s*if \(result && result\.ok\) setTextSelection\(null\);\s*return result;\s*\}/);
+    expect(panel).toContain('chapterId, text: answer.text, stop: draftOf(answer).stop, direction: question ? question.text : \'\', meta: answer.logMeta');
+    expect(panel).toContain('chapterId, target: question.target, text: answer.text, meta: answer.logMeta');
+  });
+
+  test('quickEdit makes the draft and the suggestions through the editor\'s suggestion layer only', () => {
+    const quick = read('src/services/ai/quickEdit.js');
+    const from = quick.indexOf('  function insertDraft(options) {');
+    const to = quick.indexOf('  // ---------------------------------------------------------------------------\n  // Intents from the editor and the prompt');
+    const body = quick.slice(from, to);
+    expect(from).toBeGreaterThan(-1);
+    expect(body).toContain('editor.startInsertBlock({ pos, meta: blockMeta });');
+    expect(body).toContain("const finished = { status: stop === 'stopped' ? 'stopped' : 'done', text: out, meta: blockMeta };");
+    expect(body).toContain('editor.finishInsertBlock(started.blockId, finished);');
+    expect(body).toContain('const res = editor.proposeChanges(changes, {');
+    expect(body).not.toMatch(/replaceRange|dispatch\(|\.value = |acceptInsertBlock|acceptSuggestion|acceptGroup/);
+  });
+});
+
+describe('fix round 1 of the stage: what the panel shows', () => {
+  test('the reading of the typed question under the field, the answer without markdown, a left-out pair said under its answer', () => {
+    expect(panel).toContain("const reading = input.trim() && !asking ? (role === 'prose' ? ASSISTANT_TEXT.readText : ASSISTANT_TEXT.readTalk) : null;");
+    expect(panel).toContain("reading && e('div', { className: 'faust-meta faust-assistant__reading', title: ASSISTANT_TEXT.readTip }, reading),");
+    expect(panel).toContain("e('div', { className: 'message-content is-selectable' }, plainAnswer(turn.text))");
+    expect(panel).toContain("outTitle && e('div', { className: 'faust-field__hint faust-assistant__left-out' }, ASSISTANT_TEXT.leftOut(outTitle)))");
+    // The actions' tooltips come with them (an answer to talk goes into a draft as it is)
+    expect(panel).toContain('title: actions.draft.title, reason: actions.draft.reason');
+  });
+
+  test('Mitä malli näkee: the order note names the other chapters\' summaries when talk sends them all (C-04)', () => {
+    const row = read('src/components/ContextRow.js');
+    expect(row).toContain("const orderNote = (built) => (built && built.summariesAll === true ? ORDER_NOTE.replace('aiempien lukujen tiivistelmät', 'muiden lukujen tiivistelmät') : ORDER_NOTE);");
+    expect(row).toMatch(/const ORDER_NOTE = '[^']*: aiempien lukujen tiivistelmät, /);
+    expect(row).toContain("e('div', { className: 'faust-field__hint' }, orderNote(built))");
+  });
+
+  test('a low window keeps room for the conversation (A-06)', () => {
+    const css = read('styles/faust-components.css');
+    expect(css).toMatch(/@media \(max-height: 719px\) \{\n {2}\.faust-assistant__foot \.faust-textarea \{ min-height: 56px; \}\n {2}\.faust-assistant__askhint, \.faust-assistant__keys \{ display: none; \}\n {2}\.faust-assistant__foot \.faust-excerpt__text \{ -webkit-line-clamp: 1; \}\n\}/);
+    expect(panel).toContain("asking && e('div', { className: 'faust-field__hint faust-assistant__askhint' }, ASSISTANT_TEXT.askingHint)),");
+    expect(panel).toContain("e('div', { className: 'faust-meta faust-assistant__keys' },");
+  });
+});

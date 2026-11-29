@@ -451,7 +451,7 @@ describe('the tooltips of the sigil bar', () => {
     // (and the three commands of stage P5 and Ehdota runko of stage P8, which follow the same rule: see below)
     expect(RUN_NAMES).toEqual({
       ...SIGIL_NAMES, ledger: 'Poimi kirjaukset', book: 'Tarkista koko kirja', thorough: 'Tarkista perusteellisesti', threads: 'Tunnista juonilangat',
-      outline: 'Ehdota runko'
+      outline: 'Ehdota runko', assistant: 'Liminal Engine'
     });
     // While it runs, every tile and every menu command says so
     for (const tile of ['analyze', 'quick', 'summary', 'write']) {

@@ -107,7 +107,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // The text and summaries of the chapters marked "Ei tekoälylle", for the wire guard in main
   setProtectedText: (chapters) => ipcRenderer.send('ai:set-protected', chapters),
 
-  // Chat Memory Log (Liminal Engine)
+  // Chat Memory Log of the old Liminal Engine: no caller since the long-manuscript stage P9 (P11 or the owner decides)
   loadChatMemory: () => ipcRenderer.invoke('chat:load-memory'),
   saveChatMemory: (entry) => ipcRenderer.invoke('chat:save-memory', entry),
 

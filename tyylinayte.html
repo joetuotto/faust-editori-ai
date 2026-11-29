@@ -61,7 +61,7 @@
 .tn-box > .tn-cap:first-child { display: block; margin-bottom: var(--sp-2); }
 .tn-w220 { width: 220px; } .tn-w320 { width: 320px; } .tn-w440 { width: 440px; }
 /* layers that are position: fixed in the app are laid out in the flow here */
-.tn-static :is(.faust-popover, .faust-tooltip, .claude-chat-container, .faust-focus-exit.faust-btn, .faust-toast-host) { position: relative; inset: auto; transform: none; animation: none; }
+.tn-static :is(.faust-popover, .faust-tooltip, .faust-focus-exit.faust-btn, .faust-toast-host) { position: relative; inset: auto; transform: none; animation: none; }
 .tn-static .faust-tooltip { width: fit-content; }
 .tn-static .faust-toast-host { width: 440px; }
 .tn-static .faust-toast { animation: none; }
@@ -981,19 +981,16 @@ Nyt: 13 450 sanaa</span></div>
       <span class="tn-cap">.faust-focus-exit.faust-btn</span>
       <button class="faust-btn faust-btn--quiet faust-focus-exit">Poistu keskittymistilasta</button>
     </div>
-    <div class="claude-chat-container" style="width: 400px">
-      <div class="claude-chat-header"><div class="claude-chat-title"><span class="claude-icon"><i data-icon="star8" data-size="16"></i></span>Liminal Engine – keskustelu</div><div class="claude-chat-controls"><button class="clear-btn faust-btn faust-btn--quiet faust-btn--sm" title="Tyhjennä keskustelu">Tyhjennä</button><button class="close-btn faust-btn faust-btn--icon faust-btn--sm" aria-label="Sulje" title="Sulje (Esc)"><i data-icon="close" data-size="14"></i></button></div></div>
-      <div class="claude-chat-messages" style="min-height: 0">
-        <div class="chat-message user"><div class="message-role">Sinä</div><div class="message-content">Miten avaisin toisen luvun?</div></div>
-        <div class="chat-message assistant"><div class="message-role">Tekoäly</div><div class="message-content">Aloita esineestä: avain pöydällä, numero 17 kaiverrettuna.</div><button class="insert-btn">Lisää luvun loppuun</button></div>
-        <!-- I-02: an answer cut by the answer limit (.message-note) -->
-        <div class="chat-message assistant"><div class="message-role">deepseek-v4.1-flash-abliterated-fast</div><div class="message-content">Hän avasi oven ja näki, että huone oli</div><div class="message-note">— vastaus katkesi</div><button class="insert-btn">Lisää luvun loppuun</button></div>
-        <!-- end I-02 -->
-        <div class="chat-message error"><div class="message-role error">Virhe</div><div class="message-content">Tekoälypyyntö epäonnistui.</div></div>
+    <!-- Long-manuscript stage P9: the second chat (.claude-chat-*) is gone; Liminal Engine's conversation keeps the message classes -->
+    <div class="tn-box tn-w440">
+      <span class="tn-cap">Liminal Engine: .chat-message, .faust-assistant__actions</span>
+      <div class="faust-assistant__body">
+        <div class="chat-message user"><div class="message-role">Sinä</div><div class="message-content">Minkä väriset silmät Annalla on?</div></div>
+        <div class="chat-message assistant"><div class="message-role">deepseek-v4.1-flash-abliterated · 9 s</div><div class="message-content">Annan silmät ovat vihreät: niin luvussa 2 kerrotaan.</div><div class="faust-assistant__actions"><button class="faust-btn faust-btn--sm">Lisää luonnoksena</button><button class="faust-btn faust-btn--sm">Kopioi</button></div></div>
+        <div class="chat-message assistant"><div class="message-role">deepseek-v4.1-flash-abliterated</div><div class="message-content">Hän avasi oven ja näki, että huone oli</div><div class="message-note">— vastaus katkesi</div></div>
+        <div class="chat-message error"><div class="message-role">Virhe</div><div class="message-content">Vastaus epäonnistui: yhdyskäytävään ei saatu yhteyttä.</div></div>
         <div class="streaming-indicator"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
       </div>
-      <div class="claude-chat-error">Virhe näytetään kerran, viestinä (tämä rivi on piilotettu)</div>
-      <div class="claude-chat-input"><textarea rows="2" placeholder="Kirjoita viesti…" aria-label="Viesti"></textarea><button class="send-btn faust-btn faust-btn--primary" title="Lähetä (Enter)">Lähetä</button><button class="send-btn faust-btn faust-btn--primary" aria-busy="true" disabled><span class="faust-spinner faust-spinner--sm"></span>Lähetetään…</button></div>
     </div>
   </div>
 </section>

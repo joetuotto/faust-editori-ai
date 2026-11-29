@@ -52,6 +52,11 @@ const RESERVED_TAG = /<\/?teksti/i;
 const NO_EDITOR_TEXT = 'Pikamuokkaus toimii, kun jokin luku on auki.';
 // The context row's name for the rule text of a built-in quick action ("oma ohje" is what the author wrote)
 const ACTION_INSTRUCTION_LABEL = 'ohje';
+// Liminal Engine's answer into the text (insertDraft, suggestText; long-manuscript stage P9)
+const ANSWER_NO_EDITOR_TEXT = 'Vastauksen voi lisätä, kun jokin luku on auki.';
+const ANSWER_EMPTY_TEXT = 'Vastauksessa ei ole tekstiä.';
+const ANSWER_NO_SENTENCE_TEXT = 'Vastaus jäi kesken ennen ensimmäisen virkkeen loppua.';
+const TARGET_GONE_TEXT = 'Valittu kohta on muuttunut kysymyksen jälkeen. Ehdotuksia ei tehty.';
 
 // Why Lähetä, Kirjoita and the quick actions are disabled while no model is chosen (menu spec B.8)
 const NO_MODEL_REASON = 'Valitse ensin malli';
@@ -124,7 +129,8 @@ const repairedNote = (count) => (
  *   proofreadSelection, reportContext, schedule, now, writeAtCursor, confirmDelete, notify
  *   (confirmDelete(savedPrompt) → boolean | Promise<boolean>: asked before a saved prompt is deleted;
  *   notify(kind, text): the word for an insert block's outcome that has no prompt to show it in)
- * @returns {{ open(options?: object): boolean, writeStep(options: object): Promise<object>, host: { handle(intent: object, view: object): void },
+ * @returns {{ open(options?: object): boolean, writeStep(options: object): Promise<object>,
+ *             insertDraft(options: object): object, suggestText(options: object): object, host: { handle(intent: object, view: object): void },
  *             isPromptFocused(): boolean, fieldOwnsUndo(): boolean, blocksMenuAction(action: string): boolean,
  *             contextChanged(): void, contextChecked(built: object): void, cancelAll(): void, reset(): void }}
  */
@@ -1570,6 +1576,136 @@ function createQuickEdit(deps) {
   if (controller && typeof controller.onBlockAction === 'function') controller.onBlockAction(onBlockAction);
 
   // ---------------------------------------------------------------------------
+  // Liminal Engine's answer into the text (long-manuscript stage P9). The answer was already shown in the panel:
+  // nothing is requested here, and nothing is written either. Lisää luonnoksena makes the answer one pending
+  // draft block, Ehdota valintaan makes it suggestions over the passage its question was about.
+  // ---------------------------------------------------------------------------
+
+  // What stops an answer from going into the open chapter now; null when nothing does
+  function answerRefusal(chapterId) {
+    if (!aiOn()) return { code: 'ai-off', message: '' };
+    const editor = getEditor();
+    if (!getView() || !editor || chapterId == null || chapterId !== getChapterId()) return { code: 'no-editor', message: ANSWER_NO_EDITOR_TEXT };
+    if (context.isBlocked(project(), chapterId)) return { code: 'noAI', message: context.noAIMessage };
+    if (prompt) return { code: 'prompt', message: PROMPT_OPEN_TEXT };
+    return null;
+  }
+
+  /**
+   * Lisää luonnoksena: an answer as one pending Tekoälyn luonnos at the caret, in the write flow's place (writePlace:
+   * after a selection, never inside a word, a note or a tag) and under its rules: one pending draft in a chapter, and
+   * none over a pending suggestion. The text gets the app's typography, as a written draft does. An answer that stopped
+   * short (stop: 'cut' by its limit, or 'stopped') goes in up to its last whole sentence and carries the write flow's
+   * note, as a written draft that stopped short does (onWriteResult; stage P9 fix round 1, C-03). The block's Uusi
+   * yritys writes from the question through the write flow (its record is a write's, with the question as direction).
+   * @param {{chapterId: string, text: string, direction?: string, meta?: object, stop?: 'cut'|'stopped'|null}} options
+   *   meta: the answer's request (aiClient's logMeta), so that the decision on the draft is logged against it
+   * @returns {{ok: true, blockId: string} | {ok: false, code: string, message: string}}
+   */
+  function insertDraft(options) {
+    const { chapterId, text: answer = '', direction = '', meta = null, stop = null } = options || {};
+    const refused = answerRefusal(chapterId);
+    if (refused) return { ok: false, ...refused };
+    const view = getView();
+    const editor = getEditor();
+    const block = typeof editor.getInsertBlock === 'function' ? editor.getInsertBlock() : null;
+    if (block && block.state === 'pending') {
+      if (typeof editor.revealPos === 'function' && Number.isFinite(block.pos)) editor.revealPos(block.pos);
+      return { ok: false, code: 'conflict', message: promptMessage('conflict') };
+    }
+    const value = String(answer == null ? '' : answer).trim();
+    if (!value) return { ok: false, code: 'empty', message: ANSWER_EMPTY_TEXT };
+    const short = stop === 'cut' || stop === 'stopped';
+    const whole = short ? text.trimToSentence(value) : value;
+    const out = whole && normalizeTypography ? normalizeTypography(whole) : whole;
+    if (!out || !out.trim()) return { ok: false, code: 'no-sentence', message: ANSWER_NO_SENTENCE_TEXT };
+
+    const pos = writePlace(editor.value, Math.max(editor.selectionStart, editor.selectionEnd));
+    const shot = typeof editor.getSuggestions === 'function' ? editor.getSuggestions() : null;
+    if (shot && Array.isArray(shot.pending) && shot.pending.some((item) => item.from <= pos && pos <= item.to)) {
+      return { ok: false, code: 'conflict', message: promptMessage('conflict') };
+    }
+    const blockMeta = meta && typeof meta === 'object' ? { ...meta } : { source: 'faust', action: 'assistant', actionLabel: 'Liminal Engine', instruction: String(direction || ''), provider: null, model: null, requestLogId: null };
+    const started = editor.startInsertBlock({ pos, meta: blockMeta });
+    if (!started || !started.ok) return { ok: false, code: 'conflict', message: promptMessage('conflict') };
+    const finished = { status: stop === 'stopped' ? 'stopped' : 'done', text: out, meta: blockMeta };
+    if (short) finished.note = stop === 'stopped' ? STOPPED_NOTE : CUT_NOTE;
+    editor.finishInsertBlock(started.blockId, finished);
+
+    const record = {
+      blockId: started.blockId,
+      chapterId,
+      view,
+      pos,
+      direction: String(direction || '').trim(),
+      length: prefs().length,
+      system: '',
+      messages: [],
+      maxTokens: 0
+    };
+    writes.push(record);
+    while (writes.length > MAX_WRITES) writes.shift();
+    showDraftPlace(editor, pos);
+    return { ok: true, blockId: started.blockId };
+  }
+
+  /**
+   * Ehdota valintaan: an answer as suggestions over the passage its question was about. The passage is found where it
+   * was sent, else at its one occurrence (relocateTarget), never in another chapter; the answer is compared with it
+   * word by word and proposed whole or not at all, as a rewrite of Pikamuokkaus is.
+   * @param {{chapterId: string, target: {text: string, start: number, end: number}, text: string, meta?: object}} options
+   * @returns {{ok: true, count: number, groupId: string} | {ok: false, code: string, message: string}}
+   */
+  function suggestText(options) {
+    const { chapterId, target = null, text: answer = '', meta = null } = options || {};
+    const refused = answerRefusal(chapterId);
+    if (refused) return { ok: false, ...refused };
+    const editor = getEditor();
+    const { relocateTarget } = require('../../editor/suggestionModel.js');
+    const place = relocateTarget(editor.value, target);
+    if (!place) return { ok: false, code: 'changed', message: TARGET_GONE_TEXT };
+    const current = editor.value.slice(place.from, place.to);
+
+    // A model trims its answer: the whitespace at the ends of the passage stays as it is
+    const lead = /^\s*/.exec(current)[0];
+    const trail = lead.length === current.length ? '' : /\s*$/.exec(current)[0];
+    const value = String(answer == null ? '' : answer).trim();
+    const core = value && normalizeTypography ? normalizeTypography(value) : value;
+    if (!core || !core.trim()) return { ok: false, code: 'empty', message: ANSWER_EMPTY_TEXT };
+    const revised = lead + core.trim() + trail;
+    if (revised === current) return { ok: false, code: 'no-changes', message: promptMessage('no-changes') };
+    if (foreignPendingIn(editor, place, null)) return { ok: false, code: 'conflict', message: promptMessage('conflict') };
+
+    const changes = text.wordDiff(current, revised).map((change) => ({
+      ...change,
+      from: change.from + place.from,
+      to: change.to + place.from,
+      original: typeof change.original === 'string' ? change.original : current.slice(change.from, change.to)
+    }));
+    const res = editor.proposeChanges(changes, { meta: meta && typeof meta === 'object' ? { ...meta } : null });
+    if (!res || res.ok === false) {
+      return { ok: false, code: res && res.error === 'target-changed' ? 'changed' : 'conflict', message: res && res.error === 'target-changed' ? TARGET_GONE_TEXT : promptMessage('conflict') };
+    }
+    // Whole or not at all: with a part skipped, accepting the rest would give a text that is neither
+    if (Array.isArray(res.skipped) && res.skipped.length > 0) {
+      if (Array.isArray(res.ids) && res.ids.length > 0) editor.removeSuggestions(res.ids);
+      return { ok: false, code: 'conflict', message: promptMessage('conflict') };
+    }
+    // A selection still lying over the passage would be replaced, with the suggestions, by the first key pressed:
+    // it becomes a caret at the passage's end, or at the first suggestion when one lies at that end (as after a
+    // rewrite of Pikamuokkaus, collapseOverTarget)
+    const start = Math.min(editor.selectionStart, editor.selectionEnd);
+    const end = Math.max(editor.selectionStart, editor.selectionEnd);
+    if (typeof editor.setSelectionRange === 'function' && start !== end && end >= place.from && start <= place.to) {
+      const own = pendingOf(editor, res.groupId).sort((x, y) => x.from - y.from);
+      const atEnd = own.some((item) => item.from <= place.to && item.to >= place.to);
+      const caret = atEnd && own.length > 0 ? own[0].from : place.to;
+      editor.setSelectionRange(caret, caret);
+    }
+    return { ok: true, count: Array.isArray(res.ids) ? res.ids.length : 0, groupId: res.groupId };
+  }
+
+  // ---------------------------------------------------------------------------
   // Intents from the editor and the prompt
   // ---------------------------------------------------------------------------
 
@@ -1823,7 +1959,7 @@ function createQuickEdit(deps) {
     modelList = null;
   }
 
-  return { open, writeStep, host: { handle }, isPromptFocused, fieldOwnsUndo, blocksMenuAction, contextChanged, contextChecked, cancelAll, reset };
+  return { open, writeStep, insertDraft, suggestText, host: { handle }, isPromptFocused, fieldOwnsUndo, blocksMenuAction, contextChanged, contextChecked, cancelAll, reset };
 }
 
 module.exports = { createQuickEdit };

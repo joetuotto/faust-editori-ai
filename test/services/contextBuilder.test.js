@@ -332,7 +332,7 @@ describe('layout', () => {
     // In the list of parts it comes right after the summaries
     const ids = built.parts.map(item => item.id);
     expect(ids).toEqual(['task', 'style', 'brief', 'avoid', 'codexAlways', 'summaries', 'chapterSummary', 'codexMentioned', 'before', 'after', 'instruction']);
-    expect(describeParts(built).line).toContain(' · tiivistelmät 1, 3 89 · luvun tiivistelmä 41 · oma ohje 6');
+    expect(describeParts(built).line).toContain(' · tiivistelmät (luvut 1, 3) 89 · luvun tiivistelmä 41 · oma ohje 6');
 
     // At most 1 200 characters, cut at a sentence: 39 sentences of 30 characters
     // without the last space, and " …"
@@ -591,7 +591,7 @@ describe('read-only context', () => {
     expect(part(buildFixture({ project }), 'summaries').text.split('\n')[0]).toBe('Luku 1: Saapuminen – Käsin kirjoitettu.');
   });
 
-  test('summaries over the limit lose the oldest first and the label shows the ranges sent ("tiivistelmät 5–9")', () => {
+  test('summaries over the limit lose the oldest first and the label shows the ranges sent ("tiivistelmät (luvut 5–9)")', () => {
     const structure = [];
     for (let n = 1; n <= 9; n++) {
       structure.push({ id: `k${n}`, title: `Osa ${n}`, content: 'x', synopsis: `Tapahtuma numero ${n} kuvataan tässä.` });
@@ -605,24 +605,24 @@ describe('read-only context', () => {
     expect(lineOf(5)).toHaveLength(50);
     const built = call({ summaries: 254 });
     const summaries = part(built, 'summaries');
-    expect(summaries.label).toBe('tiivistelmät 5–9');
+    expect(summaries.label).toBe('tiivistelmät (luvut 5–9)');
     expect(summaries.state).toBe('cut');
     expect(summaries.text).toBe([5, 6, 7, 8, 9].map(lineOf).join('\n'));
     expect(summaries.fullChars).toBe([1, 2, 3, 4, 5, 6, 7, 8, 9].map(lineOf).join('\n').length);
-    expect(describeParts(built).line).toContain('tiivistelmät 5–9 254');
-    expect(describeParts(built).dropped).toBe('Ei mahtunut: tiivistelmät 5–9 (osa)');
+    expect(describeParts(built).line).toContain('tiivistelmät (luvut 5–9) 254');
+    expect(describeParts(built).dropped).toBe('Ei mahtunut: tiivistelmät (luvut 5–9) (osa)');
     // The limit is not the budget: nothing was touched by the drop order
     expect(built.dropped).toEqual([]);
 
-    expect(part(call({ summaries: 253 }), 'summaries').label).toBe('tiivistelmät 6–9');
+    expect(part(call({ summaries: 253 }), 'summaries').label).toBe('tiivistelmät (luvut 6–9)');
     // A limit under one line leaves nothing, and the part says so
     expect(part(call({ summaries: 49 }), 'summaries')).toMatchObject({ label: 'tiivistelmät', state: 'dropped', text: '', items: [] });
-    expect(part(call({ summaries: 6000 }), 'summaries')).toMatchObject({ label: 'tiivistelmät 1–9', state: 'sent' });
+    expect(part(call({ summaries: 6000 }), 'summaries')).toMatchObject({ label: 'tiivistelmät (luvut 1–9)', state: 'sent' });
 
     // Ranges with gaps: chapters without a summary and excluded ones are left out of the label
     project.structure[3].synopsis = '';
     const gaps = buildContext({ task: 'edit', project, chapterId: 'k10', selection: { start: 0, end: 5 }, exclude: ['summary:k8'] });
-    expect(part(gaps, 'summaries').label).toBe('tiivistelmät 1–3, 5–7, 9');
+    expect(part(gaps, 'summaries').label).toBe('tiivistelmät (luvut 1–3, 5–7, 9)');
 
     // A long summary is one line of at most 600 characters
     project.structure[0].synopsis = `${'Pitkä virke toistuu tässä monta kertaa. '.repeat(30)}\nToinen rivi.`;
@@ -916,9 +916,9 @@ describe('budget', () => {
     // Ten characters short: the summary of chapter 1 goes, chapter 3 stays
     const oneLess = at(1825);
     expect(oneLess.dropped).toEqual(['summaries']);
-    expect(part(oneLess, 'summaries')).toMatchObject({ state: 'cut', label: 'tiivistelmät 3', text: 'Luku 3: Perintö – Testamentti luetaan.', fullChars: 89 });
+    expect(part(oneLess, 'summaries')).toMatchObject({ state: 'cut', label: 'tiivistelmät (luku 3)', text: 'Luku 3: Perintö – Testamentti luetaan.', fullChars: 89 });
     expect(part(oneLess, 'summaries').items.map(item => item.key)).toEqual(['summary:c3']);
-    expect(describeParts(oneLess).dropped).toBe('Ei mahtunut: tiivistelmät 3 (osa)');
+    expect(describeParts(oneLess).dropped).toBe('Ei mahtunut: tiivistelmät (luku 3) (osa)');
     expect(oneLess.totalChars).toBe(1835 - 51);
 
     // Entries: the last of the list first. Two always entries, room for one.
@@ -1112,7 +1112,7 @@ describe('budget', () => {
     const built = buildFixture({ exclude: ['codex:b', 'summary:c1'] });
     expect(part(built, 'codexMentioned')).toMatchObject({ state: 'sent', text: 'Pekka (hahmo): Nuorin veli.' });
     expect(part(built, 'codexMentioned').items.map(item => item.key)).toEqual(['codex:c']);
-    expect(part(built, 'summaries')).toMatchObject({ state: 'sent', label: 'tiivistelmät 3', text: 'Luku 3: Perintö – Testamentti luetaan.' });
+    expect(part(built, 'summaries')).toMatchObject({ state: 'sent', label: 'tiivistelmät (luku 3)', text: 'Luku 3: Perintö – Testamentti luetaan.' });
     expect(sent(built)).not.toContain('Pieni kalasatama');
     expect(sent(built)).not.toContain('Saapuminen');
 
@@ -1283,7 +1283,7 @@ describe('inputs', () => {
       'Luku 3: Kaksi A – Alaluku.',
       'Luku 4: Osa II – Kansio, jolla on tekstiä.'
     ].join('\n'));
-    expect(part(built, 'summaries').label).toBe('tiivistelmät 1–4');
+    expect(part(built, 'summaries').label).toBe('tiivistelmät (luvut 1–4)');
   });
 });
 
@@ -1314,7 +1314,7 @@ describe('parts and describeParts', () => {
       ['brief', 'system', 'käsikirjoituksen ydin'],
       ['avoid', 'system', 'vältettävät sanat'],
       ['codexAlways', 'system', 'Tarinakansio: aina mukana'],
-      ['summaries', 'user', 'tiivistelmät 1, 3'],
+      ['summaries', 'user', 'tiivistelmät (luvut 1, 3)'],
       ['codexMentioned', 'user', 'Tarinakansio: mainitut'],
       ['codexManual', 'user', 'Tarinakansio: käsin lisätyt'],
       ['before', 'user', 'teksti ennen'],
@@ -1386,7 +1386,7 @@ describe('parts and describeParts', () => {
 
   test('the row line of the fixture', () => {
     const row = describeParts(buildFixture());
-    expect(row.line).toBe('Lähetetään: valinta 85 · ympäröivä teksti 787 · tyyliohje 64 · käsikirjoituksen ydin 78 · vältettävät sanat 59 · Tarinakansio 164 · tiivistelmät 1, 3 89 · oma ohje 9');
+    expect(row.line).toBe('Lähetetään: valinta 85 · ympäröivä teksti 787 · tyyliohje 64 · käsikirjoituksen ydin 78 · vältettävät sanat 59 · Tarinakansio 164 · tiivistelmät (luvut 1, 3) 89 · oma ohje 9');
     expect(row.total).toBe(`noin 680 / 4${NBSP}500 tokenia`);
     expect(row.dropped).toBe('');
 
@@ -1516,13 +1516,13 @@ describe('summaries: a proposal that waits, and a summary older than its chapter
   test('times that are missing, or a fresh summary, add nothing to the labels: an older file reads as before', () => {
     // (chapter 2 of the fixture is marked "Ei tekoälylle", so the summaries are those of 1 and 3)
     const built = buildFixture();
-    expect(part(built, 'summaries').label).toBe('tiivistelmät 1, 3');
+    expect(part(built, 'summaries').label).toBe('tiivistelmät (luvut 1, 3)');
     expect(part(built, 'summaries').staleChapters).toEqual([]);
     const project = makeProject();
     Object.assign(project.structure[0], fresh);
     Object.assign(project.structure[2], fresh);
-    expect(part(buildFixture({ project }), 'summaries').label).toBe('tiivistelmät 1, 3');
-    expect(describeParts(buildFixture({ project })).line).toMatch(/ · tiivistelmät 1, 3 \d+/);
+    expect(part(buildFixture({ project }), 'summaries').label).toBe('tiivistelmät (luvut 1, 3)');
+    expect(describeParts(buildFixture({ project })).line).toMatch(/ · tiivistelmät \(luvut 1, 3\) \d+/);
   });
 
   test('an earlier chapter whose text changed after its summary: the word vanhentunut after the label, with the chapter', () => {
@@ -1531,14 +1531,14 @@ describe('summaries: a proposal that waits, and a summary older than its chapter
     Object.assign(project.structure[2], fresh);
     const built = buildFixture({ project });
     const summaries = part(built, 'summaries');
-    expect(summaries.label).toBe('tiivistelmät 1, 3 (vanhentunut: luku 1)');
+    expect(summaries.label).toBe('tiivistelmät (luvut 1, 3; vanhentunut: luku 1)');
     expect(summaries.staleChapters).toEqual([1]);
-    expect(describeParts(built).line).toMatch(/ · tiivistelmät 1, 3 \(vanhentunut: luku 1\) \d+/);
+    expect(describeParts(built).line).toMatch(/ · tiivistelmät \(luvut 1, 3; vanhentunut: luku 1\) \d+/);
     // The model reads the summary as it is: the word is the author's, in the row
     expect(built.messages[0].content).not.toContain('vanhentunut');
 
     Object.assign(project.structure[2], stale);
-    expect(part(buildFixture({ project }), 'summaries').label).toBe('tiivistelmät 1, 3 (vanhentunut: luvut 1, 3)');
+    expect(part(buildFixture({ project }), 'summaries').label).toBe('tiivistelmät (luvut 1, 3; vanhentunut: luvut 1, 3)');
     // A protected chapter's summary is not sent, so it is not named either
     Object.assign(project.structure[1], stale);
     expect(part(buildFixture({ project }), 'summaries').staleChapters).toEqual([1, 3]);
@@ -1548,7 +1548,7 @@ describe('summaries: a proposal that waits, and a summary older than its chapter
     const project = makeProject();
     Object.assign(project.structure[0], stale);
     const off = buildFixture({ project, exclude: ['summary:c1'] });
-    expect(part(off, 'summaries').label).toBe('tiivistelmät 3');
+    expect(part(off, 'summaries').label).toBe('tiivistelmät (luku 3)');
     expect(part(off, 'summaries').staleChapters).toEqual([]);
     const none = buildFixture({ project, exclude: ['summaries'] });
     expect(part(none, 'summaries').label).toBe('tiivistelmät');
@@ -2069,5 +2069,172 @@ describe('mentions by Voikko\'s base forms in a request (stage P6)', () => {
     const chosen = part(check(TABLE, tight), 'ledger');
     expect(chosen.items.map(item => item.ledger.id)).toEqual(['p-state', 'r-state']);
     expect(chosen).toMatchObject({ state: 'cut', leftOut: 1 });
+  });
+});
+
+describe('the assistant profile (Liminal Engine, long-manuscript stage P9)', () => {
+  const { createEntry } = require('../../src/services/story/ledger');
+  const NOW = '2026-11-29T10:00:00.000Z';
+  const entry = (id, kind, subject, subjectId, text, quote) => createEntry(
+    { kind, subject, subjectId, text, quote, from: 0, to: quote.length },
+    { id, source: 'author', status: 'confirmed', now: NOW }
+  );
+  const CODEX = [
+    { id: 'cx-marketta', type: 'hahmo', name: 'Marketta Lind', aliases: ['Marketta'], exclude: [], description: 'Pekan täti, asuu Lehtolassa.', notes: 'EI MALLILLE', state: 'mentioned' },
+    { id: 'cx-avain', type: 'esine', name: 'Merimiesarkun avain', aliases: ['avain'], exclude: [], description: 'Messinkinen avain, jossa on numero 17.', notes: '', state: 'always' },
+    { id: 'cx-risto', type: 'hahmo', name: 'Risto Harju', aliases: ['Risto'], exclude: [], description: 'Kalastaja.', notes: '', state: 'mentioned' }
+  ];
+  const book = (overrides = {}) => ({
+    language: 'fi',
+    style: 'Lyhyet päälauseet.',
+    brief: 'Romaani perinnöstä ja saaresta.',
+    codex: CODEX,
+    structure: [
+      { id: 'k1', title: 'Avain', content: 'Ensimmäinen luku.', synopsis: 'Marketta antaa Pekalle avaimen.',
+        ledger: [entry('e-eyes', 'fact', 'Marketta Lind', 'cx-marketta', 'Marketalla on harmaat silmät.', 'harmaat silmät')] },
+      { id: 'k2', title: 'Salaisuus', content: 'SALAINEN TEKSTI.', synopsis: 'SALAINEN TIIVISTELMÄ.', noAI: true,
+        ledger: [entry('e-secret', 'fact', 'Marketta Lind', 'cx-marketta', 'SALAINEN KIRJAUS.', 'SALAINEN')] },
+      { id: 'k3', title: 'Satama', content: 'Alussa satama oli tyhjä.\n\nRisto korjasi verkkoja laiturilla, ja Pekka katsoi häntä.\n\nIlta tuli.', synopsis: 'Pekka tapaa Riston satamassa.' },
+      { id: 'k4', title: 'Paluu', content: 'Neljäs luku.', synopsis: 'Pekka palaa kaupunkiin.' }
+    ],
+    ...overrides
+  });
+  const budget = { promptBudgetChars: 60000, charsPerToken: 3, calibrated: true };
+  const ask = (extra = {}) => buildContext({
+    task: { id: 'assistant', rules: ['Sääntö.'], instruction: 'Minkä väriset silmät Marketta Lindillä on?', instructionLabel: 'kysymys', ...(extra.task || {}) },
+    project: extra.project || book(), chapterId: extra.chapterId || 'k3', budget, cursor: extra.cursor, selection: extra.selection || null,
+    exclude: extra.exclude || [], text: extra.text
+  });
+  const userOf = (built) => built.messages[0].content;
+  const part = (built, id) => built.parts.find(item => item.id === id);
+
+  test('the book\'s fields in the system text; the question in <kysymys>; the summaries of every other chapter, numbered in reading order', () => {
+    const built = ask();
+    expect(built.blocked).toBeNull();
+    expect(built.bookOnly).toBeUndefined();
+    expect(built.system).toContain(TASK_PROFILES.assistant.role);
+    expect(built.system).toContain('<tyyliohje>\nLyhyet päälauseet.\n</tyyliohje>');
+    expect(built.system).toContain('<kirjan_ydin>\nRomaani perinnöstä ja saaresta.\n</kirjan_ydin>');
+    // An entry that is always sent, with its description and never its notes
+    expect(built.system).toContain('Messinkinen avain, jossa on numero 17.');
+    expect(built.system).not.toContain('EI MALLILLE');
+    const text = userOf(built);
+    expect(text).toMatch(/<kysymys>\nMinkä väriset silmät Marketta Lindillä on\?\n<\/kysymys>$/);
+    // Every other chapter's summary, also the one after the open chapter; the protected one is left out
+    const summaries = /<kirjan_luvut>\n([\s\S]*?)\n<\/kirjan_luvut>/.exec(text)[1].split('\n');
+    expect(summaries).toEqual(['Luku 1: Avain – Marketta antaa Pekalle avaimen.', 'Luku 4: Paluu – Pekka palaa kaupunkiin.']);
+    expect(part(built, 'summaries').skippedNoAI).toEqual([2]);
+    expect(text).not.toContain('<aiemmat_luvut>');
+    // The open chapter's own summary is sent as such
+    expect(text).toContain('<luvun_tiivistelma>\nPekka tapaa Riston satamassa.\n</luvun_tiivistelma>');
+    expect(part(built, 'instruction').label).toBe('kysymys');
+  });
+
+  test('Tarinakansio: what the question names, and what the open chapter names anywhere, also far from the cursor', () => {
+    // The cursor at the chapter's start: Risto is named in the second paragraph only (outside a short window)
+    const built = ask({ cursor: 0, task: { limits: { before: 0, after: 10 } } });
+    const mentioned = /<tarinakansio_mainitut>\n([\s\S]*?)\n<\/tarinakansio_mainitut>/.exec(userOf(built))[1];
+    expect(mentioned).toContain('Pekan täti, asuu Lehtolassa.');
+    expect(mentioned).toContain('Kalastaja.');
+  });
+
+  test('the confirmed entries of earlier chapters about the named subjects; nothing of a protected chapter', () => {
+    const text = userOf(ask());
+    expect(text).toContain('<jatkuvuuskirja_tila>');
+    expect(text).toContain('Marketalla on harmaat silmät.');
+    expect(text).not.toMatch(/SALAINEN/);
+  });
+
+  test('the text around the cursor and the selection as the payload, in its place between them', () => {
+    const project = book();
+    const content = project.structure[2].content;
+    const from = content.indexOf('Risto korjasi');
+    const to = content.indexOf('laiturilla,') + 'laiturilla,'.length;
+    const built = ask({ task: { instruction: 'Lyhennä tätä.', payloadTag: 'valinta', payloadLabel: 'valinta' }, selection: { from, to } });
+    const text = userOf(built);
+    expect(text).toContain('<edeltava_teksti>\nAlussa satama oli tyhjä.\n</edeltava_teksti>');
+    expect(text).toContain('<valinta>\nRisto korjasi verkkoja laiturilla,\n</valinta>');
+    expect(text.indexOf('<edeltava_teksti>')).toBeLessThan(text.indexOf('<valinta>'));
+    expect(text.indexOf('<valinta>')).toBeLessThan(text.indexOf('<seuraava_teksti>'));
+    expect(text.indexOf('<seuraava_teksti>')).toBeLessThan(text.indexOf('<kysymys>'));
+    // Without a selection there is no payload part at all
+    expect(part(ask(), 'payload')).toBeUndefined();
+  });
+
+  test('a chapter marked Ei tekoälylle: the request goes, and nothing of the chapter is in it (its text, selection, summary, entries)', () => {
+    const built = ask({ chapterId: 'k2', selection: { from: 0, to: 8 }, task: { payloadTag: 'valinta', instruction: 'Kuka on Marketta?' }, text: 'SALAINEN TEKSTI.' });
+    expect(built.blocked).toBeNull();
+    expect(built.bookOnly).toBe(true);
+    const all = built.system + userOf(built);
+    expect(all).not.toMatch(/SALAINEN/);
+    expect(part(built, 'payload')).toBeUndefined();
+    expect(part(built, 'before')).toBeUndefined();
+    expect(part(built, 'chapterSummary')).toBeUndefined();
+    // The rest of the book is there: the other chapters' summaries and the entries of the chapter before
+    expect(userOf(built)).toContain('Luku 1: Avain – Marketta antaa Pekalle avaimen.');
+    expect(userOf(built)).toContain('Luku 3: Satama');
+    expect(userOf(built)).toContain('Marketalla on harmaat silmät.');
+    expect(userOf(built)).toContain('<kysymys>\nKuka on Marketta?\n</kysymys>');
+    // Every other task is still refused in such a chapter
+    for (const id of ['edit', 'write', 'review', 'summary']) {
+      expect(buildContext({ task: id, project: book(), chapterId: 'k2', budget }).blocked).toBe('noAI');
+    }
+  });
+
+  test('the earlier turns take room: overheadChars comes off the budget, and the summaries give way first', () => {
+    const roomy = ask();
+    const tight = ask({ task: { overheadChars: 60000 - roomy.totalChars + 60 } });
+    expect(tight.budgetTokens).toBeLessThan(roomy.budgetTokens);
+    expect(tight.dropped[0]).toBe('summaries');
+    expect(userOf(tight)).toContain('<kysymys>');
+  });
+
+  test('the summaries of the other profiles are still only of the chapters before, in <aiemmat_luvut>', () => {
+    const built = buildContext({ task: 'write', project: book(), chapterId: 'k3', budget });
+    const text = userOf(built);
+    expect(text).toContain('<aiemmat_luvut>\nLuku 1: Avain – Marketta antaa Pekalle avaimen.\n</aiemmat_luvut>');
+    expect(text).not.toContain('Paluu');
+  });
+
+  // Fix round 1 of the stage, C-04: a draft must not know what the book says later
+  test('a request for text (summariesAll: false) gets only the chapters before, in <aiemmat_luvut>; the row says which', () => {
+    const built = ask({ task: { summariesAll: false, instruction: 'Kirjoita kaksi virkettä satamasta.' } });
+    const text = userOf(built);
+    expect(text).toContain('<aiemmat_luvut>\nLuku 1: Avain – Marketta antaa Pekalle avaimen.\n</aiemmat_luvut>');
+    expect(text).not.toContain('<kirjan_luvut>');
+    expect(text).not.toContain('Paluu');
+    expect(built.summariesAll).toBeUndefined();
+    // Talk is about the whole book, and the result says so (ContextRow's note names "muiden lukujen tiivistelmät")
+    expect(ask().summariesAll).toBe(true);
+    expect(buildContext({ task: 'write', project: book(), chapterId: 'k3', budget }).summariesAll).toBeUndefined();
+  });
+
+  // Fix round 1, C-05: the chapters' numbers in brackets, so that they do not run into the size after the label
+  test('the summaries\' chapters stand in brackets on the row: "tiivistelmät (luvut 1, 4) 72"', () => {
+    const built = ask();
+    expect(part(built, 'summaries').label).toBe('tiivistelmät (luvut 1, 4)');
+    expect(describeParts(built).line).toMatch(/ · tiivistelmät \(luvut 1, 4\) \d+/);
+  });
+
+  // Review of the stage, C-06: a chapter under another chapter
+  test('a chapter under another chapter: numbered in reading order, its own summary and text sent, a protected sibling left out', () => {
+    const project = book({
+      structure: [
+        { id: 'k1', title: 'Avain', content: 'Ensimmäinen luku.', synopsis: 'Marketta antaa Pekalle avaimen.',
+          children: [
+            { id: 'k1a', title: 'Yö', content: 'Risto valvoi.', synopsis: 'Risto valvoo laiturilla.' },
+            { id: 'k1b', title: 'Salaisuus', content: 'SALAINEN TEKSTI.', synopsis: 'SALAINEN TIIVISTELMÄ.', noAI: true }
+          ] },
+        { id: 'k4', title: 'Paluu', content: 'Neljäs luku.', synopsis: 'Pekka palaa kaupunkiin.' }
+      ]
+    });
+    const built = ask({ project, chapterId: 'k1a' });
+    const text = userOf(built);
+    expect(built.blocked).toBeNull();
+    expect(text).toContain('<kirjan_luvut>\nLuku 1: Avain – Marketta antaa Pekalle avaimen.\nLuku 4: Paluu – Pekka palaa kaupunkiin.\n</kirjan_luvut>');
+    expect(text).toContain('<luvun_tiivistelma>\nRisto valvoo laiturilla.\n</luvun_tiivistelma>');
+    expect(text).toContain('Risto valvoi.');
+    expect(text).not.toMatch(/SALAINEN/);
+    expect(part(built, 'summaries').skippedNoAI).toEqual([3]);
   });
 });

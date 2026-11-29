@@ -3393,3 +3393,164 @@ describe('Kirjoita tekoälyn kanssa… opens the write prompt (open with mode wr
     expect(edit.prompt.mode).toBe('edit');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Liminal Engine's answer into the text (long-manuscript stage P9)
+// ---------------------------------------------------------------------------
+
+describe('an answer of Liminal Engine as a draft or as suggestions (insertDraft, suggestText)', () => {
+  const META = { source: 'faust', action: 'assistant', actionLabel: 'Liminal Engine', instruction: 'Kirjoita Åkelle repliikki.', provider: 'cherry', model: 'cherry:proosa-malli', requestLogId: 'log-7' };
+  const ANSWER = '– En lähde vielä, Åke sanoi hiljaa.';
+
+  test('Lisää luonnoksena: one pending draft at the caret with the answer as it was shown; no request, no text written', () => {
+    const h = harness({ marked: 'Ilta pimeni. |Åke seisoi rannalla.' });
+    const result = h.quick.insertDraft({ chapterId: 'chapter-1', text: ` ${ANSWER} `, direction: 'Kirjoita Åkelle repliikki.', meta: META });
+    expect(result).toEqual({ ok: true, blockId: 'b1' });
+    expect(h.editor.startInsertBlock).toHaveBeenCalledWith({ pos: 'Ilta pimeni. '.length, meta: META });
+    expect(h.editor.getInsertBlock()).toMatchObject({ status: 'done', text: ANSWER, meta: META });
+    expect(h.ai.requestEdit).not.toHaveBeenCalled();
+    expect(h.editor.value).toBe('Ilta pimeni. Åke seisoi rannalla.');
+    expect(h.editor.proposeChanges).not.toHaveBeenCalled();
+  });
+
+  // Fix round 1 of the stage (C-03, A-05): the write flow's rule for a draft that stopped short
+  test('an answer that stopped short goes in up to its last whole sentence, with the write flow\'s note; without one, nothing', () => {
+    const cut = harness({ marked: 'Ilta pimeni. |Åke seisoi rannalla.' });
+    expect(cut.quick.insertDraft({ chapterId: 'chapter-1', text: 'Sumu nousi. Åke kääntyi ja läh', stop: 'cut', meta: META }).ok).toBe(true);
+    expect(cut.text.trimToSentence).toHaveBeenCalledWith('Sumu nousi. Åke kääntyi ja läh');
+    expect(cut.editor.getInsertBlock()).toMatchObject({ status: 'done', text: 'Sumu nousi.', note: 'Vastaus katkesi pituusrajaan. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.' });
+    const stopped = harness({ marked: 'Ilta pimeni. |Åke seisoi rannalla.' });
+    stopped.quick.insertDraft({ chapterId: 'chapter-1', text: 'Taivas oli kirkas. Keittiössä tuoksui eilinen', stop: 'stopped', meta: META });
+    expect(stopped.editor.getInsertBlock()).toMatchObject({ status: 'stopped', text: 'Taivas oli kirkas.', note: 'Pysäytetty. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.' });
+    const none = harness({ marked: 'Ilta pimeni. |Åke seisoi rannalla.' });
+    expect(none.quick.insertDraft({ chapterId: 'chapter-1', text: 'Taivas oli ollut kirk', stop: 'stopped', meta: META }))
+      .toEqual({ ok: false, code: 'no-sentence', message: 'Vastaus jäi kesken ennen ensimmäisen virkkeen loppua.' });
+    expect(none.editor.startInsertBlock).not.toHaveBeenCalled();
+    // A whole answer is not trimmed
+    const whole = harness({ marked: 'Ilta pimeni. |Åke seisoi rannalla.' });
+    whole.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META });
+    expect(whole.text.trimToSentence).not.toHaveBeenCalled();
+    expect(whole.editor.finishInsertBlock).toHaveBeenCalledWith('b1', { status: 'done', text: ANSWER, meta: META });
+  });
+
+  test('the draft goes after a selection, never into a word, and gets the app\'s typography', () => {
+    const tidy = jest.fn((value) => value.replace(/"([^"]*)"/g, '”$1”'));
+    const h = harness({ marked: 'Ilta |pimeni|. Åke seisoi rannalla.', deps: { normalizeTypography: tidy } });
+    h.quick.insertDraft({ chapterId: 'chapter-1', text: 'Hän sanoi "ei".', meta: META });
+    expect(h.editor.startInsertBlock.mock.calls[0][0].pos).toBe('Ilta pimeni'.length);
+    expect(h.editor.getInsertBlock().text).toBe('Hän sanoi ”ei”.');
+    const inWord = harness({ marked: 'Ilta pim|eni.' });
+    inWord.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META });
+    expect(inWord.editor.startInsertBlock.mock.calls[0][0].pos).toBe('Ilta pimeni'.length);
+  });
+
+  test('a chapter holds one pending draft, and no draft goes over a pending suggestion', () => {
+    const h = harness({ marked: 'Ilta pimeni. |Åke seisoi rannalla.' });
+    expect(h.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META }).ok).toBe(true);
+    h.editor.revealPos = jest.fn();
+    expect(h.quick.insertDraft({ chapterId: 'chapter-1', text: 'Toinen vastaus.', meta: META }))
+      .toEqual({ ok: false, code: 'conflict', message: promptMessage('conflict') });
+    expect(h.editor.revealPos).toHaveBeenCalledWith('Ilta pimeni. '.length);
+    const busy = harness({ marked: 'Ilta pimeni. |Åke seisoi rannalla.' });
+    busy.editor.pending.push({ id: 's1', groupId: 'g1', from: 5, to: 13, insert: 'hämärtyi', original: 'pimeni. ' });
+    expect(busy.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, meta: META }).code).toBe('conflict');
+    expect(busy.editor.startInsertBlock).not.toHaveBeenCalled();
+  });
+
+  test('nothing goes into another chapter, a chapter marked Ei tekoälylle, an empty answer, over an open prompt or with Tekoäly pois', () => {
+    const other = harness();
+    expect(other.quick.insertDraft({ chapterId: 'chapter-2', text: ANSWER })).toMatchObject({ ok: false, code: 'no-editor' });
+    const blocked = harness();
+    blocked.state.blockedChapters.add('chapter-1');
+    expect(blocked.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER })).toEqual({ ok: false, code: 'noAI', message: NO_AI });
+    expect(blocked.quick.suggestText({ chapterId: 'chapter-1', target: { text: TARGET, start: 6, end: 6 + TARGET.length }, text: SHORTER })).toMatchObject({ ok: false, code: 'noAI' });
+    const empty = harness();
+    expect(empty.quick.insertDraft({ chapterId: 'chapter-1', text: '  \n ' })).toMatchObject({ ok: false, code: 'empty' });
+    const prompted = harness();
+    prompted.quick.open();
+    expect(prompted.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER })).toMatchObject({ ok: false, code: 'prompt' });
+    const off = harness({ settings: { aiOff: true } });
+    expect(off.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER })).toMatchObject({ ok: false, code: 'ai-off' });
+    for (const h of [other, blocked, empty, prompted, off]) expect(h.editor.startInsertBlock).not.toHaveBeenCalled();
+  });
+
+  test('Uusi yritys of the draft writes from the question through the write flow, inside the same block', async () => {
+    const h = harness({ marked: 'Ilta pimeni. |Åke seisoi rannalla.' });
+    h.quick.insertDraft({ chapterId: 'chapter-1', text: ANSWER, direction: 'Kirjoita Åkelle repliikki.', meta: META });
+    h.blockAction('retry');
+    await flush();
+    expect(h.context.build).toHaveBeenCalledTimes(1);
+    expect(h.context.build.mock.calls[0][0]).toMatchObject({ role: 'prose', chapterId: 'chapter-1' });
+    expect(h.context.build.mock.calls[0][0].task.id).toBe('write');
+    expect(h.lastCall.opts.meta.instruction).toBe('Kirjoita Åkelle repliikki.');
+    expect(h.editor.retryInsertBlock).toHaveBeenCalledWith('b1');
+  });
+
+  test('Ehdota valintaan: the answer becomes suggestions over the passage the question was about, word by word', () => {
+    const h = harness();
+    const start = h.editor.value.indexOf(TARGET);
+    // The caret is elsewhere now: the suggestions are made for the passage that was asked about
+    h.editor.selectionStart = h.editor.selectionEnd = 0;
+    const result = h.quick.suggestText({ chapterId: 'chapter-1', target: { text: TARGET, start, end: start + TARGET.length }, text: SHORTER, meta: META });
+    expect(result).toMatchObject({ ok: true, count: 2, groupId: 'g1' });
+    expect(h.editor.pending.map(item => [item.original, item.insert])).toEqual([['hyvin ', ''], ['öistä ', '']]);
+    expect(h.editor.pending.every(item => item.from >= start && item.to <= start + TARGET.length)).toBe(true);
+    expect(h.editor.pending[0].meta).toMatchObject(META);
+    expect(h.editor.value).toContain(TARGET);
+    expect(h.ai.requestEdit).not.toHaveBeenCalled();
+  });
+
+  test('the passage is found where it now stands, and not at all when it changed; the whitespace at its ends stays', () => {
+    const h = harness();
+    const start = h.editor.value.indexOf(TARGET);
+    h.editor.value = `Uusi alku. ${h.editor.value}`;
+    expect(h.quick.suggestText({ chapterId: 'chapter-1', target: { text: TARGET, start, end: start + TARGET.length }, text: SHORTER }).ok).toBe(true);
+    expect(h.editor.pending[0].from).toBeGreaterThan(start);
+    const changed = harness();
+    changed.editor.value = changed.editor.value.replace('hitaasti', 'nopeasti');
+    expect(changed.quick.suggestText({ chapterId: 'chapter-1', target: { text: TARGET, start, end: start + TARGET.length }, text: SHORTER }))
+      .toEqual({ ok: false, code: 'changed', message: 'Valittu kohta on muuttunut kysymyksen jälkeen. Ehdotuksia ei tehty.' });
+    const spaced = harness({ marked: 'Alku.| Åke käveli hitaasti. |Loppu.' });
+    spaced.quick.suggestText({ chapterId: 'chapter-1', target: { text: ' Åke käveli hitaasti. ', start: 5, end: 27 }, text: 'Åke juoksi.' });
+    expect(spaced.text.wordDiff).toHaveBeenCalledWith(' Åke käveli hitaasti. ', ' Åke juoksi. ');
+  });
+
+  test('the same text, another suggestion in the way, or a part skipped: nothing is proposed', () => {
+    const start = 'Alku. '.length;
+    const target = { text: TARGET, start, end: start + TARGET.length };
+    const same = harness();
+    expect(same.quick.suggestText({ chapterId: 'chapter-1', target, text: TARGET })).toMatchObject({ ok: false, code: 'no-changes' });
+    const busy = harness();
+    busy.editor.pending.push({ id: 's9', groupId: 'g9', from: start + 4, to: start + 10, insert: 'kulki', original: 'käveli' });
+    expect(busy.quick.suggestText({ chapterId: 'chapter-1', target, text: SHORTER })).toMatchObject({ ok: false, code: 'conflict' });
+    expect(busy.editor.proposeChanges).not.toHaveBeenCalled();
+    const skipped = harness();
+    skipped.editor.proposeChanges.mockImplementationOnce(() => ({ ok: true, groupId: 'g1', ids: ['s1'], skipped: [{ index: 1, reason: 'conflict' }] }));
+    expect(skipped.quick.suggestText({ chapterId: 'chapter-1', target, text: SHORTER })).toMatchObject({ ok: false, code: 'conflict' });
+    expect(skipped.editor.removeSuggestions).toHaveBeenCalledWith(['s1']);
+  });
+});
+
+describe('Ehdota valintaan leaves no selection over its suggestions (stage P9)', () => {
+  test('a selection over the passage becomes a caret at its end; a selection elsewhere stays', () => {
+    const h = harness();
+    const start = h.editor.value.indexOf(TARGET);
+    const target = { text: TARGET, start, end: start + TARGET.length };
+    expect(h.quick.suggestText({ chapterId: 'chapter-1', target, text: SHORTER }).ok).toBe(true);
+    expect([h.editor.selectionStart, h.editor.selectionEnd]).toEqual([start + TARGET.length, start + TARGET.length]);
+    const elsewhere = harness();
+    elsewhere.editor.selectionStart = 0;
+    elsewhere.editor.selectionEnd = 4;
+    elsewhere.quick.suggestText({ chapterId: 'chapter-1', target, text: SHORTER });
+    expect(elsewhere.editor.setSelectionRange).not.toHaveBeenCalled();
+  });
+
+  test('when a suggestion lies at the passage\'s end, the caret goes to the first suggestion', () => {
+    const h = harness();
+    const start = h.editor.value.indexOf(TARGET);
+    h.quick.suggestText({ chapterId: 'chapter-1', target: { text: TARGET, start, end: start + TARGET.length }, text: 'Åke käveli hyvin hitaasti pitkin öistä rantaa!' });
+    const first = h.editor.pending[0];
+    expect(first.to).toBe(start + TARGET.length);
+    expect(h.editor.selectionStart).toBe(first.from);
+  });
+});

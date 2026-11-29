@@ -79,6 +79,9 @@ import { ThreadProposals } from './src/components/ThreadProposals.js';
 // Jatkuvuuskirja (long-manuscript stage P4): the panel of the right column, the extraction on the request layer,
 // what its run tells, and the chapter's list taking the run's proposals. A quote is found in a text by locateQuote.
 import { LedgerPanel } from './src/components/LedgerPanel.js';
+// Liminal Engine, the one assistant on the request layer (long-manuscript stage P9)
+import { AssistantPanel } from './src/components/AssistantPanel.js';
+import { askingOf } from './src/services/ai/assistantSession.js';
 import { runChapterLedger, extractionReport, LEDGER_PASS_TEXT } from './src/services/ai/ledgerPass.js';
 import { addProposals } from './src/services/story/ledger.js';
 // Voikko's base forms (long-manuscript stages P6 and P7): the lemma cache is kept warm for the open book, a
@@ -299,7 +302,7 @@ const STATUS_CHIP = {
 
 // Menu commands that show a docked panel leave focus mode first: a panel is never open inside it
 const LEAVES_FOCUS = [
-  'toggle-sidebar', 'toggle-inspector', 'toggle-ai-panel', 'toggle-chat-window', 'toggle-corkboard',
+  'toggle-sidebar', 'toggle-inspector', 'toggle-ai-panel', 'toggle-corkboard',
   'toggle-split-view', 'toggle-bookmarks', 'show-snapshots', 'show-settings', 'show-ai-settings',
   // I-06: the four doors of Kielen työkalut
   'check-typography', 'proofread-chapter', 'voikko-check-chapter', 'voikko-help',
@@ -743,9 +746,9 @@ function FAUSTApp() {
   const [textSelection, setTextSelection] = useState(null); // { text, start, end }
   const [voiceDiffView, setVoiceDiffView] = useState(null); // { original, revised, instruction }
 
-  // AI Assistant Chat state (Cursor-style)
+  // Liminal Engine (stage P9): the panel, its question field (the app's, so that dictation fills it) and its dictation.
+  // The conversation itself lives in the panel (src/components/AssistantPanel.js)
   const [aiAssistantOpen, setAiAssistantOpen] = useState(false);
-  const [aiChatMessages, setAiChatMessages] = useState([]);
   const [aiChatInput, setAiChatInput] = useState('');
   const [aiChatVoiceState, setAiChatVoiceState] = useState('idle');
 
@@ -780,9 +783,6 @@ function FAUSTApp() {
       // Storage unavailable: the settings simply last for this session
     }
   }, [editorFont, textAlign, lineSpacing, editorZoom, paragraphSpacing]);
-  const [aiChatProcessing, setAiChatProcessing] = useState(false);
-  const [aiSuggestion, setAiSuggestion] = useState(null); // { original, revised, applied }
-  const [chatMemory, setChatMemory] = useState({ entries: [], lastUpdated: null });
 
   // Project Settings state
   const [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -856,9 +856,6 @@ function FAUSTApp() {
 
   const [activeCollectionId, setActiveCollectionId] = useState(null);
   const [showCollectionDialog, setShowCollectionDialog] = useState(false); // the dialog Uusi kokoelma
-
-  // Claude Chat state
-  const [claudeChatOpen, setClaudeChatOpen] = useState(false);
 
   // Tietopaneeli tabs: editor (Ulkoasu), chapter (Luku), project (Projekti), ai (Tekoäly), review (Tarkistus). Opens on Luku.
   const [inspectorTab, setInspectorTab] = useState('chapter');
@@ -959,9 +956,10 @@ function FAUSTApp() {
   const [reviewCustomChecks] = useSetting('review.customChecks', []);
   const projectEpochRef = useRef(0);
   const [projectEpoch, setProjectEpoch] = useState(0);
-  // What the old paths SENT to the model (sentTarget: chapter, text, offsets, project epoch), stored
-  // together with the result it answers, so that result goes back there and nowhere else
-  const oldPathTargetRef = useRef({ voice: null, liminal: null });
+  // What the old path SENT to the model (sentTarget: chapter, text, offsets, project epoch), stored
+  // together with the result it answers, so that result goes back there and nowhere else. The voice edit is the
+  // last old path (P11 moves it); Liminal Engine's Korvaa valittu teksti went in stage P9
+  const oldPathTargetRef = useRef({ voice: null });
 
   // AI Modules refs (the AI writing modes' cost counter stays until stage P11)
   const costOptimizerRef = useRef(null);
@@ -1172,8 +1170,8 @@ function FAUSTApp() {
   // first and stop the key: dialogs and questions through the layer stack (capture phase on
   // window), the inline prompt and the editor's own keys, the focused element, then popovers and
   // menus (bubble phase on document). What reaches this handler closes one of the app's own
-  // layers, nearest first: the voice comparison (as Hylkää), the keskustelu, the Liminal Engine
-  // panel, and last Keskittymistila. The handler lives in a ref that every render refreshes, so
+  // layers, nearest first: the voice comparison (as Hylkää), the Liminal Engine panel, and last
+  // Keskittymistila. The handler lives in a ref that every render refreshes, so
   // the listener is registered once and needs no list of states.
   // A panel that closes with the focus inside it gives the focus to the manuscript; otherwise the
   // focus would fall to the body and the next keys would go nowhere.
@@ -1187,8 +1185,7 @@ function FAUSTApp() {
   handleEscapeRef.current = (event) => {
     if (event.defaultPrevented || layerStack.size() > 0 || textPrompt || confirmRequest) return;
     if (voiceDiffView) rejectVoiceEdit();
-    else if (claudeChatOpen && !aiAssistantOpen && !aiDisabled) closePanelKeepingFocus('.claude-chat-container', () => setClaudeChatOpen(false));
-    else if (aiAssistantOpen && !aiDisabled) closePanelKeepingFocus('.faust-aipanel', () => setAiAssistantOpen(false));
+    else if (aiAssistantOpen && !aiDisabled) closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false));
     else if (focusMode) toggleFocusMode();
     else return;
     event.preventDefault();
@@ -1274,7 +1271,6 @@ function FAUSTApp() {
       // Muokkaa ▸ Pikamuokkaus… (Cmd+K) and the right-click Tekoäly submenu (arg: the action id or 'custom')
       case 'quick-edit': quickEditRef.current.open(); break;
       case 'ai-action': quickEditRef.current.open({ actionId: arg, requireSelection: true }); break;
-      case 'toggle-chat-window': if (wasFocus || !claudeChatOpen) openChat(); else setClaudeChatOpen(false); break;
       case 'toggle-corkboard': wasFocus ? setCorkboardEnabled(true) : setCorkboardEnabled(prev => !prev); break;
       case 'toggle-split-view': if (wasFocus) { setCorkboardEnabled(false); if (!splitViewEnabled) openSplitView(); } else toggleSplitView(); break;
       case 'toggle-bookmarks': wasFocus ? setShowBookmarksPanel(true) : setShowBookmarksPanel(prev => !prev); break;
@@ -1448,11 +1444,10 @@ function FAUSTApp() {
   // Focus mode: only the text. Leaving it brings the panels back as they were.
   const toggleFocusMode = () => {
     if (!focusMode) {
-      panelsBeforeFocusRef.current = { sidebarCollapsed, showInspector, aiAssistantOpen, claudeChatOpen, corkboardEnabled, languagePanel, ledgerOpen };
+      panelsBeforeFocusRef.current = { sidebarCollapsed, showInspector, aiAssistantOpen, corkboardEnabled, languagePanel, ledgerOpen };
       setSidebarCollapsed(true);
       setShowInspector(false);
       setAiAssistantOpen(false);
-      setClaudeChatOpen(false);
       setCorkboardEnabled(false);
       setLanguagePanel(null);       // a Kielenhuolto run goes on: the panel stays mounted
       setLedgerOpen(false);         // so does an extraction of Jatkuvuuskirja
@@ -1462,7 +1457,6 @@ function FAUSTApp() {
       setSidebarCollapsed(!!before.sidebarCollapsed);
       setShowInspector(!!before.showInspector);
       setAiAssistantOpen(!!before.aiAssistantOpen);
-      setClaudeChatOpen(!!before.claudeChatOpen);
       setCorkboardEnabled(!!before.corkboardEnabled);
       setLanguagePanel(before.languagePanel || null);
       setLedgerOpen(!!before.ledgerOpen);
@@ -1502,9 +1496,8 @@ function FAUSTApp() {
   // AI source, keys and model live on Tietopaneeli's Tekoäly tab
   const openAISettings = () => showInspectorTab('ai');
 
-  // The Liminal Engine panel and the keskustelu are never open together
-  const openLiminalEngine = () => { setClaudeChatOpen(false); setAiAssistantOpen(true); };
-  const openChat = () => { setAiAssistantOpen(false); setClaudeChatOpen(true); };
+  // Liminal Engine: the one assistant (stage P9; the second chat, Keskustelu, is gone)
+  const openLiminalEngine = () => setAiAssistantOpen(true);
 
   // Sulje of Kielen työkalut (Esc is not bound: a reviewed set is never thrown away by a key). When the
   // panel had taken Tietopaneeli's place (opened from the Tarkistus tab's foot), Tietopaneeli comes back
@@ -1534,14 +1527,6 @@ function FAUSTApp() {
     setLedgerOpen(true);
     setLedgerRequest(prev => ({ tick: prev.tick + 1, kind: picked ? 'selection' : 'new', selection: picked }));
   };
-
-  // The header's "more" menu holds the priority-3 commands, which the header shows below 1120 px only
-  // there. It closes when its button is hidden (a wider window, focus mode).
-  const headerMore = usePopover();
-  useEffect(() => {
-    const anchor = headerMore.anchorRef.current;
-    if (headerMore.open && (!anchor || anchor.getClientRects().length === 0)) headerMore.close();
-  });
 
   // A popover that asks a question (askText, askConfirm) stays open under it: a press in the question
   // is not a press outside the popover, and the popover shows the result when the question is answered.
@@ -1726,12 +1711,11 @@ function FAUSTApp() {
     rightFocusRef.current = focusMode;
   });
   const rightColumnOpen = rightNow.inspector || rightNow.engine || rightNow.language || rightNow.ledger;
-  // Switching "Tekoäly pois" on closes the Liminal Engine and the keskustelu (their conversations stay),
+  // Switching "Tekoäly pois" on closes the Liminal Engine (its conversation stays for the session),
   // so that switching it off again opens nothing by itself
   useEffect(() => {
     if (!aiOff) return;
     if (aiAssistantOpen) setAiAssistantOpen(false);
-    if (claudeChatOpen) setClaudeChatOpen(false);
     // An open Pikamuokkaus prompt goes too (its request is stopped); its suggestions stay in the text
     if (quickEditRef.current) quickEditRef.current.cancelAll();
   }, [aiOff]);
@@ -2550,9 +2534,10 @@ function FAUSTApp() {
     suggestionsRef.current.reset();
     // The Pikamuokkaus prompt, its request and its attempts belong to the previous project
     if (quickEditRef.current) quickEditRef.current.reset();
-    // The old paths' results on screen (voice, Liminal Engine) and their targets
-    oldPathTargetRef.current = { voice: null, liminal: null };
-    setVoiceDiffView(null); setAiSuggestion(null);
+    // The old path's result on screen (the voice edit) and its target; Liminal Engine's conversation is the previous
+    // project's too: its panel remounts with the epoch (stage P9)
+    oldPathTargetRef.current = { voice: null };
+    setVoiceDiffView(null);
     // Kirjoita rungosta: the run, its bar and which draft belongs to which step are the previous book's (stage P8)
     outlineRunRef.current.reset();
     outlineNotices.closeAll();
@@ -4373,99 +4358,6 @@ Return ONLY the rewritten text, no explanations or extra commentary.`;
     console.log('[Annotation] Deleted:', annotationId);
   };
 
-  // AI Assistant Panel - Send message with model selection
-  const sendAiAssistantMessage = async () => {
-    if (!aiChatInput.trim()) return;
-    if (!window.electronAPI) {
-      console.error('[AI Assistant] Electron API not available');
-      return;
-    }
-
-    const userMessage = aiChatInput.trim();
-    // In a chapter marked "Ei tekoälylle" the message goes without the selection
-    const selectedText = chapterNoAI ? '' : (textSelection?.text || '');
-    // What is sent with the message; the ehdotus shown for an earlier selection goes, as this one replaces it
-    const target = selectedText ? sentTarget(activeChapter.id, textSelection, projectEpochRef.current) : null;
-    if (target) setAiSuggestion(null);
-
-    // Add user message to chat
-    setAiChatMessages(prev => [...prev, { role: 'user', content: userMessage, selectedText }]);
-    setAiChatInput('');
-    setAiChatProcessing(true);
-
-    // Build memory context from recent important decisions
-    const memoryContext = chatMemory.entries
-      .filter(e => e.type === 'decision' || e.type === 'direction')
-      .slice(-5)
-      .map(e => `- ${e.summary}`)
-      .join('\n');
-
-    // Build context-aware prompt
-    const currentMode = getCurrentMode();
-    const contextPrompt = selectedText
-      ? `The user has selected this text:\n"""${selectedText}"""\n\nUser instruction: ${userMessage}\n\nPlease provide a revised version of the selected text based on the instruction.`
-      : `User question: ${userMessage}\n\nRespond helpfully about their writing project.`;
-
-    const fullPrompt = `You are FAUST AI Assistant, helping with creative writing.
-
-PROJECT CONTEXT:
-- Title: ${project.title}
-- Current chapter: ${activeChapter.title}
-- AI Mode: ${project.ai.currentMode} (${currentMode.useCase})
-- Progress: ${totalWords} / ${project.targets.totalWords} words
-
-${memoryContext ? `RECENT DECISIONS & DIRECTIONS:\n${memoryContext}\n` : ''}
-${contextPrompt}`;
-
-    try {
-      // The old handler: without a stored model main uses the configured one
-      const modelName = project.ai?.model || undefined;
-      const result = await window.electronAPI.claudeAPI({ prompt: fullPrompt, model: modelName });
-
-      if (result?.success) {
-        const responseText = result.data.trim();
-        setAiChatMessages(prev => [...prev, { role: 'assistant', content: responseText }]);
-
-        // Save to chat memory if it's about decisions or directions
-        const isImportant = userMessage.toLowerCase().match(
-          /decide|plan|direction|character|plot|theme|structure|approach|strategy|goal|want to|should|going to/
-        );
-
-        if (isImportant && window.electronAPI.saveChatMemory) {
-          await window.electronAPI.saveChatMemory({
-            type: 'decision',
-            summary: userMessage.length > 100 ? userMessage.substring(0, 97) + '...' : userMessage,
-            userMessage,
-            aiResponse: responseText.substring(0, 200),
-            project: project.title,
-            chapter: activeChapter.title
-          });
-          console.log('[Chat Memory] Saved important message');
-        }
-
-        // If there was selected text, show as suggestion (not in a project opened meanwhile, rule 14)
-        if (target && target.epoch === projectEpochRef.current) {
-          oldPathTargetRef.current.liminal = target;
-          setAiSuggestion({
-            original: selectedText,
-            revised: responseText,
-            applied: false
-          });
-        }
-      } else {
-        // The speaker label already reads Virhe; a stop, the switch or the wire guard reads as it is
-        const asIs = asIsNotice(result && result.error);
-        setAiChatMessages(prev => [...prev, { role: 'error', content: asIs ? asIs.text : failureReason(result && result.error) }]);
-      }
-    } catch (error) {
-      console.error('[AI Assistant] Error:', error);
-      const asIs = asIsNotice(error);
-      setAiChatMessages(prev => [...prev, { role: 'error', content: asIs ? asIs.text : failureReason(error) }]);
-    } finally {
-      setAiChatProcessing(false);
-    }
-  };
-
   // AI Assistant - Voice input
   const handleAiAssistantVoice = async () => {
     if (!voiceInputRef.current) {
@@ -4509,30 +4401,6 @@ ${contextPrompt}`;
       setTimeout(() => setAiChatVoiceState('idle'), 2000);
     }
   };
-
-  // AI Assistant - Korvaa valittu teksti: the answer replaces the selection that was sent (BUG-6, R-18)
-  const applyAiSuggestion = () => {
-    if (!aiSuggestion) return;
-    const newContent = placeOldPathText(oldPathTargetRef.current.liminal, aiSuggestion.revised);
-    if (newContent === null) return;
-    updateChapterContent(newContent, false, { noMerge: true });
-    setAiSuggestion({ ...aiSuggestion, applied: true });
-    setTextSelection(null);
-  };
-
-  // Load chat memory on mount
-  useEffect(() => {
-    const loadMemory = async () => {
-      if (window.electronAPI?.loadChatMemory) {
-        const result = await window.electronAPI.loadChatMemory();
-        if (result.success) {
-          setChatMemory(result.data);
-          console.log('[Chat Memory] Loaded', result.data.entries?.length || 0, 'entries');
-        }
-      }
-    };
-    loadMemory();
-  }, []);
 
   // Initialize voice input on mount
   useEffect(() => {
@@ -5183,7 +5051,7 @@ ${contextPrompt}`;
             }, icons.split({ size: 16 }))
           ),
 
-          // Paneelit: Sivupalkki, Tietopaneeli, Liminal Engine and Keskustelu
+          // Paneelit: Sivupalkki, Tietopaneeli and Liminal Engine
           e('div', { className: 'faust-header__group' },
             e('button', {
               className: 'faust-btn faust-btn--icon',
@@ -5211,19 +5079,9 @@ ${contextPrompt}`;
               'aria-pressed': aiAssistantOpen,
               title: aiAssistantOpen
                 ? 'Kätke Liminal Engine (' + shortcut('CmdOrCtrl+Shift+K') + ')'
-                : 'Näytä Liminal Engine, FAUSTin tekoälyavustaja: kysy neuvoa tai pyydä muutoksia valittuun tekstiin (' + shortcut('CmdOrCtrl+Shift+K') + ')',
+                : 'Näytä Liminal Engine, FAUSTin tekoälyavustaja: kysy kirjastasi tai pyydä luonnos (' + shortcut('CmdOrCtrl+Shift+K') + ')',
               onClick: () => (aiAssistantOpen ? setAiAssistantOpen(false) : openLiminalEngine())
-            }, icons.star8({ size: 14 }), 'Liminal Engine'),
-            // Below 1120 px this button moves into the "more" menu (priority 3)
-            !aiDisabled && e('button', {
-              className: 'faust-btn faust-btn--quiet',
-              'data-priority': '3',
-              'aria-pressed': claudeChatOpen,
-              title: claudeChatOpen
-                ? 'Sulje keskustelu'
-                : 'Avaa erillinen keskustelu: vastaus näkyy sitä mukaa kuin tekoäly kirjoittaa sitä, ja vastauksen voi lisätä luvun loppuun',
-              onClick: () => (claudeChatOpen ? setClaudeChatOpen(false) : openChat())
-            }, icons.comment({ size: 14 }), 'Keskustelu')
+            }, icons.star8({ size: 14 }), 'Liminal Engine')
           ),
 
           // Teema: two options, the one in use is selected
@@ -5244,32 +5102,8 @@ ${contextPrompt}`;
                 onClick: () => setIsDarkMode(false)
               }, 'DEIS')
             )
-          ),
-
-          // "More": shown below 1120 px by the stylesheet; its menu lists the priority-3 commands.
-          // Its one row is Keskustelu, so with "Tekoäly pois" the button goes too
-          !aiDisabled && e('button', {
-            ...headerMore.triggerProps,
-            className: 'faust-btn faust-btn--icon faust-header__more',
-            'aria-label': 'Lisää toimintoja',
-            title: 'Lisää toimintoja',
-            'aria-haspopup': 'menu'
-          }, icons.more({ size: 16 })),
-          headerMore.open && e(Popover, { ...headerMore.popoverProps, layer: 'header', menu: true, label: 'Lisää toimintoja' },
-            !aiDisabled && e('button', {
-              type: 'button',
-              className: 'faust-menu__item',
-              role: 'menuitemcheckbox',
-              'aria-checked': claudeChatOpen,
-              title: claudeChatOpen
-                ? 'Sulje keskustelu'
-                : 'Avaa erillinen keskustelu: vastaus näkyy sitä mukaa kuin tekoäly kirjoittaa sitä, ja vastauksen voi lisätä luvun loppuun',
-              onClick: () => {
-                headerMore.close();
-                if (claudeChatOpen) setClaudeChatOpen(false); else openChat();
-              }
-            }, icons.comment({ size: 14 }), 'Keskustelu')
           )
+          // The "more" button and its menu went with Keskustelu, their one row (stage P9)
         )
       )
     ),
@@ -7700,154 +7534,55 @@ ${contextPrompt}`;
         ))
       )),
 
-      // AI Assistant Panel (Cursor-style) - Slides in from right
-      // Docked in the right column beside Tietopaneeli (R-42): one of the two is open at a time. Always
-      // mounted, like Tietopaneeli: closed is width 0, and the conversation is kept while it is closed.
-      e(ErrorBoundary, { label: 'Liminal Engine', onDismiss: () => setAiAssistantOpen(false) }, e('div', { className: 'faust-aipanel', 'data-state': engineShown ? 'open' : 'closed' },
-        e('div', { className: 'faust-panel' },
-        [
-          // Header
-          e('div', { key: 'header', className: 'faust-panel__head' },
-            e('div', { style: { minWidth: 0 } },
-              e('div', { className: 'faust-panel__title' }, icons.star8({ size: 14 }), 'Liminal Engine'),
-              e('div', { className: 'faust-meta' }, 'Tekoälyavustaja')
-            ),
-            // The right column's one head recipe (V 6.2): the same 24px button as Tietopaneeli's, with the
-            // toggle's wording; its face is the close icon (menu-visual entry 57), since panelRight is the
-            // Tietopaneeli toggle's own face. The focus goes to the manuscript when it was in the panel.
-            e('button', {
-              className: 'faust-btn faust-btn--icon faust-btn--sm',
-              onClick: () => closePanelKeepingFocus('.faust-aipanel', () => setAiAssistantOpen(false)),
-              'aria-label': 'Kätke Liminal Engine (' + shortcut('CmdOrCtrl+Shift+K') + ')',
-              title: 'Kätke Liminal Engine (' + shortcut('CmdOrCtrl+Shift+K') + ')'
-            }, icons.close({ size: 14 }))
-          ),
-
-          // The model the panel's requests go to, and the way to change it (W21, R-85)
-          e('div', {
-            key: 'model-selector',
-            // No rule under the head, as in Tietopaneeli: the block's own rule closes it below
-            style: {
-              padding: 'var(--sp-1) calc(var(--sp-4) + var(--scrollbar-w)) var(--sp-3) var(--sp-4)',
-              borderBottom: 'var(--bw) solid var(--rule)'
+      // Liminal Engine, the one assistant (stage P9: src/components/AssistantPanel.js). Docked in the right column
+      // (R-42): one panel at a time. Always mounted, like Tietopaneeli: closed is width 0, and the conversation is kept
+      // while it is closed (also with "Tekoäly pois"); a new project remounts it (key: the project epoch), so a
+      // conversation never crosses into another book. No control of it writes text: an answer reaches the chapter as one
+      // pending draft (Lisää luonnoksena) or as suggestions (Ehdota valintaan), through Pikamuokkaus's write flow.
+      e('aside', { className: 'faust-aipanel faust-assistantpanel', 'data-state': engineShown ? 'open' : 'closed', 'aria-label': 'Liminal Engine' },
+        e(ErrorBoundary, { label: 'Liminal Engine', onDismiss: () => setAiAssistantOpen(false) },
+          e(AssistantPanel, {
+            key: projectEpoch,
+            open: engineShown,
+            onClose: () => closePanelKeepingFocus('.faust-assistantpanel', () => setAiAssistantOpen(false)),
+            project,
+            chapter: activeChapter,
+            text: (activeChapter && activeChapter.content) || '',
+            editorRef,
+            selection: textSelection,
+            epoch: projectEpoch,
+            view: corkboardEnabled ? 'cards' : activeChapter ? 'editor' : 'none',
+            // Kysyvä tila is the book's: stored in the project (an old file without the field opens with it off)
+            asking: askingOf(project),
+            onAsking: (on) => { setProject(prev => ({ ...prev, assistantAsking: on === true })); setUnsavedChanges(true); },
+            aiConfig: aiSource,
+            onOpenAISettings: openAISettings,
+            // The waiting rule (chapterReview.js): a question waits while another AI command runs, and holds them
+            held: analysisBusy === 'assistant' ? null : waitReason('assistant', sigilHeld()),
+            onBusy: (on) => setAnalysisBusy(current => (on ? 'assistant' : current === 'assistant' ? null : current)),
+            input: aiChatInput,
+            onInput: setAiChatInput,
+            // Dictation into the question field, through the shared VoiceInput: while the text's voice edit listens,
+            // the input is its own and this button waits (B.8 reason). A stopped recognition may never answer, so the
+            // button goes back to rest at once; a late answer still fills the field.
+            voice: voiceInputAvailable ? {
+              state: aiChatVoiceState,
+              label: aiChatVoiceState === 'listening' ? 'Kuunnellaan – puhu nyt' : 'Sanele kysymys',
+              title: voiceState === 'listening' ? 'Lopeta ensin valinnan muokkaus puhumalla' : undefined,
+              disabled: aiChatVoiceState === 'error' || voiceState === 'listening',
+              onToggle: aiChatVoiceState === 'listening'
+                ? () => { if (voiceInputRef.current) voiceInputRef.current.stop(); setAiChatVoiceState('idle'); }
+                : handleAiAssistantVoice
+            } : null,
+            draftWaits: !!(suggestionInfo && activeChapter && suggestionInfo.chapterId === activeChapter.id && suggestionInfo.blockStatus),
+            onInsertDraft: (options) => quickEditRef.current.insertDraft(options),
+            // The selection the suggestions were made over is a caret now (quickEdit.js): the app's copy of it goes too
+            onSuggest: (options) => {
+              const result = quickEditRef.current.suggestText(options);
+              if (result && result.ok) setTextSelection(null);
+              return result;
             }
-          },
-            e(AiModelBadge, { role: 'default', onOpenSettings: openAISettings, config: aiSource })
-          ),
-
-          // Selected text context badge (a chapter marked "Ei tekoälylle" sends no selection)
-          textSelection && !chapterNoAI ? e('div', {
-            key: 'text-selection',
-            className: 'faust-excerpt',
-            style: { margin: 'var(--sp-3) var(--sp-4) 0' }
-          },
-            e('span', { className: 'faust-excerpt__caption' }, 'Valittu teksti'),
-            e('span', { className: 'faust-excerpt__text' }, textSelection.text.slice(0, 400))
-          ) : null,
-
-          // Chat messages
-          e('div', {
-            key: 'chat-messages',
-            className: 'faust-panel__body',
-            style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' }
-          },
-            aiChatMessages.length === 0
-              ? e('div', { className: 'faust-empty' },
-                  e('span', { className: 'faust-empty__icon' }, icons.star8({ size: 40 })),
-                  e('div', { className: 'faust-empty__title' }, 'Valitse tekstiä ja pyydä siihen muutoksia, tai kysy neuvoa kirjoittamiseen.')
-                )
-              : aiChatMessages.map((msg, idx) =>
-                  e('div', { key: idx, className: 'chat-message ' + msg.role },
-                    e('div', { className: 'message-role' },
-                      msg.role === 'user' ? 'Sinä' : msg.role === 'error' ? 'Virhe' : 'Tekoäly'),
-                    msg.selectedText ? e('div', { className: 'faust-excerpt', style: { marginBottom: 'var(--sp-2)' } },
-                      e('span', { className: 'faust-excerpt__text' }, msg.selectedText.slice(0, 400))
-                    ) : null,
-                    e('div', { className: 'message-content' }, msg.content)
-                  )
-                ),
-            // Waiting for the answer
-            aiChatProcessing ? e('div', { className: 'streaming-indicator' },
-              e('span', { className: 'dot' }),
-              e('span', { className: 'dot' }),
-              e('span', { className: 'dot' })
-            ) : null
-          ),
-
-          // AI Suggestion diff preview
-          aiSuggestion && !aiSuggestion.applied ? e('div', {
-            key: 'suggestion',
-            className: 'faust-result',
-            style: { maxHeight: '50%', borderTop: 'var(--bw) solid var(--rule)' }
-          },
-            e('div', { className: 'faust-result__head' },
-              e('span', { className: 'faust-label' }, 'Ehdotus valitun tekstin tilalle')
-            ),
-            e('div', { className: 'faust-result__body' },
-              e('div', { className: 'faust-prose' }, aiSuggestion.revised)
-            ),
-            e('div', { className: 'faust-result__actions' },
-              e('button', {
-                className: 'faust-btn faust-btn--quiet',
-                onClick: () => setAiSuggestion(null)
-              }, 'Hylkää'),
-              e('button', {
-                className: 'faust-btn faust-btn--primary',
-                // The shorter path for a small change is one modifier away (reconcile R-1)
-                title: 'Korvaa valinnan tällä ehdotuksella. Lyhyeen muutokseen riittää Pikamuokkaus (' + shortcut('CmdOrCtrl+K') + ').',
-                onClick: applyAiSuggestion
-              }, 'Korvaa valittu teksti')
-            )
-          ) : null,
-
-          // Input area: one composer, as the keskustelu's (V 0.1 rule 7): the field takes the line and
-          // dictation and Lähetä stand at its right end; the hint line is under it
-          e('div', { key: 'input', className: 'faust-panel__foot' },
-            e('div', { className: 'faust-composer' },
-            e('input', {
-              className: 'faust-input',
-              type: 'text',
-              value: aiChatInput,
-              onChange: (ev) => setAiChatInput(ev.target.value),
-              onKeyDown: (ev) => {
-                if (ev.key === 'Enter' && !ev.shiftKey) {
-                  ev.preventDefault();
-                  sendAiAssistantMessage();
-                }
-              },
-              placeholder: textSelection && !chapterNoAI ? 'Kerro, miten valittua tekstiä muutetaan…' : 'Kirjoita viesti…',
-              disabled: aiChatProcessing
-            }),
-              // Pressed while it listens, the button stops listening (V 4.1). A stopped recognition may
-              // never answer, so the button goes back to rest at once; a late answer still fills the field.
-              voiceInputAvailable ? e(VoiceButton, {
-                className: 'faust-btn--lg',
-                state: aiChatVoiceState,
-                label: aiChatVoiceState === 'listening' ? 'Kuunnellaan – puhu nyt' : 'Sanele viesti',
-                // While the text's voice edit listens, the shared input is its own: this button waits (B.8 reason)
-                title: voiceState === 'listening' ? 'Lopeta ensin valinnan muokkaus puhumalla' : undefined,
-                disabled: aiChatVoiceState === 'error' || voiceState === 'listening',
-                onToggle: aiChatVoiceState === 'listening'
-                  ? () => { if (voiceInputRef.current) voiceInputRef.current.stop(); setAiChatVoiceState('idle'); }
-                  : handleAiAssistantVoice
-              }) : null,
-              e('button', {
-                className: 'faust-btn faust-btn--primary faust-btn--lg',
-                onClick: sendAiAssistantMessage,
-                disabled: aiChatProcessing || !aiChatInput.trim(),
-                'aria-busy': aiChatProcessing,
-                // A disabled control's tooltip gives the reason (M B.8); while it sends, the busy look says it
-                title: !aiChatProcessing && !aiChatInput.trim() ? 'Kirjoita ensin viesti' : 'Lähetä (Enter)'
-              },
-                aiChatProcessing ? e('span', { className: 'faust-spinner faust-spinner--sm' }) : null,
-                aiChatProcessing ? 'Lähetetään…' : 'Lähetä'
-              )
-            ),
-            e('div', { className: 'faust-meta', style: { marginTop: 'var(--sp-2)' } },
-              shortcut('CmdOrCtrl+Shift+K') + ' tai Esc kätkee paneelin · Enter lähettää')
-          )
-        ]
-      ))),
+          }))),
 
       // Kielen työkalut (stage I-06, R-42): the third panel of the right column. Always mounted, so a
       // Kielenhuolto run goes on while it is closed; a new project remounts it (key: the project epoch)
@@ -9356,32 +9091,6 @@ ${contextPrompt}`;
             )
       );
     })()),
-
-    // Claude Chat Component
-    // Never unmounted: the conversation lives in its state and survives focus mode and the switch
-    e(ErrorBoundary, { label: 'Keskustelu', onDismiss: () => setClaudeChatOpen(false) }, window.ClaudeChat && e(window.ClaudeChat, {
-      project: project,
-      // A chapter marked "Ei tekoälylle" lends the chat neither its summary nor its text
-      activeChapter: chapterNoAI ? null : activeChapter,
-      isOpen: claudeChatOpen && !aiAssistantOpen && !aiDisabled,
-      // The answer's label: the short name of the model the old handler uses
-      modelName: modelLabel(aiSource && (aiSource.provider === 'cherry' ? aiSource.model : aiSource.anthropicModel)),
-      // Its own Esc (in its field) and its close button: the focus goes to the manuscript
-      onClose: () => closePanelKeepingFocus('.claude-chat-container', () => setClaudeChatOpen(false)),
-      // A chapter marked "Ei tekoälylle" takes no answer (the chat, lent no chapter, shows no button)
-      onInsertText: (text) => {
-        if (activeChapter && !chapterNoAI) {
-          // The text as the editor has it now, not as it was at the last render
-          const base = liveContentRef.current.chapterId === activeChapter.id
-            ? liveContentRef.current.content
-            : (activeChapter.content || '');
-          updateChapterContent(base + (base.trim() ? '\n\n' : '') + text, false, { noMerge: true });
-        }
-      }
-    })),
-
-    // The keskustelu has no floating opener: the header's Keskustelu button (or its row in the
-    // header's "more" menu below 1120 px) and Näytä ▸ Keskustelu open it.
 
     // Notifications (the replacement for native alert boxes)
     e(ToastHost),

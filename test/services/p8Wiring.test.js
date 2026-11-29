@@ -154,11 +154,12 @@ describe('no path the stage touched writes model output into a chapter\'s text',
       const name = /\n {2}const (\w+) = /.exec(app.slice(before, match.index + 1));
       callers.push(name ? name[1] : '?');
     }
-    // The formatting tools (applyEdit), Korvaa (replaceCurrent) and Korvaa kaikki (setChapterText), the voice edit's and
-    // the Liminal Engine's accept of a result the author was shown (old paths of P11 and P9), and two calls in the render
-    // after the last const of the component (read here as dockSuggestionBar): the editor's onChange, and the keskustelu's
-    // Lisää luvun loppuun (removed in stage P9 with the chat)
-    expect(Array.from(new Set(callers)).sort()).toEqual(['acceptVoiceEdit', 'applyAiSuggestion', 'applyEdit', 'dockSuggestionBar', 'replaceCurrent', 'setChapterText'].sort());
+    // The formatting tools (applyEdit), Korvaa (replaceCurrent) and Korvaa kaikki (setChapterText), the voice edit's
+    // accept of a result the author was shown (the old path P11 moves), and one call in the render after the last const
+    // of the component (read here as dockSuggestionBar): the editor's onChange. Stage P9 removed Liminal Engine's
+    // Korvaa valittu teksti (applyAiSuggestion) and the keskustelu's Lisää luvun loppuun (ClaudeChat onInsertText)
+    expect(Array.from(new Set(callers)).sort()).toEqual(['acceptVoiceEdit', 'applyEdit', 'dockSuggestionBar', 'replaceCurrent', 'setChapterText'].sort());
+    expect(callers.filter(name => name === 'dockSuggestionBar')).toHaveLength(1);
     expect(callers).not.toEqual(expect.arrayContaining(['acceptContinuation', 'acceptRewrite', 'acceptExpansion', 'generateChapter']));
   });
 });

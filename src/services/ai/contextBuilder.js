@@ -150,6 +150,24 @@ const TASK_PROFILES = {
     payloadTag: 'luvut',
     payloadLabel: 'lukujen tiivistelmät'
   },
+  // Liminal Engine (assistantSession.js, long-manuscript stage P9): a question about the book, or a request for text.
+  // The book's fields, Tarinakansio (always, and what the question or anywhere in the open chapter names), the
+  // summaries of every other chapter (a question about the book is not only about what comes before the cursor), the
+  // open chapter's own summary, its text around the cursor, the selection (the task's payload when there is one) and
+  // what Jatkuvuuskirja has confirmed before this chapter. The question goes in <kysymys>. A chapter marked
+  // "Ei tekoälylle" does not stop the request: nothing of it is sent, and the rest of the book is (bookWhenBlocked).
+  assistant: {
+    role: 'Olet kirjailijan avustaja. Vastaat kirjailijan kysymyksiin hänen käsikirjoituksestaan ja autat häntä kirjoittamaan sitä.',
+    parts: ['style', 'brief', 'avoid', 'codexAlways', 'codexMentioned', 'summaries', 'chapterSummary', 'ledgerState', 'ledgerOpen', 'before', 'after'],
+    limits: { before: 6000, after: 2000, summaries: 6000 },
+    summariesAll: true,
+    summariesTag: 'kirjan_luvut',
+    mentionsInChapter: true,
+    bookWhenBlocked: true,
+    instructionTag: 'kysymys',
+    payloadTag: null,
+    payloadLabel: 'valinta'
+  },
   custom: {
     role: 'Olet kirjailijan avustaja.',
     parts: STANDARD_PARTS,
@@ -468,10 +486,11 @@ function avoidItems(value) {
 /**
  * Assemble one request.
  *
- * task: an id ('edit', 'write', 'proofread', 'review', 'summary', 'ledger', 'threads', 'custom') or an object
- *   { id, role?, rules?, instruction?, payload?, payloadTag?, payloadLabel?,
- *     parts?, limits?, overheadChars? }. The payload is never changed here: a
- *   caller that edits text passes it already masked.
+ * task: an id ('edit', 'write', 'proofread', 'review', 'summary', 'ledger', 'outline', 'threads', 'assistant', 'custom')
+ *   or an object { id, role?, rules?, instruction?, instructionTag?, payload?, payloadTag?, payloadLabel?,
+ *     parts?, limits?, overheadChars?, summariesAll? }. The payload is never changed here: a
+ *   caller that edits text passes it already masked. overheadChars: room the caller needs besides this build (the
+ *   assistant's earlier turns), taken off the budget.
  * text: the chapter's live text (defaults to the stored content).
  * selection: { start, end } or { from, to }; cursor: used without a selection.
  *   Offsets are offsets in the text with \n line breaks.
@@ -484,7 +503,7 @@ function avoidItems(value) {
  *   Without them the prefix rule alone decides, as before.
  *
  * @returns Built: { system, messages, parts, totalChars, totalTokens,
- *   budgetTokens, charsPerToken, overBudget, blocked, dropped, language }
+ *   budgetTokens, charsPerToken, overBudget, blocked, dropped, language, bookOnly? }
  */
 function buildContext({
   task, project, chapterId, text, cursor = null, selection = null, budget = {}, exclude = [], include = [], lemmas = null
@@ -493,6 +512,9 @@ function buildContext({
   const profile = has(TASK_PROFILES, spec.id) ? TASK_PROFILES[spec.id] : TASK_PROFILES.custom;
   const limits = readLimits(profile, spec.limits);
   const wanted = new Set(Array.isArray(spec.parts) ? spec.parts : profile.parts);
+  // The assistant's talk reads the summaries of every other chapter, its text request only those before (the task
+  // says which: assistantSession.js assistantTask; stage P9 fix round 1, C-04)
+  const summariesAll = typeof spec.summariesAll === 'boolean' ? spec.summariesAll : profile.summariesAll === true;
   const excluded = new Set(Array.isArray(exclude) ? exclude : []);
   const language = asText(project && project.language).trim() || 'fi';
   const folder = folderName(project);
@@ -516,12 +538,15 @@ function buildContext({
   const items = allItems(project);
   const chapter = items.find(item => item.id === chapterId);
   if (!chapter) return { ...empty, blocked: 'no-chapter' };
-  if (chapter.noAI === true) return { ...empty, blocked: 'noAI' };
+  // A protected chapter refuses every task but the assistant's, which talks about the rest of the book: then nothing
+  // of the chapter is read (its text, selection, summary and mentions), and the result says so (bookOnly)
+  const bookOnly = chapter.noAI === true;
+  if (bookOnly && profile.bookWhenBlocked !== true) return { ...empty, blocked: 'noAI' };
 
   // --- The fixed parts: rules, working text, the author's instruction ---
 
-  const content = (typeof text === 'string' ? text : asText(chapter.content)).replace(/\r\n?/g, '\n');
-  const range = readRange(selection, cursor, content.length);
+  const content = bookOnly ? '' : (typeof text === 'string' ? text : asText(chapter.content)).replace(/\r\n?/g, '\n');
+  const range = bookOnly ? { start: 0, end: 0 } : readRange(selection, cursor, content.length);
 
   // A payload without a tag to put it in (a write task that was given one) uses the neutral tag
   let payloadTag = spec.payloadTag !== undefined ? spec.payloadTag : profile.payloadTag;
@@ -529,6 +554,7 @@ function buildContext({
   if (spec.payloadTag === undefined && !payloadTag && asText(spec.payload)) {
     payloadTag = TASK_PROFILES.custom.payloadTag;
   }
+  if (bookOnly) payloadTag = null;
   if (payloadTag && !payloadLabel) payloadLabel = TASK_PROFILES.custom.payloadLabel;
   const payload = payloadTag
     ? (typeof spec.payload === 'string' ? spec.payload : content.slice(range.start, range.end))
@@ -576,10 +602,12 @@ function buildContext({
   // Mentions are looked for in what is being sent, as capped by the limits
   // and before any budget cut; an excluded part is not searched. A task whose main text is the chapter's own
   // summary (Ehdota runko) looks there too (review of stage P8, A-07: the names part held none of its names).
-  const ownSummary = profile.mentionsInSummary === true && wanted.has('chapterSummary') && !excluded.has('chapterSummary')
+  const ownSummary = !bookOnly && profile.mentionsInSummary === true && wanted.has('chapterSummary') && !excluded.has('chapterSummary')
     ? headLines(summaryLine(chapter), CHAPTER_SUMMARY_MAX_CHARS)
     : '';
-  const searched = [payload, excluded.has('before') ? '' : before, excluded.has('after') ? '' : after, instruction, ownSummary].join('\n');
+  // The assistant's question can be about anyone the open chapter names, also far from the cursor (stage P9)
+  const wholeChapter = profile.mentionsInChapter === true ? stripTodos(content) : '';
+  const searched = [payload, excluded.has('before') ? '' : before, excluded.has('after') ? '' : after, instruction, ownSummary, wholeChapter].join('\n');
   const chosen = selectForContext({
     entries: Array.isArray(project.codex) ? project.codex : [],
     text: searched,
@@ -616,16 +644,21 @@ function buildContext({
   }
 
   if (wanted.has('summaries') && limits.summaries > 0) {
+    // The chapters before this one; for the assistant (summariesAll) every other chapter. Numbered in reading order.
+    const numbers = new Map(items.filter(isChapter).map((item, index) => [item, index + 1]));
     const earlier = [];
     for (const item of items) {
-      if (item === chapter) break;
+      if (item === chapter) {
+        if (summariesAll) continue;
+        break;
+      }
       if (isChapter(item)) earlier.push(item);
     }
 
     const lines = [];
     const skippedNoAI = [];
-    earlier.forEach((item, index) => {
-      const number = index + 1;
+    earlier.forEach((item) => {
+      const number = numbers.get(item);
       // A protected chapter contributes neither its text nor its summary
       if (item.noAI === true) {
         skippedNoAI.push(number);
@@ -651,7 +684,7 @@ function buildContext({
     }
   }
 
-  if (wanted.has('chapterSummary')) {
+  if (wanted.has('chapterSummary') && !bookOnly) {
     const own = headLines(summaryLine(chapter), CHAPTER_SUMMARY_MAX_CHARS);
     if (own) {
       whole('chapterSummary', 'user', 'luvun tiivistelmä', own);
@@ -740,14 +773,17 @@ function buildContext({
       const lines = LEDGER_PARTS.flatMap(part => (parts[part] ? parts[part].items : []));
       return lines.length > 0 ? [block(PART_TAGS.ledger, itemsText(lines))] : [];
     }
-    return parts[id] && parts[id].items.length > 0 ? [block(PART_TAGS[id], itemsText(parts[id].items))] : [];
+    // The assistant's summaries are of the whole book, not only of the chapters before (its own tag says so)
+    const tag = id === 'summaries' && summariesAll && profile.summariesTag ? profile.summariesTag : PART_TAGS[id];
+    return parts[id] && parts[id].items.length > 0 ? [block(tag, itemsText(parts[id].items))] : [];
   };
+  const instructionTag = asText(spec.instructionTag).trim() || profile.instructionTag || 'ohje';
   const render = () => {
     const system = [head, ...SYSTEM_PARTS.flatMap(partBlock)];
     const user = USER_PARTS_BEFORE_PAYLOAD.flatMap(partBlock);
     if (payloadTag && payload) user.push(block(payloadTag, payload));
     user.push(...partBlock('after'));
-    if (instruction) user.push(block('ohje', instruction));
+    if (instruction) user.push(block(instructionTag, instruction));
     return { system: system.join('\n\n'), user: user.join('\n\n') };
   };
 
@@ -825,12 +861,16 @@ function buildContext({
       }));
     }
     if (id === 'summaries') {
-      if (part.items.length > 0) label = `${label} ${numberRanges(part.items.map(item => item.number))}`;
-      extra.skippedNoAI = part.skippedNoAI;
-      // The summaries that are older than their chapter's text, named after the label
+      // The chapters in brackets, so that their numbers do not run into the size after the label on the row
+      // ('tiivistelmät (luvut 1–2, 4) 438', not 'tiivistelmät 1–2, 4 438': stage P9 fix round 1, C-05)
+      const numbers = part.items.map(item => item.number);
+      const chapters = (list) => `${list.length === 1 ? 'luku' : 'luvut'} ${numberRanges(list)}`;
+      // The summaries that are older than their chapter's text, named after the chapters
       const stale = part.items.filter(item => item.stale).map(item => item.number);
+      extra.skippedNoAI = part.skippedNoAI;
       extra.staleChapters = stale;
-      if (stale.length > 0) label = `${label} (${STALE_WORD}: ${stale.length === 1 ? 'luku' : 'luvut'} ${numberRanges(stale)})`;
+      const inside = [numbers.length > 0 ? chapters(numbers) : '', stale.length > 0 ? `${STALE_WORD}: ${chapters(stale)}` : ''].filter(Boolean);
+      if (inside.length > 0) label = `${label} (${inside.join('; ')})`;
     }
     if (id === 'chapterSummary' && part.stale && part.items.length > 0) {
       extra.stale = true;
@@ -859,7 +899,11 @@ function buildContext({
     totalTokens: tokens(totalChars),
     overBudget,
     blocked: out.user ? null : 'empty',
-    dropped
+    dropped,
+    // The open chapter is marked "Ei tekoälylle" and the task talks about the rest of the book (the assistant)
+    ...(bookOnly ? { bookOnly: true } : {}),
+    // The summaries are of every other chapter, not only of those before (the assistant's talk): the row says so
+    ...(summariesAll && wanted.has('summaries') ? { summariesAll: true } : {})
   };
 }
 

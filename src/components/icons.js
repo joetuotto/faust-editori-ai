@@ -16,7 +16,7 @@
  *             fills the stroked outline as well (the rating star when it is set)
  *
  * Use:  Icon({ name: 'close', size: 16 })   or   icons.close({ size: 16 })   or   icons.star({ size: 16, filled: true })
- * The script-tag components (Modals, ClaudeChat, AnnotationMargin) read window.FaustIcons.
+ * The script-tag components (Modals, AnnotationMargin) read window.FaustIcons.
  */
 const { createElement: e } = React;
 

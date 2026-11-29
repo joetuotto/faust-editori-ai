@@ -869,9 +869,9 @@ function createMenu() {
         item('Tietopaneeli', 'toggle-inspector', 'CmdOrCtrl+2'),
         // Tietopaneeli on its Tarkistus tab (I-08). Not in aiItems: its local checks work with AI off
         item('Tarkistus', 'show-review', 'CmdOrCtrl+3'),
+        // Liminal Engine is the one assistant: the second chat (Keskustelu) went in the long-manuscript stage P9
         ...aiItems(
-          { ...item('Liminal Engine (tekoälyavustaja)', 'toggle-ai-panel', 'CmdOrCtrl+Shift+K'), toolTip: 'Näytä tai kätke tekoälyavustajan paneeli' },
-          item('Keskustelu', 'toggle-chat-window')
+          { ...item('Liminal Engine (tekoälyavustaja)', 'toggle-ai-panel', 'CmdOrCtrl+Shift+K'), toolTip: 'Näytä tai kätke tekoälyavustajan paneeli' }
         ),
         separator,
         item('Korttinäkymä', 'toggle-corkboard'),
@@ -1537,7 +1537,9 @@ ipcMain.handle('ai:test-provider', async () => {
   }
 });
 
-// Chat Memory Log (Liminal Engine context persistence)
+// Chat Memory Log (the old Liminal Engine's memory of decisions, liminal-memory.json in the user data folder).
+// No caller since the long-manuscript stage P9: the new conversation lives for the session only. The two channels,
+// their preload entries and the owner's file are left in place; P11 or the owner decides (the file is never deleted).
 const getChatLogPath = () => {
   return path.join(app.getPath('userData'), 'liminal-memory.json');
 };
