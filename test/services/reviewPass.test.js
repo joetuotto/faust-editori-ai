@@ -7,7 +7,7 @@ const { BUILTIN_CHECKS, thoroughCheck } = require('../../src/services/review/rev
 
 const {
   REVIEW, LABELS, NONE_MARKERS, SEVERITY_WORDS,
-  buildReviewTask, renderReviewRequest, selectReviewLines, planBatches, planReview,
+  buildReviewTask, renderReviewRequest, selectReviewLines, planBatches, planReview, answerRoom,
   parseFindings, judgeBatch, anchorQuote, anchorFindings,
   contextSources, ledgerSources, ledgerReference, hasBackground, deniesItself, confirmTask, confirmRules, confirms, parseVerdicts, nameEntries, resolveSource, anchorReference,
   fixChanges, runReview
@@ -3355,6 +3355,37 @@ describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
     expect(sent.system).toContain('<jatkuvuuskirja> on kirjailijan vahvistamia kirjauksia');
   });
 
+  // The owner, 30 Nov 2026: Tarkista perusteellisesti has no answer limit of its own (it was about 14 000 tokens): its
+  // answer may use all the room the model's window leaves beside its prompt
+  test('Tarkista perusteellisesti: no answer limit of its own, all the room the window leaves beside the prompt', async () => {
+    // A builder whose room for the prompt is the window less the answer (as aiClient.budgetFor counts it)
+    const WINDOW_ROOM = 29800;
+    const roomy = (task) => ({ budgetTokens: WINDOW_ROOM - task.answerTokens, charsPerToken: 3, totalTokens: 2500, parts: builtParts() });
+    const slow = fakeRequest([answer('EI HAVAINTOJA')]);
+    await startRun({ check: thoroughCheck(continuity), text: PALUU, build: fakeBuild(roomy), request: slow }).done;
+    // The window's room with nothing reserved (the open build asks for 1 token), less the batch's prompt
+    expect(slow.mock.calls[0][0].maxTokens).toBe(WINDOW_ROOM - 1 - 2500);
+    expect(slow.mock.calls[0][0].maxTokens).toBeGreaterThan(REVIEW.CONTINUITY_ANSWER_TOKENS + REVIEW.REASONING_TOKENS);
+
+    // The quick run keeps its limit
+    const quick = fakeRequest([answer('EI HAVAINTOJA')]);
+    await startRun({ check: continuity, text: PALUU, build: fakeBuild(roomy), request: quick }).done;
+    expect(quick.mock.calls[0][0].maxTokens).toBe(REVIEW.CONTINUITY_ANSWER_TOKENS + REVIEW.QUIET_REASONING_TOKENS);
+
+    // The plan reads the open room only for the thorough run, and only from a builder that reports one
+    const plan = (item, build) => planReview({ check: item, text: PALUU, range: null, note: '', deps, build });
+    expect(plan(thoroughCheck(continuity), fakeBuild(roomy)).openRoom).toBe(WINDOW_ROOM - 1);
+    expect(plan(continuity, fakeBuild(roomy)).openRoom).toBeUndefined();
+    expect(plan(thoroughCheck(continuity), fakeBuild({ parts: builtParts() })).openRoom).toBeUndefined();
+  });
+
+  test('answerRoom: the plan\'s answer, or the open room less the prompt, never less than the plan\'s', () => {
+    expect(answerRoom({ task: { answerTokens: 12000 } }, { totalTokens: 3000 })).toBe(12000);
+    expect(answerRoom({ task: { answerTokens: 12000 }, openRoom: 29799 }, { totalTokens: 3000 })).toBe(26799);
+    expect(answerRoom({ task: { answerTokens: 12000 }, openRoom: 14000 }, { totalTokens: 3000 })).toBe(12000);
+    expect(answerRoom({ task: { answerTokens: 12000 }, openRoom: 29799 }, {})).toBe(29799);
+  });
+
   test('the flag of the book decides the wording: without confirmed entries the rules do not speak of the ledger', async () => {
     const request = fakeRequest([answer('EI HAVAINTOJA')]);
     await startRun({ check: continuity, text: PALUU, build: fakeBuild({ parts: builtParts() }), request, ledger: false }).done;
@@ -3699,7 +3730,7 @@ describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
     const slow = await run('', { check: thoroughCheck(continuity), request: fakeRequest([empty]) }).done;
     expect(slow.outcome).toBe('failed');
     expect(slow.failed[0]).toMatchObject({ reason: 'reasoning-exhausted' });
-    expect(slow.message).toBe('Mallin päättely käytti koko vastausrajan, eikä vastausta tullut. Näin käy usein luvussa, jossa ristiriitoja ei ole: tavallinen Tarkista vastaa silloin nopeasti.');
+    expect(slow.message).toBe('Mallin päättely täytti koko mallin ikkunan, eikä vastausta tullut. Näin käy usein luvussa, jossa ristiriitoja ei ole: tavallinen Tarkista vastaa silloin nopeasti.');
     // The quick run and the other checks keep the general sentence
     const quick = await run('', { request: fakeRequest([empty]) }).done;
     expect(quick.message).toBe('Mallin päättely käytti koko vastausrajan. Suurenna mallin päättelyvaraa tietopaneelin Tekoäly-välilehdellä.');

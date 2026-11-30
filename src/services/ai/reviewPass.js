@@ -385,6 +385,24 @@ function measureOf(built) {
  *   the builder reports no budget): the run hands it back to the builder with every batch, so a batch that
  *   was cut to fit still fits at its turn (the client's own measurement moves with every answer).
  */
+// The answer tokens a request of Tarkista perusteellisesti is first built with to read the window's whole room (a
+// builder takes 0 as "not given"); see planReview
+const OPEN_ANSWER_TOKENS = 1;
+
+/**
+ * The visible answer and the reasoning a batch's request may use: the plan's (answer and reasoning reserve), or for
+ * Tarkista perusteellisesti all the room the model's window leaves beside the batch's prompt, never less than the
+ * plan's (the request layer adds the model's Päättelyvara, and main keeps every answer within the gateway's maximum).
+ * @param {{task: {answerTokens: number}, openRoom?: number}} plan @param {{totalTokens?: number}} built
+ * @returns {number}
+ */
+function answerRoom(plan, built) {
+  const planned = plan && plan.task ? plan.task.answerTokens : 0;
+  if (!plan || !Number.isFinite(plan.openRoom)) return planned;
+  const prompt = built && Number.isFinite(built.totalTokens) ? built.totalTokens : 0;
+  return Math.max(planned, Math.floor(plan.openRoom - prompt));
+}
+
 function planReview({ check, text, range = null, note = '', build, deps, noAIMessage, ledger, measure } = {}) {
   const view = plainView(text);
   const base = buildReviewTask({ check, note, ledger });
@@ -417,6 +435,16 @@ function planReview({ check, text, range = null, note = '', build, deps, noAIMes
   const reserve = reasoningReserve(probe, check);
   plan.task = { ...base, answerTokens: base.answerTokens + reserve };
   plan.measure = measureOf(probe) || measure || null;
+
+  // Tarkista perusteellisesti has no answer limit of its own (the owner, 30 Nov 2026: the limit of about 14 000 tokens
+  // removed): its answer may use all of the model's window that its prompt leaves. The room a prompt has when the answer
+  // reserves nothing is read here; each batch's request takes that room less the batch's own prompt (answerRoom). The
+  // batches are planned as before, so that a batch still fits beside a long reasoning
+  if (isThorough(check)) {
+    const openTask = { ...base, payload: '', answerTokens: OPEN_ANSWER_TOKENS };
+    const open = (plan.measure ? build(openTask, plan.measure) : build(openTask)) || {};
+    if (Number.isFinite(open.budgetTokens) && open.budgetTokens > 0) plan.openRoom = open.budgetTokens;
+  }
 
   const hasBudget = Number.isFinite(probe.budgetTokens) && probe.budgetTokens > 0
     && Number.isFinite(probe.charsPerToken) && probe.charsPerToken > 0;
@@ -1248,7 +1276,8 @@ function fixChanges(raw, finding, deps) {
 // ---------------------------------------------------------------------------
 
 // Tarkista perusteellisesti ended at its limit without a word
-const THOROUGH_NO_ANSWER = 'Mallin päättely käytti koko vastausrajan, eikä vastausta tullut. Näin käy usein luvussa, jossa ristiriitoja ei ole: tavallinen Tarkista vastaa silloin nopeasti.';
+// It has no answer limit of its own (the owner, 30 Nov 2026): what ran out is the room the model's window left
+const THOROUGH_NO_ANSWER = 'Mallin päättely täytti koko mallin ikkunan, eikä vastausta tullut. Näin käy usein luvussa, jossa ristiriitoja ei ole: tavallinen Tarkista vastaa silloin nopeasti.';
 const OVER_BUDGET_MESSAGE = 'Teksti ei mahdu mallin ikkunaan. Pienennä kontekstia tai suurenna mallin ikkunaa tietopaneelin Tekoäly-välilehdellä.';
 const UNEXPECTED_MESSAGE = 'Tarkistuspyyntö epäonnistui odottamatta.';
 
@@ -1743,7 +1772,7 @@ function runReview(params) {
     active = request({
       system: built.system,
       messages: built.messages,
-      maxTokens: plan.task.answerTokens,
+      maxTokens: answerRoom(plan, built),
       // Without reasoning, as the model trial ran it (P0: thinking disabled, temperature 0)
       ...(quiet ? { thinking: 'off', temperature: 0 } : {}),
       // The quick Jatkuvuus run reads no more than the rows its cards can show: the answer stops after the twelfth whole
@@ -1991,6 +2020,7 @@ module.exports = {
   selectReviewLines,
   planBatches,
   planReview,
+  answerRoom,
   parseFindings,
   answerRowsEnd,
   countsAsCard,

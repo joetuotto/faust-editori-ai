@@ -3448,7 +3448,7 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     h.render();
     expect(h.ai.request).toHaveBeenCalledTimes(1);
     expect(summary).toMatchObject({ outcome: 'failed', thorough: true, reasons: ['reasoning-exhausted'] });
-    expect(summary.message).toBe('Mallin päättely käytti koko vastausrajan, eikä vastausta tullut. Näin käy usein luvussa, jossa ristiriitoja ei ole: tavallinen Tarkista vastaa silloin nopeasti.');
+    expect(summary.message).toBe('Mallin päättely täytti koko mallin ikkunan, eikä vastausta tullut. Näin käy usein luvussa, jossa ristiriitoja ei ole: tavallinen Tarkista vastaa silloin nopeasti.');
     expect(h.view().lastRun).toMatchObject({ kind: 'error', outcome: 'failed' });
     expect(h.view().lastRun.lines[1]).toBe(summary.message);
   });
