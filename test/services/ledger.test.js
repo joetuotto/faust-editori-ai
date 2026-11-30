@@ -822,7 +822,9 @@ describe('addProposals: a run\'s drafts into the chapter\'s list', () => {
       draft('fact', 'Marketta Lind', AGE, 'Marketta on 71-vuotias.')
     ];
     const result = addProposals(chapterOf([]), both, META);
-    expect(result).toMatchObject({ added: 3, skipped: 1 });
+    // The same thing twice in one run is a repeat, not an entry the list already had (fix round 1 of the P11
+    // follow-up 2, review C-03)
+    expect(result).toMatchObject({ added: 3, skipped: 0, repeated: 1 });
     expect(result.ledger.map(entry => entry.kind)).toEqual(['fact', 'time', 'fact']);
   });
 
@@ -869,7 +871,7 @@ describe('addProposals: a run\'s drafts into the chapter\'s list', () => {
       draft('fact', 'Marketta', AGE, 'Marketta on 71-vuotias.')
     ];
     const result = addProposals(chapterOf([]), both, META);
-    expect(result).toMatchObject({ added: 2, skipped: 1 });
+    expect(result).toMatchObject({ added: 2, skipped: 0, repeated: 1 });
     expect(result.ledger.map(entry => entry.kind)).toEqual(['state', 'fact']);
   });
 
@@ -1222,7 +1224,8 @@ function book() {
 describe('the lists of the panel', () => {
   test('the chapters are numbered in reading order, under a part too; a part without text is not a chapter', () => {
     const rows = numberedChapters(book());
-    expect(rows.map(row => [row.id, row.number])).toEqual([['ch-1', 1], ['ch-2', 2], ['ch-salainen', 3], ['ch-3', 4], ['ch-4', 5]]);
+    // A chapter under a part is numbered after the part (1.1: ruling 4.1 of amendment A13, the P11 follow-up 2)
+    expect(rows.map(row => [row.id, row.number])).toEqual([['ch-1', '1.1'], ['ch-2', 2], ['ch-salainen', 3], ['ch-3', 4], ['ch-4', 5]]);
     expect(chapterLabel(rows[1])).toBe('Luku 2: Kirjasto');
     expect(chapterLabel(rows[4])).toBe('Luku 5');
     expect(numberedChapters({})).toEqual([]);
@@ -1246,7 +1249,7 @@ describe('the lists of the panel', () => {
   test('Koko kirja: every chapter that has entries, in reading order', () => {
     const rows = bookLedger(book());
     expect(rows.map(row => [row.label, row.entries.length])).toEqual([
-      ['Luku 1: Avain', 5], ['Luku 2: Kirjasto', 3], ['Luku 3: Päiväkirja', 2], ['Luku 4: Varissaari', 2]
+      ['Luku 1.1: Avain', 5], ['Luku 2: Kirjasto', 3], ['Luku 3: Päiväkirja', 2], ['Luku 4: Varissaari', 2]
     ]);
     expect(bookLedger(book(), { rejected: true })[0].entries).toHaveLength(6);
     expect(bookLedger({ structure: [{ id: 'x', title: 'Vanha luku', content: 'Teksti.' }] })).toEqual([]);
@@ -1254,7 +1257,7 @@ describe('the lists of the panel', () => {
 
   test('Avoimet lupaukset: every confirmed promise that is not marked Lunastettu, with its chapter', () => {
     const open = openPromises(book());
-    expect(open.map(row => [row.entry.id, row.label])).toEqual([['a-promise', 'Luku 1: Avain'], ['s-promise', 'Luku 3: Päiväkirja']]);
+    expect(open.map(row => [row.entry.id, row.label])).toEqual([['a-promise', 'Luku 1.1: Avain'], ['s-promise', 'Luku 3: Päiväkirja']]);
     expect(openPromises(book(), { newestFirst: true }).map(row => row.entry.id)).toEqual(['s-promise', 'a-promise']);
     expect(openPromises(book(), { newestFirst: true, limit: 1 }).map(row => row.entry.id)).toEqual(['s-promise']);
     // What goes into a request never comes from a chapter marked Ei tekoälylle
@@ -1299,7 +1302,7 @@ describe('what a model is told (for stage P5)', () => {
   test('stateBefore: the latest confirmed Tila and Fakta of the named subjects in earlier chapters, three per subject at most', () => {
     const rows = stateBefore(book(), 'ch-4', ['cx-marketta', 'cx-anna']);
     // Newest first; the protected chapter's entry, the proposal and the rejected one are not there
-    expect(rows.map(row => [row.entry.id, row.number])).toEqual([['b-age', 2], ['a-eyes', 1], ['a-age', 1]]);
+    expect(rows.map(row => [row.entry.id, row.number])).toEqual([['b-age', 2], ['a-eyes', '1.1'], ['a-age', '1.1']]);
     expect(stateBefore(book(), 'ch-2', new Set(['cx-marketta'])).map(row => row.entry.id)).toEqual(['a-eyes', 'a-age']);
     expect(stateBefore(book(), 'ch-1', ['cx-marketta'])).toEqual([]);
     expect(stateBefore(book(), 'ei-ole', ['cx-marketta'])).toEqual([]);
@@ -1312,7 +1315,7 @@ describe('what a model is told (for stage P5)', () => {
   test('stateBefore: a subject without a Tarinakansio link is taken by its name in the working text, three at most', () => {
     const text = 'Torstai-iltana Marketta odotti. Tiiran moottori sammui.';
     expect(stateBefore(book(), 'ch-4', ['cx-marketta'], { text }).map(row => [row.entry.id, row.number]))
-      .toEqual([['c-boat', 4], ['a-eyes', 1], ['a-age', 1]]);
+      .toEqual([['c-boat', 4], ['a-eyes', '1.1'], ['a-age', '1.1']]);
     // Not named in the text, or no text given: only the linked subjects, as before
     expect(stateBefore(book(), 'ch-4', ['cx-marketta'], { text: 'Marketta odotti.' }).map(row => row.entry.id)).toEqual(['a-eyes', 'a-age']);
     expect(stateBefore(book(), 'ch-4', [], { text }).map(row => row.entry.id)).toEqual(['c-boat']);
@@ -1374,11 +1377,11 @@ describe('what a model is told (for stage P5)', () => {
       // Nothing of the text names Anna, Pekka or the boat: they are given all the same
       const picked = selectForReview(book(), 'ch-4', ['cx-marketta']);
       expect(picked.items.map(item => [item.key, item.entry.id, item.number])).toEqual([
-        ['K1', 'a-time', 1], ['K2', 'a-age', 1], ['K3', 'a-eyes', 1], ['K4', 'a-promise', 1],
+        ['K1', 'a-time', '1.1'], ['K2', 'a-age', '1.1'], ['K3', 'a-eyes', '1.1'], ['K4', 'a-promise', '1.1'],
         ['K5', 'b-time', 2], ['K6', 'b-age', 2], ['K7', 'b-promise', 2], ['K8', 'c-boat', 4]
       ]);
       expect(picked).toMatchObject({ dropped: 0, total: 8, leftOut: 0, whole: true });
-      expect(picked.items[1].line).toBe(`K2 | Luku 1 | Fakta | Marketta Lind | Marketta Lind: a-age. | ”${AGE}”`);
+      expect(picked.items[1].line).toBe(`K2 | Luku 1.1 | Fakta | Marketta Lind | Marketta Lind: a-age. | ”${AGE}”`);
       expect(picked.items[4]).toMatchObject({ chapterId: 'ch-2', title: 'Kirjasto' });
       // Nothing of the protected chapter, of a proposal, of a rejected entry or of a later chapter
       expect(picked.items.some(item => ['s-state', 's-promise', 'a-proposed', 'a-rejected', 'c-eyes'].includes(item.entry.id))).toBe(false);

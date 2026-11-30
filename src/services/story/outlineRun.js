@@ -94,7 +94,15 @@ function createOutlineRun(deps) {
     if (!chapter) return { ok: false, code: 'no-chapter' };
     if (chapter.noAI === true) return { ok: false, code: 'noAI' };
     const beats = normalizeBeats(chapter.beats);
-    if (beats.length === 0) return { ok: false, code: 'no-beats' };
+    if (beats.length === 0) {
+      // An outline emptied while its bar was open: the bar goes, and the command opens the Runko editor with the hint
+      // (review C-14 of stage P8: the bar read `runko kirjoitettu`)
+      if (run && run.chapterId === chapterId) {
+        run = null;
+        changed();
+      }
+      return { ok: false, code: 'no-beats' };
+    }
     if (!nextBeat(beats)) return { ok: false, code: 'all-done' };
     if (!run || run.chapterId !== chapterId) {
       run = { chapterId, place, last: null };
@@ -130,6 +138,8 @@ function createOutlineRun(deps) {
     const chapter = findChapter(chapterId);
     if (!chapter) return { ok: false, code: 'no-chapter' };
     if (chapter.noAI === true) return { ok: false, code: 'noAI' };
+    // No outline at all is not an outline written to its end (review C-14 of stage P8)
+    if (normalizeBeats(chapter.beats).length === 0) return { ok: false, code: 'no-beats' };
     const beat = nextBeat(chapter.beats);
     if (!beat) return { ok: false, code: 'all-done' };
 
@@ -221,7 +231,7 @@ function createOutlineRun(deps) {
    * What the bar shows for the open chapter, or null when no run belongs to it.
    * @param {{chapterId: string|null, info?: object|null, aiOff?: boolean, held?: string|null, noAIMessage?: string,
    *   aiOffMessage?: string}} input  held: why Magnum Opus waits now (waitReason), or null
-   * @returns {null | {chapterId, place, phase: 'starting'|'writing'|'pending'|'idle'|'other-draft'|'done',
+   * @returns {null | {chapterId, place, phase: 'starting'|'writing'|'pending'|'idle'|'other-draft'|'done'|'empty',
    *   title: string, step: null|{number: number, total: number, text: string}, note: string|null,
    *   primary: null|{label: string, disabled: boolean, title: string|undefined}, showPlace: boolean}}
    */
@@ -251,6 +261,10 @@ function createOutlineRun(deps) {
 
     const last = run.last;
     const lastNumber = last ? (beatPosition(beats, last.beatId) || { index: -1 }).index + 1 : 0;
+    // The outline was emptied while the bar is open: it says so, not that the outline is written (review C-14 of P8)
+    if (beats.length === 0) {
+      return { ...base, phase: 'empty', title: OUTLINE_RUN_TEXT.title, step: null, note: OUTLINE_RUN_TEXT.noBeats };
+    }
     if (!next) {
       return { ...base, phase: 'done', title: `${OUTLINE_RUN_TEXT.title} · ${OUTLINE_RUN_TEXT.allDoneTitle}`, step: null, note: OUTLINE_RUN_TEXT.allDone };
     }

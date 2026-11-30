@@ -283,7 +283,9 @@ describe('session store', () => {
   });
 
   // A draft being written when its chapter is left (stage I-09 review)
-  const leaveWhileStreaming = (text, { attempts = [], deps } = {}) => {
+  // `to`: the chapter open when the editor goes (the app binds it before the old editor unmounts); 'luku-1' itself is
+  // Korttinäkymä opened over the same chapter
+  const leaveWhileStreaming = (text, { attempts = [], deps, to = 'luku-2' } = {}) => {
     const harness = setup({ deps });
     const first = harness.open('luku-1');
     let state = M.reduce(first.state(), { type: 'blockStart', id: 'b1', pos: 22, meta: META, docText: SAMPLE });
@@ -295,6 +297,8 @@ describe('session store', () => {
     if (text) state = M.reduce(state, { type: 'blockAppend', id: 'b1', text });
     harness.controller.editorProps('luku-1').onSuggestionsChange(M.snapshot(state), state.event);
     harness.streamingTotal = harness.controller.pendingTotal();
+    harness.env.activeChapterId = to;
+    harness.controller.bind(harness.env);
     harness.controller.editorProps('luku-1').onSuggestionsChange(M.snapshot(state), { type: 'unmount', docText: SAMPLE, state });
     harness.env.editor = null;
     harness.stored = () => {
@@ -307,14 +311,22 @@ describe('session store', () => {
   test('a block left mid-stream by a chapter switch keeps the text up to the last full sentence with the stop note', () => {
     const { controller, stored } = leaveWhileStreaming('Sumu nousi. Sitten');
     expect(controller.pendingTotal()).toBe(1);
+    // The note says why it stopped: the author pressed nothing (the P11 follow-up 2, review A-08 of stage P8)
     expect(stored()).toMatchObject({
       id: 'b1', status: 'stopped', text: 'Sumu nousi.', state: 'pending',
-      note: 'Pysäytetty. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.'
+      note: 'Pysäytetty, koska avasit toisen luvun. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.'
     });
 
     // The stored text is in the manuscript's typography, as a stop in the editor gives it
     const typed = leaveWhileStreaming('Hän sanoi: "Tule." Sitten hän').stored();
     expect(typed.text).toBe('Hän sanoi: ”Tule.”');
+  });
+
+  test('fix round 1 (C-04): the editor gone with the chapter still open (Korttinäkymä) gives the plain stop note', () => {
+    const { stored } = leaveWhileStreaming('Sumu nousi. Sitten', { to: 'luku-1' });
+    expect(stored()).toMatchObject({
+      status: 'stopped', text: 'Sumu nousi.', note: 'Pysäytetty. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.'
+    });
   });
 
   test('a block left before its first full sentence is dropped, and only that attempt when earlier ones exist', () => {

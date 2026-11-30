@@ -34,8 +34,10 @@ const TEXT = {
       `Käsikirjoituksen tekstiä ${one ? 'se ei ole muuttanut' : 'ne eivät ole muuttaneet'}.`;
   },
   pasteLabel: 'Liitä muokkauksina',
-  // The stop note of the insert block (contracts 8.6), also when leaving the chapter stops it
-  stoppedNote: 'Pysäytetty. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.'
+  // The stop note of the insert block (contracts 8.6)
+  stoppedNote: 'Pysäytetty. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.',
+  // Leaving the chapter stopped it: the note says so, since the author pressed nothing (review A-08 of stage P8)
+  leftNote: 'Pysäytetty, koska avasit toisen luvun. Teksti on leikattu viimeiseen kokonaiseen virkkeeseen.'
 };
 
 /**
@@ -339,8 +341,12 @@ function createSuggestionController(deps = {}) {
     const shown = block && block.attempts[block.attempt];
     if (block && block.state === 'pending' && shown && shown.status === 'streaming') {
       const kept = stopText(shown.text);
+      // The note gives the chapter switch as the reason only when another chapter is open now: the editor also goes
+      // when Korttinäkymä opens over the same chapter (fix round 1 of the P11 follow-up 2, review C-04). The app binds
+      // the new chapter before the old editor unmounts
+      const switched = env.activeChapterId != null && env.activeChapterId !== chapterId;
       state = model.reduce(state, {
-        type: 'blockFinish', id: block.id, status: 'stopped', text: kept, note: kept ? TEXT.stoppedNote : null
+        type: 'blockFinish', id: block.id, status: 'stopped', text: kept, note: kept ? (switched ? TEXT.leftNote : TEXT.stoppedNote) : null
       });
       const left = state.block && state.block.id === block.id ? state.block : null;
       if (left && left.attempts.length === block.attempts.length) awaitingLog.set(block.id, block.attempt);

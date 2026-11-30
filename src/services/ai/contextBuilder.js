@@ -21,7 +21,7 @@ const { parseTerm, parseTermList, todoRanges } = require('../../editor/termMatch
 const { formatCount } = require('../format.fi.js');
 // Which summary field is read is decided in one place, chapterSummary.js; readSummary is still exported here
 const { readSummary } = require('../project/chapterSummary.js');
-const { summaryState, flatChapters } = require('../project/chapterTimes.js');
+const { summaryState, flatChapters, chapterNumbers } = require('../project/chapterTimes.js');
 // The ledger is read for a request only through its own selectors: they leave out the chapters marked "Ei tekoälylle"
 const { LEDGER, stateBefore, openPromises, selectForReview, formatEntryLine, entryName } = require('../story/ledger.js');
 
@@ -385,7 +385,7 @@ function headLines(text, maxChars) {
 // A summary as one line without notes
 const summaryLine = (chapter) => stripTodos(readSummary(chapter)).replace(/\s*\n\s*/g, ' ').trim();
 
-// Chapter numbers as ranges: 1–3, 5–7
+// Chapter numbers as ranges: 1–3, 5–7; a nested chapter by itself: 1–2, 2.1, 3
 function numberRanges(numbers) {
   const ranges = [];
   let first = null;
@@ -394,7 +394,8 @@ function numberRanges(numbers) {
     if (first !== null) ranges.push(first === previous ? String(first) : `${first}–${previous}`);
   };
   for (const number of numbers) {
-    if (first !== null && number === previous + 1) {
+    // A chapter under another (2.1) stands alone: only whole numbers make a run
+    if (first !== null && Number.isInteger(number) && Number.isInteger(previous) && number === previous + 1) {
       previous = number;
       continue;
     }
@@ -659,8 +660,9 @@ function buildContext({
   }
 
   if (wanted.has('summaries') && limits.summaries > 0) {
-    // The chapters before this one; for the assistant (summariesAll) every other chapter. Numbered in reading order.
-    const numbers = new Map(items.filter(isChapter).map((item, index) => [item, index + 1]));
+    // The chapters before this one; for the assistant (summariesAll) every other chapter. Numbered in reading order,
+    // a chapter under another as 2.1 (chapterNumbers; a book without nested chapters 1, 2, 3 as before)
+    const numbers = new Map(chapterNumbers(project.structure).map(row => [row.chapter, row.number]));
     const earlier = [];
     for (const item of items) {
       if (item === chapter) {

@@ -346,9 +346,10 @@ describe('when the tools go', () => {
   test('the rule lines: what the tools are for, the chapters (a protected one by its number only), and the rule of proposing', () => {
     const rows = chapterRows(book());
     expect(rows.map(row => [row.number, row.title, row.blocked])).toEqual([
-      [1, 'Avain', false], [2, 'Kirjasto', false], [3, 'Kirjaston kellari', false], [4, 'Varissaari', true], [5, 'Torstai-ilta', false]
+      // Kirjaston kellari stands under Kirjasto: 2.1 (ruling 4.1 of amendment A13, the P11 follow-up 2)
+      [1, 'Avain', false], [2, 'Kirjasto', false], ['2.1', 'Kirjaston kellari', false], [3, 'Varissaari', true], [4, 'Torstai-ilta', false]
     ]);
-    expect(chapterListLine(rows)).toBe('Kirjan luvut: 1 ”Avain”, 2 ”Kirjasto”, 3 ”Kirjaston kellari”, 4 (Ei tekoälylle), 5 ”Torstai-ilta”.');
+    expect(chapterListLine(rows)).toBe('Kirjan luvut: 1 ”Avain”, 2 ”Kirjasto”, 2.1 ”Kirjaston kellari”, 3 (Ei tekoälylle), 4 ”Torstai-ilta”.');
     const lines = toolRules(book(), { write: true });
     expect(lines).toEqual([TOOL_RULES.material, TOOL_RULES.read, TOOL_RULES.chapters(chapterListLine(rows)), TOOL_RULES.write]);
     expect(lines.join('\n')).not.toContain('Varissaari');
@@ -404,7 +405,7 @@ describe('when the tools go', () => {
     const tooled = prepareRequest({ ...common, tools: { rules: lines, reserve: 30000 } });
     expect(seen[2].overheadChars).toBe(seen[0].overheadChars + 30000);
     expect(tooled.request.system).toContain(TOOL_RULES.read);
-    expect(tooled.request.system).toContain('4 (Ei tekoälylle)');
+    expect(tooled.request.system).toContain('3 (Ei tekoälylle)');
   });
 });
 
@@ -419,7 +420,7 @@ describe('lue_luku', () => {
     expect(two).toMatchObject({ read: 'luku 2', kind: 'read', cut: false });
     expect((await run('lue_luku', { luku: 'luku 2' })).read).toBe('luku 2');
     expect((await run('lue_luku', { luku: '”Kirjasto”' })).read).toBe('luku 2');
-    expect((await run('lue_luku', { luku: 3 })).content).toContain(KELLARI);
+    expect((await run('lue_luku', { luku: '2.1' })).content).toContain(KELLARI);
     const one = await run('lue_luku', { luku: 1 });
     expect(one.content).toContain('– Sinä olet myöhässä, hän sanoi.');
     expect(one.content).not.toContain('TODO');
@@ -432,14 +433,14 @@ describe('lue_luku', () => {
   });
 
   test('a long chapter is cut at a line end with the place to go on from; the result never exceeds the limit', async () => {
-    const result = await run('lue_luku', { luku: 5 });
+    const result = await run('lue_luku', { luku: 4 });
     expect(result.cut).toBe(true);
     expect(result.content.length).toBeLessThanOrEqual(ASSISTANT_TOOLS.RESULT_MAX_CHARS);
     const shown = Number(/tässä merkit 0–(\d+)/.exec(result.content)[1]);
     expect(TORSTAI[shown]).toBe('\n');
-    expect(result.content).toContain(RESULT_TEXT.chapterCut(5, shown, TORSTAI.length));
+    expect(result.content).toContain(RESULT_TEXT.chapterCut(4, shown, TORSTAI.length));
     // A smaller room cuts sooner
-    const small = await run('lue_luku', { luku: 5 }, { room: 1500 });
+    const small = await run('lue_luku', { luku: 4 }, { room: 1500 });
     expect(small.content.length).toBeLessThanOrEqual(1500);
   });
 
@@ -469,7 +470,7 @@ describe('lue_kohde', () => {
     const result = await run('lue_kohde', { luku: 2, alku: 12, loppu: 80 });
     expect(result.content).toBe(`${RESULT_TEXT.spanHead(2, 'Kirjasto', 12, 80, KIRJASTO.length)}\n${KIRJASTO.slice(12, 80)}`);
     expect(result.read).toBe('luku 2, merkit 12–80');
-    const long = await run('lue_kohde', { luku: 5, alku: '100' });
+    const long = await run('lue_kohde', { luku: 4, alku: '100' });
     expect(long.content).toContain(`merkit 100–${100 + ASSISTANT_TOOLS.SPAN_CHARS}`);
     expect((await run('lue_kohde', { luku: 2, alku: 99999 })).content).toBe(RESULT_TEXT.spanPastEnd(2, KIRJASTO.length));
   });
@@ -572,10 +573,10 @@ describe('hae_kasikirjoituksesta', () => {
     const result = await runTool('hae_kasikirjoituksesta', { haku: 'keittiön, pöydällä' }, { project, lemmaTable: near });
     expect(result.content.split('\n')).toEqual([
       RESULT_TEXT.nearNone('keittiön, pöydällä', true),
-      // Torstai-ilta (luku 5) has keittiön 80 times, never near a pöytä in the table's forms (pöydän is not in it)
-      'Sanat erikseen: ”keittiön” 81 osumaa (luvut 1, 5); ”pöydällä” 1 osuma (luku 1).',
+      // Torstai-ilta (luku 4) has keittiön 80 times, never near a pöytä in the table's forms (pöydän is not in it)
+      'Sanat erikseen: ”keittiön” 81 osumaa (luvut 1, 4); ”pöydällä” 1 osuma (luku 1).',
       RESULT_TEXT.nearRetry,
-      RESULT_TEXT.skipped([4])
+      RESULT_TEXT.skipped([3])
     ]);
     const none = await runTool('hae_kasikirjoituksesta', { haku: 'kärpässieni pöydällä' }, { project, lemmaTable: near });
     expect(none.content).toContain('Sanat erikseen: ”kärpässieni” ei osumia; ”pöydällä” 1 osuma (luku 1).');
@@ -586,7 +587,7 @@ describe('hae_kasikirjoituksesta', () => {
     const project = book();
     project.structure[1].children[0].content = 'Kellarissa Marketta laski avaimen vahakankaalle ja sammutti valon.';
     const found = await runTool('hae_kasikirjoituksesta', { haku: 'avain vahakangas' }, { project, lemmaTable: near });
-    expect(found.content).toMatch(/^- luku 3 ”Kirjaston kellari”, merkki \d+: ….*avaimen vahakankaalle/m);
+    expect(found.content).toMatch(/^- luku 2.1 ”Kirjaston kellari”, merkki \d+: ….*avaimen vahakankaalle/m);
   });
 
   test('several words: a protected chapter is skipped, a note is no hit, a quoted phrase is the exact phrase only', async () => {
@@ -594,7 +595,7 @@ describe('hae_kasikirjoituksesta', () => {
     project.structure[0].content = 'Keittiössä tuoksui kardemumma. [TODO: pöydällä kuppi]\n\nMarketta laski avaimen vahakankaalle.';
     const result = await runTool('hae_kasikirjoituksesta', { haku: 'keittiö pöytä' }, { project, lemmaTable: near });
     expect(result.content).toContain(RESULT_TEXT.nearNone('keittiö pöytä', true));
-    expect(result.content).toContain(RESULT_TEXT.skipped([4]));
+    expect(result.content).toContain(RESULT_TEXT.skipped([3]));
     const found = await runTool('hae_kasikirjoituksesta', { haku: 'Marketta vahakangas avain' }, { project, lemmaTable: near });
     expect(found.content).toMatch(/: 1 kohta 1 luvussa, lähimmät ensin\.$/m);
     // In quotation marks: the phrase as written (no passage of separate words), named exact and shown with one pair of
@@ -668,7 +669,7 @@ describe('lue_kirjaukset', () => {
     expect(result.content).not.toContain('Ehdotettu: Anna pelkää vettä.');
     expect(result.content).not.toContain('Hylätty: Anna on Tampereelta.');
     expect(result.read).toBe('kirjaukset: luku 2');
-    expect((await run('lue_kirjaukset', { luku: 5 })).content).toBe(RESULT_TEXT.ledgerChapterNone(5));
+    expect((await run('lue_kirjaukset', { luku: 4 })).content).toBe(RESULT_TEXT.ledgerChapterNone(4));
   });
 
   test('by a name: through Tarinakansio\'s link and alias, the subject as written and the sentence', async () => {
@@ -770,13 +771,13 @@ describe('a request for text reads up to the chapter it is asked in', () => {
   });
 
   test('lue_luku, lue_kohde and lue_kirjaukset of a later chapter answer a short refusal; the open one and earlier ones read', async () => {
-    for (const [name, input] of [['lue_luku', { luku: 3 }], ['lue_kohde', { luku: 5, alku: 0 }], ['lue_kirjaukset', { luku: 5 }], ['lue_luku', { luku: 'Torstai-ilta' }]]) {
+    for (const [name, input] of [['lue_luku', { luku: '2.1' }], ['lue_kohde', { luku: 4, alku: 0 }], ['lue_kirjaukset', { luku: 4 }], ['lue_luku', { luku: 'Torstai-ilta' }]]) {
       const result = await run(name, input, { upTo });
       expect(result.kind).toBe('refused');
-      expect(result.content).toMatch(/^Luku [35] on avoimen luvun \(luku 2\) jälkeen\. Tekstipyynnössä voi lukea vain avoimen luvun ja sitä edeltävät luvut/);
+      expect(result.content).toMatch(/^Luku (?:2\.1|4) on avoimen luvun \(luku 2\) jälkeen\. Tekstipyynnössä voi lukea vain avoimen luvun ja sitä edeltävät luvut/);
       expect(result.content).not.toMatch(/Kellarissa|Torstai-iltana Marketta/);
     }
-    expect(await run('lue_luku', { luku: 5 }, { upTo })).toMatchObject({ read: null, tried: 'luku 5 (avoimen luvun jälkeen)' });
+    expect(await run('lue_luku', { luku: 4 }, { upTo })).toMatchObject({ read: null, tried: 'luku 4 (avoimen luvun jälkeen)' });
     expect((await run('lue_luku', { luku: 2 }, { upTo })).kind).toBe('read');
     expect((await run('lue_luku', { luku: 1 }, { upTo })).kind).toBe('read');
     // A chapter that is not there lists only the chapters the request may read
@@ -786,10 +787,10 @@ describe('a request for text reads up to the chapter it is asked in', () => {
   test('a search leaves out the later chapters and says so; a name in the ledger finds no later entry', async () => {
     const search = await run('hae_kasikirjoituksesta', { haku: 'Anna' }, { upTo });
     expect(search.content).toContain('Luku 2 ”Kirjasto”');
-    expect(search.content).not.toMatch(/Luku 3|Luku 5|Kellari/);
+    expect(search.content).not.toMatch(/Luku 2\.1|Luku 4|Kellari/);
     expect(search.content).toContain(RESULT_TEXT.skippedLater(2));
     // Chapter 4 is after the open one: it is not named, not even by its number
-    expect(search.content).not.toContain(RESULT_TEXT.skipped([4]));
+    expect(search.content).not.toContain(RESULT_TEXT.skipped([3]));
     const project = book();
     project.structure[3].ledger = [entry('e9', { text: 'Anna muutti Lehtolaan.', quote: '' })];
     const names = await runTool('lue_kirjaukset', { nimi: 'Anna' }, { project, upTo });
@@ -800,8 +801,8 @@ describe('a request for text reads up to the chapter it is asked in', () => {
 
   test('ehdota_muutos in a later chapter is refused before anything else', async () => {
     const suggest = jest.fn(() => ({ ok: true, count: 1 }));
-    const result = await run('ehdota_muutos', { luku: 5, lainaus: 'Terveyskeskuksessa ranne kuvattiin', uusi_teksti: 'x' }, { upTo, openChapterId: 'ch-torstai', suggest });
-    expect(result.content).toBe(RESULT_TEXT.laterChapter(5, 2));
+    const result = await run('ehdota_muutos', { luku: 4, lainaus: 'Terveyskeskuksessa ranne kuvattiin', uusi_teksti: 'x' }, { upTo, openChapterId: 'ch-torstai', suggest });
+    expect(result.content).toBe(RESULT_TEXT.laterChapter(4, 2));
     expect(suggest).not.toHaveBeenCalled();
     const own = await run('ehdota_muutos', { luku: 2, lainaus: 'Viimeinen asiakas, vanha Hakalan emäntä', uusi_teksti: 'Viimeisenä lähti Hakalan emäntä' }, { upTo, openChapterId: 'ch-kirjasto', suggest });
     expect(own.kind).toBe('suggest');
@@ -814,16 +815,16 @@ describe('a request for text reads up to the chapter it is asked in', () => {
 
 describe('Ei tekoälylle: no result holds a protected chapter\'s text, summary, outline or entries', () => {
   const CALLS = [
-    ['lue_luku', { luku: 4 }], ['lue_luku', { luku: '4' }], ['lue_luku', { luku: 'Varissaari' }],
-    ['lue_kohde', { luku: 4, lainaus: 'Pekan ranne murtui' }], ['lue_kohde', { luku: 4, alku: 0, loppu: 400 }],
+    ['lue_luku', { luku: 3 }], ['lue_luku', { luku: '3' }], ['lue_luku', { luku: 'Varissaari' }],
+    ['lue_kohde', { luku: 3, lainaus: 'Pekan ranne murtui' }], ['lue_kohde', { luku: 3, alku: 0, loppu: 400 }],
     ['hae_kasikirjoituksesta', { haku: 'ranne' }], ['hae_kasikirjoituksesta', { haku: 'kivikossa' }], ['hae_kasikirjoituksesta', { haku: 'Tiiran' }],
     ['hae_kasikirjoituksesta', { haku: 'Kaksikymmentäkolme' }], ['hae_kasikirjoituksesta', { haku: 'kirjeet' }],
     // Several words near each other (the P10 follow-up): the passage of the protected chapter is never one
     ['hae_kasikirjoituksesta', { haku: 'ranne kivikossa' }], ['hae_kasikirjoituksesta', { haku: 'Kaksikymmentäkolme vuotta mökin' }],
     ['hae_kasikirjoituksesta', { haku: 'Anna Tiiran Kuurantaan' }], ['hae_kasikirjoituksesta', { haku: 'kirjeet arkussa' }],
-    ['lue_kirjaukset', { luku: 4 }], ['lue_kirjaukset', { nimi: 'Pekka' }], ['lue_kirjaukset', { nimi: 'ranne' }], ['lue_kirjaukset', { nimi: 'Varissaari' }],
-    ['ehdota_muutos', { luku: 4, lainaus: 'Pekan ranne murtui kivikossa', uusi_teksti: 'x' }],
-    ['lue_luku', { luku: 5 }], ['lue_kohde', { luku: 5, lainaus: 'Kaksikymmentäkolme vuotta sitten' }]
+    ['lue_kirjaukset', { luku: 3 }], ['lue_kirjaukset', { nimi: 'Pekka' }], ['lue_kirjaukset', { nimi: 'ranne' }], ['lue_kirjaukset', { nimi: 'Varissaari' }],
+    ['ehdota_muutos', { luku: 3, lainaus: 'Pekan ranne murtui kivikossa', uusi_teksti: 'x' }],
+    ['lue_luku', { luku: 4 }], ['lue_kohde', { luku: 4, lainaus: 'Kaksikymmentäkolme vuotta sitten' }]
   ];
 
   test.each(CALLS)('%s %j', async (name, input) => {
@@ -839,26 +840,26 @@ describe('Ei tekoälylle: no result holds a protected chapter\'s text, summary, 
   });
 
   test('a read of the chapter answers the short refusal the model can pass on, with its number only', async () => {
-    for (const [name, input] of [['lue_luku', { luku: 4 }], ['lue_kohde', { luku: 4, alku: 0 }], ['lue_kirjaukset', { luku: 4 }]]) {
+    for (const [name, input] of [['lue_luku', { luku: 3 }], ['lue_kohde', { luku: 3, alku: 0 }], ['lue_kirjaukset', { luku: 3 }]]) {
       const result = await run(name, input);
-      expect(result.content).toBe(RESULT_TEXT.protectedChapter(4));
+      expect(result.content).toBe(RESULT_TEXT.protectedChapter(3));
       expect(result.kind).toBe('refused');
       expect(result.content).not.toContain('Varissaari');
     }
-    expect(await run('lue_luku', { luku: 4 })).toMatchObject({ read: null, tried: 'luku 4 (Ei tekoälylle)' });
-    expect(await run('lue_kirjaukset', { luku: 4 })).toMatchObject({ read: null, tried: 'kirjaukset: luku 4 (Ei tekoälylle)' });
+    expect(await run('lue_luku', { luku: 3 })).toMatchObject({ read: null, tried: 'luku 3 (Ei tekoälylle)' });
+    expect(await run('lue_kirjaukset', { luku: 3 })).toMatchObject({ read: null, tried: 'kirjaukset: luku 3 (Ei tekoälylle)' });
   });
 
   test('a search skips the chapter and says it was not searched, without its title or a count', async () => {
     const result = await run('hae_kasikirjoituksesta', { haku: 'ranne' });
-    expect(result.content).toContain(RESULT_TEXT.skipped([4]));
-    expect(result.content).toContain('Luku 5 ”Torstai-ilta”');
-    expect(result.content).not.toContain('Luku 4');
+    expect(result.content).toContain(RESULT_TEXT.skipped([3]));
+    expect(result.content).toContain('Luku 4 ”Torstai-ilta”');
+    expect(result.content).not.toContain('Luku 3');
   });
 
   test('a line another chapter shares with the protected one is left out, and the rest of the chapter is read', async () => {
-    const result = await run('lue_luku', { luku: 5 }, { room: 6000 });
-    const tail = await run('lue_kohde', { luku: 5, lainaus: 'Terveyskeskuksessa ranne kuvattiin' });
+    const result = await run('lue_luku', { luku: 4 }, { room: 6000 });
+    const tail = await run('lue_kohde', { luku: 4, lainaus: 'Terveyskeskuksessa ranne kuvattiin' });
     expect(tail.content).toContain(RESULT_TEXT.withheldLine);
     expect(tail.content).toContain('Terveyskeskuksessa ranne kuvattiin ja todettiin nyrjähtäneeksi.');
     expect(tail.withheld).toBe(1);
@@ -923,14 +924,14 @@ describe('runToolLoop', () => {
   test('two rounds: the assistant turn goes back with its tool_use blocks only, the results in one user turn, and the reads with the next request', async () => {
     const s = scripted([
       answer({ stopReason: 'tool_use', toolUses: [use('chatcmpl-tool-1', 'hae_kasikirjoituksesta', { haku: 'työhanskat' })], sawThinking: true }),
-      answer({ stopReason: 'tool_use', text: 'Luen kohdan.', toolUses: [use('chatcmpl-tool-2', 'lue_kohde', { luku: 2, lainaus: 'Hän oli hukannut kesän aikana' }), use('chatcmpl-tool-3', 'lue_luku', { luku: 4 })] }),
+      answer({ stopReason: 'tool_use', text: 'Luen kohdan.', toolUses: [use('chatcmpl-tool-2', 'lue_kohde', { luku: 2, lainaus: 'Hän oli hukannut kesän aikana' }), use('chatcmpl-tool-3', 'lue_luku', { luku: 3 })] }),
       answer({ text: 'Kahdet työhanskat, vatupassin ja Annan sateenvarjon (luku 2).' })
     ]);
     const loop = await runToolLoop({ system: 'Ohje.', messages: FIRST, tools: TOOL_DEFINITIONS, send: s.send, run: s.run });
 
     expect(s.requests.map(item => item.info.reads)).toEqual([[], ['haku ”työhanskat”'], ['luku 2, kohta ”Hän oli hukannut kesän aikana”']]);
     // What a tool could not read goes as tried, never as read (review C-06)
-    expect(s.requests.map(item => item.info.tried)).toEqual([[], [], ['luku 4 (Ei tekoälylle)']]);
+    expect(s.requests.map(item => item.info.tried)).toEqual([[], [], ['luku 3 (Ei tekoälylle)']]);
     const third = s.requests[2].request.messages;
     expect(third).toHaveLength(5);
     expect(third[1]).toEqual({ role: 'assistant', content: [{ type: 'tool_use', id: 'chatcmpl-tool-1', name: 'hae_kasikirjoituksesta', input: { haku: 'työhanskat' } }] });
@@ -939,17 +940,17 @@ describe('runToolLoop', () => {
     expect(third[2].content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'chatcmpl-tool-1' });
     expect(third[3].content.map(block => block.type)).toEqual(['tool_use', 'tool_use']);
     expect(third[4].content.map(block => block.tool_use_id)).toEqual(['chatcmpl-tool-2', 'chatcmpl-tool-3']);
-    expect(third[4].content[1].content).toBe(RESULT_TEXT.protectedChapter(4));
+    expect(third[4].content[1].content).toBe(RESULT_TEXT.protectedChapter(3));
     // Never a thinking block, never the round's own text
     expect(JSON.stringify(third)).not.toMatch(/thinking|Luen kohdan/);
     expect(loop.text).toBe('Luen kohdan.\n\nKahdet työhanskat, vatupassin ja Annan sateenvarjon (luku 2).');
     expect(loop.reads).toHaveLength(2);
-    expect(loop.tried).toEqual(['luku 4 (Ei tekoälylle)']);
+    expect(loop.tried).toEqual(['luku 3 (Ei tekoälylle)']);
     expect(loop.rounds.map(round => round.reads.length)).toEqual([1, 1, 0]);
     expect(loop.rounds.map(round => round.calls)).toEqual([1, 2, 0]);
     expect(roundsText(loop.rounds).split('\n')).toEqual([
       expect.stringMatching(/^Kierros 1 \(1 s\): luki haku ”työhanskat”$/),
-      expect.stringMatching(/^Kierros 2 \(1 s\): luki luku 2, kohta ”Hän oli hukannut kesän aikana”, yritti lukea luku 4 \(Ei tekoälylle\)$/),
+      expect.stringMatching(/^Kierros 2 \(1 s\): luki luku 2, kohta ”Hän oli hukannut kesän aikana”, yritti lukea luku 3 \(Ei tekoälylle\)$/),
       expect.stringMatching(/^Kierros 3 \(1 s\): vastasi$/)
     ]);
     expect(loop.ms).toBe(3000);
@@ -1171,7 +1172,7 @@ describe('runToolLoop', () => {
     // Tekoäly pois before the third request: the same
     const off = scripted([
       answer({ stopReason: 'tool_use', toolUses: [use('a', 'lue_luku', { luku: 1 })] }),
-      answer({ stopReason: 'tool_use', toolUses: [use('b', 'lue_luku', { luku: 5 })] }),
+      answer({ stopReason: 'tool_use', toolUses: [use('b', 'lue_luku', { luku: 4 })] }),
       { ok: false, sent: false, stopReason: 'error', error: { code: 'ai_off', message: 'Tekoäly pois -asetus on päällä.' } }
     ]);
     const cut = await runToolLoop({ messages: FIRST, tools: TOOL_DEFINITIONS, send: off.send, run: off.run, room: 1e9 });
@@ -1200,13 +1201,13 @@ describe('runToolLoop', () => {
     // The wire guard refused the next request: the round that read says so, the refused one failed
     const g = scripted([
       answer({ stopReason: 'tool_use', toolUses: [use('a', 'lue_luku', { luku: 1 })] }),
-      answer({ stopReason: 'tool_use', toolUses: [use('b', 'lue_kirjaukset', { nimi: 'Anna' }), use('c', 'lue_luku', { luku: 4 })] }),
+      answer({ stopReason: 'tool_use', toolUses: [use('b', 'lue_kirjaukset', { nimi: 'Anna' }), use('c', 'lue_luku', { luku: 3 })] }),
       answer({ ok: false, sent: false, stopReason: 'error', error: { code: 'protected', message: 'Mitään ei lähetetty.' } })
     ]);
     const guarded = await runToolLoop({ messages: FIRST, tools: TOOL_DEFINITIONS, send: g.send, run: g.run });
     expect(roundsText(guarded.rounds).split('\n')).toEqual([
       'Kierros 1 (1 s): luki luku 1',
-      'Kierros 2 (1 s): pyysi lukemaan kirjaukset: ”Anna” · luku 4 (Ei tekoälylle), mutta tulosta ei lähetetty mallille',
+      'Kierros 2 (1 s): pyysi lukemaan kirjaukset: ”Anna” · luku 3 (Ei tekoälylle), mutta tulosta ei lähetetty mallille',
       'Kierros 3 (1 s): epäonnistui'
     ]);
     // A stop before the first tool ran; a call of a tool that read nothing (an unknown name) whose result went
@@ -1223,13 +1224,13 @@ describe('runToolLoop', () => {
   test('a request lost on the way (delivered: false: unreachable) takes its reads off again, as one refused before it left', async () => {
     const states = [];
     const s = scripted([
-      answer({ stopReason: 'tool_use', toolUses: [use('a', 'lue_luku', { luku: 1 }), use('b', 'lue_luku', { luku: 4 })] }),
+      answer({ stopReason: 'tool_use', toolUses: [use('a', 'lue_luku', { luku: 1 }), use('b', 'lue_luku', { luku: 3 })] }),
       answer({ ok: false, sent: true, delivered: false, stopReason: 'error', error: { code: 'unreachable', message: 'Ei yhteyttä.' } })
     ]);
     const loop = await runToolLoop({ messages: FIRST, tools: TOOL_DEFINITIONS, send: s.send, run: s.run, onRound: (state) => states.push(state) });
     expect({ reads: loop.reads, tried: loop.tried }).toEqual({ reads: [], tried: [] });
     expect(states[states.length - 1].reads).toEqual([]);
-    expect(loop.rounds[0].held).toEqual(['luku 1', 'luku 4 (Ei tekoälylle)']);
+    expect(loop.rounds[0].held).toEqual(['luku 1', 'luku 3 (Ei tekoälylle)']);
     expect(loopOutcome(loop)).toEqual({ outcome: 'error', reason: 'unreachable' });
     // A failure after the request arrived keeps them: the stream broke, it timed out (aiClient says delivered: true:
     // review C-02 of the follow-up), the gateway refused it

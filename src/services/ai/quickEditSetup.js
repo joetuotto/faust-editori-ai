@@ -85,9 +85,11 @@ function frameScheduler() {
 /**
  * @param {{ getEditor: () => object | null, getProject: () => object, getChapterId: () => string | null,
  *           getController: () => object, getWordCheck?: () => ({ current: Function } | null), writeAtCursor?: boolean,
- *           askConfirm?: (title: string, message: string, confirmLabel: string, cancelLabel: string, options: object) => Promise<boolean> }} options
+ *           askConfirm?: (title: string, message: string, confirmLabel: string, cancelLabel: string, options: object) => Promise<boolean>,
+ *           showDraft?: (chapterId: string) => void }} options
+ *   showDraft: opens a chapter at its draft block (Näytä of a notice about a draft stopped in another chapter)
  */
-export function setupQuickEdit({ getEditor, getProject, getChapterId, getController, getWordCheck = null, writeAtCursor = false, askConfirm = null }) {
+export function setupQuickEdit({ getEditor, getProject, getChapterId, getController, getWordCheck = null, writeAtCursor = false, askConfirm = null, showDraft = null }) {
   const settings = getSettingsStore();
   const ai = getAIClient();
   const getView = () => {
@@ -387,7 +389,9 @@ export function setupQuickEdit({ getEditor, getProject, getChapterId, getControl
       ? (saved) => askConfirm('Poistetaanko ohje?', `Tallennettu ohje ”${saved.label}” poistetaan.`, 'Poista ohje', 'Peruuta', { danger: true })
       : null,
     // An insert block's outcome that has no prompt to show it in (a retry dropped or refused, a second draft)
-    notify
+    notify,
+    // Näytä of a notice about a draft in another chapter: the app opens that chapter at the draft
+    showDraft: typeof showDraft === 'function' ? showDraft : null
   });
 
   // The row of a prompt that waits for its instruction shows what Enter would send. Which Tarinakansio entries

@@ -46,9 +46,9 @@ import { icons } from './icons.js';
 import { count } from './Dialogs.js';
 import { formatCount } from '../services/format.fi.js';
 import {
-  TYPE_LABELS, TYPE_PLURALS, STATES, STATE_LABELS, projectKind, folderName, typesFor,
+  TYPE_LABELS, TYPE_PLURALS, STATES, STATE_LABELS, projectKind, folderCases, typesFor,
   createEntry, updateEntry, removeEntry, prepareEntries, matchPrepared, countMentions, listGroups,
-  pendingLegacy, migrateLegacy, entryFromResearchNote, findBySource
+  pendingLegacy, migrateLegacy, entryFromResearchNote, findBySource, FORMS_SWITCH_TEXT, formsSwitchHint
 } from '../services/story/codex.js';
 import { parseTermList, formatTermList } from '../editor/termMatch.js';
 import { flatChapters, findChapter } from '../services/project/chapterTimes.js';
@@ -58,13 +58,8 @@ import { useSetting } from './useSetting.js';
 
 const { createElement: e, Fragment, useState, useEffect, useLayoutEffect, useMemo, useRef } = React;
 
-// The folder's name (folderName) in the three other cases the strings need; a nonfiction project has
-// Käsikirjoituksen kansio
-const FOLDER = {
-  fiction: { into: 'Tarinakansioon', in: 'Tarinakansiossa', from: 'Tarinakansiosta' },
-  nonfiction: { into: 'Käsikirjoituksen kansioon', in: 'Käsikirjoituksen kansiossa', from: 'Käsikirjoituksen kansiosta' }
-};
-const folderOf = (project) => ({ name: folderName(project), ...FOLDER[projectKind(project)] });
+// The folder's name in the cases the strings need (codex.folderCases); a nonfiction project has Käsikirjoituksen kansio
+const folderOf = folderCases;
 
 const EMPTY_HINT = {
   fiction: 'Lisää hahmo, paikka tai muu asia, jonka tekoälyn pitää tietää.',
@@ -84,8 +79,8 @@ const MENTIONED_SLICE_A = 'Mainintoja ei vielä tunnisteta. Toimii nyt kuten Vai
 // How mentions are found, in the words of each way (stage P6): by the beginning of a word, or by Voikko's base forms
 const FORMS_TEXT = Object.freeze({
   setting: 'Tunnista taivutusmuodot Voikolla',
-  settingHint: 'Pekka löytää myös muodot Pekan ja Pekalle. Sana, jota Voikko ei tunne, lasketaan sanan alusta.',
-  needsVoikko: 'Vaatii Voikon.',
+  // The hint and the limits: codex.js FORMS_SWITCH_TEXT and formsSwitchHint (the P11 follow-up 2)
+  needsVoikko: FORMS_SWITCH_TEXT.needsVoikko,
   aliasPrefix: 'Pilkulla erotettuna. Osuma lasketaan sanan alusta: Mari löytää myös muodot Maria ja Marin. Jos sanan alku muuttuu taivutettaessa, lisää vartalo: Pekka → Peka (Pekan, Pekalle).',
   aliasVoikko: 'Pilkulla erotettuna. Voikko tunnistaa taivutusmuodot, joten vartaloa ei tarvitse lisätä: Pekka löytää myös muodot Pekan ja Pekalle. Keksitty nimi lasketaan sanan alusta: lisää sille vartalo, jos sanan alku muuttuu taivutettaessa.',
   nonePrefix: 'Ei mainintoja. Jos nimen alku muuttuu taivutettaessa, lisää vartalo aliaksiin.',
@@ -655,8 +650,12 @@ export function CodexPanel({
         onChange: (ev) => setFormsOn(ev.target.checked)
       }),
       FORMS_TEXT.setting),
-    // Under the switch, in the column's own width: what it does, or why it cannot be switched on
-    e('div', { className: 'faust-field__hint' }, lemmas.available ? FORMS_TEXT.settingHint : FORMS_TEXT.needsVoikko));
+    // Under the switch, in the column's own width: what it does as it is now (on or off), or why it cannot be switched
+    // on; the limits of base forms in a disclosure (codex.js FORMS_SWITCH_TEXT, P11 follow-up 2)
+    e('div', { className: 'faust-field__hint' }, formsSwitchHint({ available: lemmas.available, on: formsOn !== false })),
+    lemmas.available && e('details', { className: 'faust-disclosure' },
+      e('summary', null, icons.chevronRight({ size: 14 }), FORMS_SWITCH_TEXT.limitsTitle),
+      e('ul', { className: 'faust-field__hint faust-codex__limits' }, FORMS_SWITCH_TEXT.limits.map((line, index) => e('li', { key: index }, line)))));
 
   return e(Section, {
     className: 'faust-codex',

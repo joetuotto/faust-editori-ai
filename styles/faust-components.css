@@ -784,6 +784,7 @@ button.faust-chip:disabled[aria-pressed="true"] { background: var(--fill-subtle)
 .faust-codex__mentions { display: flex; flex-direction: column; gap: var(--sp-1); }
 .faust-codex__mentions > .faust-label { margin-top: var(--sp-2); }
 .faust-codex__form { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.faust-codex__limits { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-1); }      /* the limits of base forms under the switch (P11 follow-up 2) */
 .faust-codex__delete { margin-right: auto; }      /* the destructive action at the start of the foot (R-69); Peruuta of a blank new entry is no such action and stands at the right, before Valmis (M B.10) */
 /* end I-07 */
 
@@ -1241,7 +1242,8 @@ button.faust-ledger__quote:hover { color: var(--text); }
 .faust-outline__step[data-done="true"] .faust-outline__text { color: var(--text-3); }
 .faust-outline__add { display: flex; gap: var(--sp-2); }
 .faust-outline__add > .faust-input { flex: 1 1 auto; min-width: 0; }
-.faust-outline__add > .faust-btn { flex: none; }
+.faust-outline__add > .faust-btn, .faust-outline__add > span { flex: none; }      /* the span carries a disabled button's reason (P11 follow-up 2) */
+.faust-outline__removed { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-height: var(--h-sm); }      /* Askel N poistettiin. · Kumoa (P11 follow-up 2) */
 .faust-outline__proposals { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); background: var(--fill-subtle); border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--rule); }
 .faust-outline__proposal { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2) 0; border-top: var(--bw) solid var(--rule); }
 .faust-outline__proposed > .faust-outline__proposal:first-child { border-top: 0; padding-top: 0; }

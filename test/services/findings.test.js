@@ -926,10 +926,11 @@ describe('run records', () => {
       'Malli listasi 1 kohdan, jota se ei lopulta pitänyt ristiriitana. Sitä ei näytetä havaintona.',
       'Malli listasi 6 kohtaa, joita se ei lopulta pitänyt ristiriitoina. Niitä ei näytetä havaintoina.'
     ]);
+    // The denied line comes last, right above the panel's list of those rows (A-09 of stages P6–P7)
     expect(describe1({ found: 0, denied: 2, basis: 'no-entries' }).lines).toEqual([
       'Tarkistettu 16.11.2026 klo 19.02. Ei havaintoja.',
-      'Malli listasi 2 kohtaa, joita se ei lopulta pitänyt ristiriitoina. Niitä ei näytetä havaintoina.',
-      'Aiemmissa luvuissa ei ole vahvistettuja Jatkuvuuskirjan kirjauksia, joten lukua verrattiin vain Tarinakansioon ja aiempien lukujen tiivistelmiin.'
+      'Aiemmissa luvuissa ei ole vahvistettuja Jatkuvuuskirjan kirjauksia, joten lukua verrattiin vain Tarinakansioon ja aiempien lukujen tiivistelmiin.',
+      'Malli listasi 2 kohtaa, joita se ei lopulta pitänyt ristiriitoina. Niitä ei näytetä havaintoina.'
     ]);
     // The folder is named as the project calls it; the other reason has its own sentence
     expect(describe1({ found: 2, basis: 'no-lines' }, { folderName: 'Käsikirjoituksen kansio' }).lines).toEqual([
@@ -987,15 +988,18 @@ describe('run records', () => {
     expect(runRecord({ ...base, unasked: 'x' }, info)).not.toHaveProperty('unasked');
 
     expect([unaskedLine(0), unaskedLine(undefined), unaskedLine(-2)]).toEqual(['', '', '']);
-    expect(unaskedLine(1)).toBe('Listattua kohtaa ei voitu kysyä mallilta uudelleen, joten se näytetään sellaisena kuin malli sen ensin listasi.');
-    expect(unaskedLine(5)).toBe('Listattuja kohtia (5) ei voitu kysyä mallilta uudelleen, joten ne näytetään sellaisina kuin malli ne ensin listasi.');
-    // One line under the run's own, after the rows the model denied; the run is still ok
+    // Words true of a second request that failed and of an answer that could not be read (A-10 of stages P6–P7), the
+    // count through formatCount (C-08 b)
+    expect(unaskedLine(1)).toBe('Listatusta kohdasta ei saatu mallilta toista vastausta, joten se näytetään sellaisena kuin malli sen ensin listasi.');
+    expect(unaskedLine(5)).toBe('Listatuista kohdista (5) ei saatu mallilta toista vastausta, joten ne näytetään sellaisina kuin malli ne ensin listasi.');
+    expect(unaskedLine(1500)).toBe(`Listatuista kohdista (${require('../../src/services/format.fi').formatCount(1500)}) ei saatu mallilta toista vastausta, joten ne näytetään sellaisina kuin malli ne ensin listasi.`);
+    // One line under the run's own; the rows the model denied come last (A-09); the run is still ok
     expect(describe1({ found: 5, unasked: 5 })).toEqual({ kind: 'ok', lines: ['Tarkistettu 16.11.2026 klo 19.02. 5 havaintoa.', unaskedLine(5)] });
     expect(describe1({ found: 2, denied: 1, unasked: 2, basis: 'no-lines' }).lines).toEqual([
       'Tarkistettu 16.11.2026 klo 19.02. 2 havaintoa.',
-      deniedLine(1),
       unaskedLine(2),
-      'Pyynnössä ei ollut Jatkuvuuskirjan kirjauksia, joten lukua verrattiin vain Tarinakansioon ja aiempien lukujen tiivistelmiin.'
+      'Pyynnössä ei ollut Jatkuvuuskirjan kirjauksia, joten lukua verrattiin vain Tarinakansioon ja aiempien lukujen tiivistelmiin.',
+      deniedLine(1)
     ]);
     // A run that read nothing says nothing of it; an old record has no such field
     expect(describe1({ outcome: 'failed', unasked: 2, message: 'Virhe.' }).lines).toEqual(['Tarkistus epäonnistui 16.11.2026 klo 19.02.', 'Virhe.']);

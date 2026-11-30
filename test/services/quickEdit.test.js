@@ -2466,6 +2466,45 @@ describe('write at cursor', () => {
     expect(h.notify).not.toHaveBeenCalled();
   });
 
+  test('write: a draft stopped by opening another chapter says why, names its chapter and offers Näytä (fix round 1, C-05)', async () => {
+    const showDraft = jest.fn();
+    const structure = [{ id: 'chapter-1', title: 'Saari', content: '' }, { id: 'chapter-0', title: 'Osa', children: [{ id: 'chapter-2', title: 'Kirjasto', content: '' }] }];
+    const h = writer({ project: { genre: 'fiction', language: 'fi', structure }, deps: { showDraft } });
+    h.controller.linkStoredBlock = jest.fn(() => true);
+    start(h);
+    h.lastCall.stream('<teksti>Sumu nousi järveltä. Åke');
+    const oldView = h.view;
+    h.state.view = { name: 'toinen' };
+    h.state.chapterId = 'chapter-2';
+    h.state.editor = makeEditor('Toinen luku.', 0, 0, { released() {} });
+    h.quick.host.handle({ type: 'view-destroyed' }, oldView);
+    await flush();
+    expect(h.notify).toHaveBeenCalledTimes(1);
+    const [kind, words, options] = h.notify.mock.calls[0];
+    expect([kind, words]).toEqual(['info', 'Luvun ”Saari” luonnoksen kirjoittaminen pysähtyi, koska avasit toisen luvun.']);
+    expect(options.action.label).toBe('Näytä');
+    // The chapter is not on screen: the notice stays until closed
+    expect(options.duration).toBe(0);
+    // The press opens the chapter the draft stands in, whatever is open by then
+    h.state.chapterId = 'chapter-1';
+    options.action.onClick();
+    expect(showDraft).toHaveBeenCalledWith('chapter-1');
+  });
+
+  test('write: without the app\'s showDraft the notice still says why (no action)', async () => {
+    const structure = [{ id: 'chapter-1', title: 'Saari', content: '' }, { id: 'chapter-2', title: 'Kirjasto', content: '' }];
+    const h = writer({ project: { genre: 'fiction', language: 'fi', structure } });
+    start(h);
+    h.lastCall.stream('<teksti>Sumu nousi järveltä. Åke');
+    const oldView = h.view;
+    h.state.view = { name: 'toinen' };
+    h.state.chapterId = 'chapter-2';
+    h.state.editor = makeEditor('Toinen luku.', 0, 0, { released() {} });
+    h.quick.host.handle({ type: 'view-destroyed' }, oldView);
+    await flush();
+    expect(h.notify).toHaveBeenCalledWith('info', 'Luvun ”Saari” luonnoksen kirjoittaminen pysähtyi, koska avasit toisen luvun.', undefined);
+  });
+
   test('write: retry while an attempt is streaming, or with AI off, starts nothing', async () => {
     const h = writer();
     start(h);
@@ -3415,7 +3454,8 @@ describe('a step of the outline (writeStep)', () => {
     expect(await stepOf(off)).toMatchObject({ ok: false, code: 'ai-off' });
 
     const elsewhere = harness({ marked: MARKED });
-    expect(await stepOf(elsewhere, { chapterId: 'chapter-2' })).toEqual({ ok: false, code: 'no-editor', message: 'Pikamuokkaus toimii, kun jokin luku on auki.' });
+    // Another chapter is open: said as what happened (the P11 follow-up 2, review C-14 of stage P8)
+    expect(await stepOf(elsewhere, { chapterId: 'chapter-2' })).toEqual({ ok: false, code: 'chapter-left', message: 'Askelta ei kirjoitettu, koska avasit toisen luvun. Mitään ei lähetetty.' });
 
     const blocked = harness({ marked: MARKED });
     blocked.state.blockedChapters.add('chapter-1');

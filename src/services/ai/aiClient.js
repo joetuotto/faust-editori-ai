@@ -33,7 +33,9 @@ const CLIENT_CONSTANTS = {
   POST_CANCEL_COOLDOWN_MS: 0,
   SAFETY_TOKENS: 200,                    // covers the fixed overhead of a request (32–70 tokens)
   LOG_INSTRUCTION_MAX: 500,
-  RETRY_ON_REASONING_EXHAUSTED: true     // one resend with a doubled limit when reasoning used all of it
+  RETRY_ON_REASONING_EXHAUSTED: true,    // one resend with a doubled limit when reasoning used all of it
+  // The stop reason of an answer the caller stopped reading because it had what it asked for (opts.enough)
+  ENOUGH_STOP_REASON: 'enough'
 };
 
 // A model counts as calibrated from this many usable requests on
@@ -617,7 +619,8 @@ function createAIClient(deps = {}) {
       : 0) + (tools ? JSON.stringify(tools).length : 0);
     const instruction = cutInstruction(meta.instruction, constants.LOG_INSTRUCTION_MAX);
 
-    const state = { cancelled: false, finished: false, sendId: null, cancelSent: false, sends: 0 };
+    // enough: { at } once the caller has read what it needs of a streamed answer (opts.enough); see send()
+    const state = { cancelled: false, finished: false, sendId: null, cancelSent: false, sends: 0, enough: null };
 
     // A callback of the caller must not be able to fail the request
     const tell = (name, ...args) => {
@@ -629,12 +632,8 @@ function createAIClient(deps = {}) {
       }
     };
 
-    function cancel() {
-      if (state.finished) return;
-      if (!state.cancelled) {
-        state.cancelled = true;
-        lastCancelAt = now();
-      }
+    // Main stops the send that streams now: on the author's stop, or when the caller has read enough of the answer
+    function stopSend() {
       if (state.sendId === null || state.cancelSent) return;
       state.cancelSent = true;
       if (!bridge || typeof bridge.aiCancel !== 'function') return;
@@ -644,6 +643,15 @@ function createAIClient(deps = {}) {
       } catch {
         // Main answers the request itself when it ends
       }
+    }
+
+    function cancel() {
+      if (state.finished) return;
+      if (!state.cancelled) {
+        state.cancelled = true;
+        lastCancelAt = now();
+      }
+      stopSend();
     }
 
     const judge = (result) => judgeEdit(result, {
@@ -717,6 +725,12 @@ function createAIClient(deps = {}) {
       return { ...result, ok: true, stopReason: 'cancelled', cancelled: true, truncated: false, refused: false, error: null };
     }
 
+    // The caller had read enough of the stream (opts.enough): the answer is what it asked for, up to that point, and not
+    // a stop of the author's. Its stop reason says so ('enough'), and its usage row reads as a whole answer
+    function asEnough(result, text) {
+      return { ...result, ok: true, text, stopReason: CLIENT_CONSTANTS.ENOUGH_STOP_REASON, enough: true, cancelled: false, truncated: false, refused: false, error: null };
+    }
+
     // One send through the bridge
     async function send(model, provider, maxTokens) {
       const sendId = state.sends === 0 ? id : makeId();
@@ -736,10 +750,24 @@ function createAIClient(deps = {}) {
       let streamed = '';
       let open = true;
       const onChunk = (chunk) => {
-        if (!open || state.cancelled || !isPlainObject(chunk)) return;
+        if (!open || state.cancelled || state.enough || !isPlainObject(chunk)) return;
         if (chunk.type === 'text' && typeof chunk.text === 'string') {
           streamed += chunk.text;
           tell('onText', chunk.text, streamed);
+          // opts.enough(streamed): null while the caller wants more; else the length of the text it keeps (true: all of
+          // it). The rest of the answer is not waited for: main stops the stream (ruling 4.4 of amendment A13)
+          if (typeof opts.enough === 'function') {
+            let at = null;
+            try {
+              at = opts.enough(streamed);
+            } catch {
+              at = null;
+            }
+            if (at === true || (Number.isInteger(at) && at >= 0)) {
+              state.enough = { at: at === true ? streamed.length : Math.min(at, streamed.length) };
+              stopSend();
+            }
+          }
         } else if (chunk.type === 'phase' && typeof chunk.phase === 'string') {
           tell('onPhase', chunk.phase);
         }
@@ -763,6 +791,7 @@ function createAIClient(deps = {}) {
       state.sendId = null;
 
       if (state.cancelled) result = asCancelled(result);
+      else if (state.enough) result = asEnough(result, streamed.slice(0, state.enough.at));
       result.promptTruncated = checkPrompt(result.requestedModel || model, promptChars, result.usage);
       return result;
     }

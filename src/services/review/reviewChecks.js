@@ -17,11 +17,17 @@ const BOTH = ['fiction', 'nonfiction'];
 // The last sentence says that the quick run asks the model twice (ruling K-4 at the close of stage P5: the
 // second request was nowhere to be seen). It names the commands, so it is true beside Tarkista perusteellisesti
 // too, which asks once.
-const CONTINUITY_TWICE = 'Tarkista ja Tarkista koko kirja kysyvät mallilta sen listaamista kohdista vielä toisen kerran, ennen kuin kohdat näytetään; Tarkista perusteellisesti kysyy kerran.';
+// Ruling K-4 of stage P5: the description says that the quick run asks twice, in words that are also true beside
+// Tarkista perusteellisesti, which asks once. The P11 follow-up 2 (review C-07 of stages P6–P7): no list of commands
+// (Analysoi luku asks twice too), and shorter, since the description stood on nine lines in a narrow tab
+const CONTINUITY_TWICE = 'Malli arvioi listaamansa kohdat toisen kerran, ennen kuin ne näytetään; Tarkista perusteellisesti kysyy kerran.';
 const CONTINUITY_DESCRIPTION = (folder) => `Malli vertaa lukua ${folder}, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat. ${CONTINUITY_TWICE}`;
 
 // Näytä kehote of the Jatkuvuus check shows the rules of the second request under the first (ruling K-4)
 const CONFIRM_TEXT = Object.freeze({
+  // Near the top of Näytä kehote: the second request's rules stand at the end, under a long user message (review A-11 of
+  // stages P6–P7)
+  lead: 'Jos malli listaa kohtia, tarkistus lähettää niistä toisen pyynnön. Sen järjestelmäviesti on alimpana.',
   label: 'Toinen pyyntö: järjestelmäviesti',
   hint: 'Jos malli listaa kohtia, ne lähetetään sille vielä kerran näillä säännöillä. Mukana ovat tarkistettava teksti, listatut kohdat ja kirjaukset, joihin ne nojaavat. Kohta, josta malli silloin vastaa EI RISTIRIITAA, jää pois havainnoista ja näkyy tarkistuksen tuloksen alla.'
 });

@@ -73,13 +73,14 @@ describe('the backlog of A2 (stages P1–P2)', () => {
     expect(panel).toContain('updateProject(prev => confirmDashLines(prev, chapterId, dashLines))');
     expect(panel).not.toMatch(/structure \|\| \[\]\)\.map\(item => \(item\.id === chapterId/);
     expect(APP).toContain('const refChapter = findChapter(project.structure, splitViewChapterId);');
-    expect(APP).toContain('outlineNumbers(project.structure).map(({ chapter: ch, number, depth }) =>');
+    // Numbered by chapterNumbers since fix round 1 of the P11 follow-up 2 (review C-07); every item is still listed
+    expect(APP).toContain('itemNumbers(project.structure).map((row) =>');
     expect(APP).not.toContain('project.structure.find(ch => ch.id === splitViewChapterId)');
   });
 
   // Fix round 1, review C-07: the sweep left three lists that read the top level only
   test('the split view\'s summaries, the collections and Kielen työkalut\'s other chapters read a chapter under another one', () => {
-    expect(APP).toContain('outlineNumbers(project.structure).map(({ chapter: ch, number, depth }) => {\n                    const summary = readSummary(ch);');
+    expect(APP).toContain('itemNumbers(project.structure).map((row) => {\n                    const ch = row.chapter;\n                    const summary = readSummary(ch);');
     expect(APP).not.toContain('`${idx + 1}. ${ch.title || \'Nimetön luku\'}`');
     const collections = body(APP, 'getCollectionChapters');
     expect(collections.match(/flatChapters\(project\.structure\)\.filter\(/g)).toHaveLength(4);

@@ -72,6 +72,24 @@ function folderName(project) {
   return projectKind(project) === 'nonfiction' ? 'Käsikirjoituksen kansio' : 'Tarinakansio';
 }
 
+// The section's name in the cases the strings need (the lead's close of the P11 follow-up 2, review C-14: the forms were
+// chosen in app.js and three components by comparing the display name)
+const FOLDER_CASES = Object.freeze({
+  fiction: Object.freeze({ name: 'Tarinakansio', of: 'Tarinakansion', into: 'Tarinakansioon', in: 'Tarinakansiossa', from: 'Tarinakansiosta' }),
+  nonfiction: Object.freeze({
+    name: 'Käsikirjoituksen kansio', of: 'Käsikirjoituksen kansion', into: 'Käsikirjoituksen kansioon',
+    in: 'Käsikirjoituksen kansiossa', from: 'Käsikirjoituksen kansiosta'
+  })
+});
+
+/**
+ * The section's name in the nominative and four other cases.
+ * @returns {{name: string, of: string, into: string, in: string, from: string}}
+ */
+function folderCases(project) {
+  return FOLDER_CASES[projectKind(project)];
+}
+
 /** The entry types offered in this project. */
 function typesFor(project) {
   return TYPES[projectKind(project)];
@@ -843,7 +861,38 @@ function findBySource(entries, key) {
   return (entries || []).find(entry => isRecord(entry) && isRecord(entry.source) && entry.source.key === key) || null;
 }
 
+// The switch `Tunnista taivutusmuodot Voikolla` of the folder (stage P6): its hint says what it does when on and when off
+// (review A-14 of stages P6–P7: the same words both ways), in two short lines for a narrow sidebar; the limits of base
+// forms (amendment A6: a sentence's first word, a name that is itself an inflected form, names Voikko reads as forms of
+// another name) are a disclosure under it, so that they are said without taking the column (C-09)
+const FORMS_SWITCH_TEXT = Object.freeze({
+  on: 'Pekka löytää myös muodot Pekan ja Pekalle.',
+  off: 'Pois päältä nimi löytyy vain sanan alusta.',
+  needsVoikko: 'Vaatii Voikon.',
+  limitsTitle: 'Mitä Voikko ei erota',
+  limits: Object.freeze([
+    'Sana, jota Voikko ei tunne, lasketaan sanan alusta: lisää keksitylle nimelle vartalo aliaksiin.',
+    'Virkkeen alussa nimi ja samoin kirjoitettu sana eivät erotu: Anna voi olla myös sanan antaa muoto.',
+    'Nimi, joka on itse taivutusmuoto, löytää perusmuotonsa muodot: Talon löytää myös Talossa.',
+    'Voikko lukee joitakin nimiä toisen nimen muodoiksi: Maria ja Marianne nimen Mari.',
+    'Lainausmerkeissä kirjoitettu nimi tai alias löytää vain itsensä.'
+  ])
+});
+
+/**
+ * The hint under the switch: why it cannot be switched on, or what it does as it is now.
+ * @param {{available: boolean, on: boolean}} state
+ * @returns {string}
+ */
+function formsSwitchHint(state) {
+  const given = state && typeof state === 'object' ? state : {};
+  if (given.available !== true) return FORMS_SWITCH_TEXT.needsVoikko;
+  return given.on === false ? FORMS_SWITCH_TEXT.off : FORMS_SWITCH_TEXT.on;
+}
+
 module.exports = {
+  FORMS_SWITCH_TEXT,
+  formsSwitchHint,
   TYPES,
   PERSON_TYPES,
   TYPE_LABELS,
@@ -852,6 +901,7 @@ module.exports = {
   STATE_LABELS,
   projectKind,
   folderName,
+  folderCases,
   typesFor,
   createEntry,
   normalizeEntry,

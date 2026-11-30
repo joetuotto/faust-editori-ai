@@ -29,6 +29,7 @@ const {
   promptMessage
 } = require('./editRequest.js');
 const { resolveEditTarget } = require('../../editor/promptTarget.js');
+const { findChapter: findInTree } = require('../project/chapterTimes.js');
 const { createState, reduce } = require('../../editor/inlinePromptState.js');
 
 const MAX_SESSIONS = 30;
@@ -54,6 +55,15 @@ const RESERVED_TAG = /<\/?teksti/i;
 // ⌘K or Muokkaa ▸ Pikamuokkaus… with no chapter on screen (Korttinäkymä, an empty project): the item is
 // there, so it says why nothing opens (the wording of Liitä muokkauksina, pasteEdits.js)
 const NO_EDITOR_TEXT = 'Pikamuokkaus toimii, kun jokin luku on auki.';
+// A step's chapter was left while its request waited for Voikko's base forms (review C-14 of stage P8: the answer was
+// NO_EDITOR_TEXT, which is not what happened)
+// Uusi yritys of a step's draft whose record is gone (review C-12 of stage P8)
+const STEP_RETRY_GONE_TEXT = 'Askeleen luonnosta ei voi enää kirjoittaa uudelleen tästä. Hylkää luonnos ja kirjoita askel uudelleen rungon palkista.';
+const STEP_CHAPTER_LEFT_TEXT = 'Askelta ei kirjoitettu, koska avasit toisen luvun. Mitään ei lähetetty.';
+// A draft whose chapter was left while it was written: the notice says why it stopped (review A-08 of stage P8), and its
+// Näytä opens the chapter at the draft
+const DRAFT_LEFT_TEXT = (title) => `${title ? `Luvun ”${title}” luonnoksen` : 'Luonnoksen'} kirjoittaminen pysähtyi, koska avasit toisen luvun.`;
+const SHOW_TEXT = 'Näytä';
 // The context row's name for the rule text of a built-in quick action ("oma ohje" is what the author wrote)
 const ACTION_INSTRUCTION_LABEL = 'ohje';
 // Liminal Engine's answer into the text (insertDraft, suggestText; long-manuscript stage P9)
@@ -148,9 +158,10 @@ const repairedNote = (count) => (
 /**
  * @param {object} deps see the list in the task brief: getView, getEditor, getProject, getChapterId, settings, ai,
  *   modelLabel, text, context, projectKind, controller, ui, and the optional normalizeTypography,
- *   proofreadSelection, reportContext, schedule, now, writeAtCursor, confirmDelete, notify
+ *   proofreadSelection, reportContext, schedule, now, writeAtCursor, confirmDelete, notify, showDraft
  *   (confirmDelete(savedPrompt) → boolean | Promise<boolean>: asked before a saved prompt is deleted;
- *   notify(kind, text): the word for an insert block's outcome that has no prompt to show it in)
+ *   notify(kind, text, options?): the word for an insert block's outcome that has no prompt to show it in;
+ *   showDraft(chapterId): opens that chapter at its draft block, the Näytä of a notice about another chapter)
  * @returns {{ open(options?: object): boolean, writeStep(options: object): Promise<object>,
  *             insertDraft(options: object): object, suggestText(options: object): object,
  *             editPassage(options: object): Promise<object>, checkPassage(options: object): object|null,
@@ -168,6 +179,8 @@ function createQuickEdit(deps) {
   const writeAtCursor = deps.writeAtCursor === true;
   const confirmDelete = typeof deps.confirmDelete === 'function' ? deps.confirmDelete : null;
   const notify = typeof deps.notify === 'function' ? deps.notify : () => {};
+  // showDraft(chapterId): the app opens that chapter at its draft block (Näytä of a notice about another chapter)
+  const showDraft = typeof deps.showDraft === 'function' ? deps.showDraft : null;
   // Voikko's base forms of the chapter as it is now and of the words of the instruction (long-manuscript stage
   // P6): lemmasReady(chapterId, text, [instruction]) gives null when there is nothing to wait for, else a
   // promise that ends when they are there or a moment has passed (lemmaCache.js ready)
@@ -195,6 +208,12 @@ function createQuickEdit(deps) {
   const savedPrompts = () => settings.get('savedPrompts', []);
   const prefs = () => ({ otherModel: null, length: 'paragraph', ...(settings.get('quickEdit', null) || {}) });
   const project = () => getProject() || {};
+  // A chapter of the project by its id, also one under another chapter (chapterTimes.findChapter); its title for a notice
+  const findChapter = (id) => (id == null ? null : findInTree(project().structure, id));
+  const chapterTitle = (id) => {
+    const chapter = findChapter(id);
+    return chapter && typeof chapter.title === 'string' ? chapter.title.trim() : '';
+  };
   const chipList = (kind, saved) => actionsFor(kind, saved).map(({ id, label, builtin }) => ({ id, label, builtin }));
   const viewAttempt = ({ id, title, modelName, changeCount, note }) => ({ id, title, modelName, changeCount, note });
   // A long instruction is cut at a word's end where it can be, and says that it was cut
@@ -1366,7 +1385,8 @@ function createQuickEdit(deps) {
       if (!aiOn()) return { code: 'ai-off', message: '' };
       const view = getView();
       const editor = getEditor();
-      if (!view || !editor || chapterId == null || chapterId !== getChapterId()) return { code: 'no-editor', message: NO_EDITOR_TEXT };
+      if (!view || !editor || chapterId == null) return { code: 'no-editor', message: NO_EDITOR_TEXT };
+      if (chapterId !== getChapterId()) return { code: 'chapter-left', message: STEP_CHAPTER_LEFT_TEXT };
       if (typeof buildTask !== 'function') return { code: 'no-task', message: STEP_GONE_TEXT };
       if (context.isBlocked(project(), chapterId)) return { code: 'noAI', message: context.noAIMessage };
       // One request at a time, and a chapter holds one draft
@@ -1510,6 +1530,13 @@ function createQuickEdit(deps) {
       if (result.logMeta && controller && typeof controller.linkStoredBlock === 'function') {
         controller.linkStoredBlock(record.chapterId, record.blockId, result.logMeta);
       }
+      // The author pressed nothing: the notice says why the draft stopped (the block's own note says it too). It names
+      // the chapter and offers Näytä, which opens it at the draft (rule A3; fix round 1 of the P11 follow-up 2, C-05). The
+      // chapter is never on screen when it comes, so it stays until closed, as the other notices with Näytä do then
+      if (result.cancelled && record.chapterId !== getChapterId() && findChapter(record.chapterId)) {
+        const leftId = record.chapterId;
+        notify('info', DRAFT_LEFT_TEXT(chapterTitle(leftId)), showDraft ? { duration: 0, action: { label: SHOW_TEXT, onClick: () => showDraft(leftId) } } : undefined);
+      }
       return;
     }
 
@@ -1573,6 +1600,13 @@ function createQuickEdit(deps) {
     if (!view || !editor || chapterId !== getChapterId()) return;
 
     let record = writes.find((item) => item.blockId === block.id && item.chapterId === chapterId) || null;
+    // A step's draft whose record is gone cannot be written again as a step (the outline's task went with the record):
+    // as an ordinary write it would lose the outline and its rule to stop before the next step (review C-12 of stage
+    // P8). The notice says the way that writes it as a step
+    if (!record && block.meta && block.meta.action === 'outline-step') {
+      notify('info', STEP_RETRY_GONE_TEXT);
+      return;
+    }
     if (!record) {
       // The block outlived its record: ask again from what the block itself knows
       record = {

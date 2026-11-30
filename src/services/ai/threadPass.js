@@ -25,7 +25,7 @@
 const { plainView } = require('../../editor/plainView.js');
 const { formatCount } = require('../format.fi.js');
 const { readSummary } = require('../project/chapterSummary.js');
-const { flatChapters } = require('../project/chapterTimes.js');
+const { flatChapters, isChapterNumber, compareChapterNumbers } = require('../project/chapterTimes.js');
 // The ledger is read for a request only through its own selectors: they leave out the chapters marked "Ei tekoälylle"
 const { numberedChapters, openPromises, formatEntryLine } = require('../story/ledger.js');
 
@@ -327,27 +327,34 @@ function readType(value) {
   return 'subplot';
 }
 
-// Chapter numbers of a LUVUT line: '1, 3, 4', '1–3', 'luvut 2 ja 4'
+// A chapter number of a model's line: a whole number (4), or a chapter under another as the request numbered it
+// ('2.1', chapterTimes.chapterNumbers). A full stop that ends the line is no part of it
+const NUMBER_TOKEN = /(?<![\d.])\d{1,4}(?:\.\d{1,4})*(?![\d]|\.\d)/g;
+const numberOf = (token) => (/^\d+$/.test(token) ? Number(token) : token);
+
+// Chapter numbers of a LUVUT line: '1, 3, 4', '1–3', 'luvut 2 ja 4', '2.1, 3'; a run is read between whole numbers
 function readChapters(value) {
   const numbers = new Set();
   const text = asText(value);
-  const RANGE = /(\d{1,4})\s*[-–—]\s*(\d{1,4})/g;
+  const RANGE = /(?<![\d.])(\d{1,4})\s*[-–—]\s*(\d{1,4})(?![\d]|\.\d)/g;
   let match;
   while ((match = RANGE.exec(text)) !== null) {
     const low = Number(match[1]);
     const high = Number(match[2]);
     if (high >= low && high - low <= 500) for (let n = low; n <= high; n++) numbers.add(n);
   }
-  for (const single of text.replace(RANGE, ' ').match(/\d{1,4}/g) || []) numbers.add(Number(single));
-  return Array.from(numbers).filter(n => n > 0).sort((a, b) => a - b);
+  for (const single of text.replace(RANGE, ' ').match(NUMBER_TOKEN) || []) numbers.add(numberOf(single));
+  return Array.from(numbers).filter(isChapterNumber).sort(compareChapterNumbers);
 }
 
-// 'avoin' | 'ratkaistu luvussa 4' | 'ratkaistu (4)'
+// 'avoin' | 'ratkaistu luvussa 4' | 'ratkaistu (4)' | 'ratkaistu luvussa 2.1'
 function readState(value) {
   const text = fold(value);
   const resolved = /^(?:ratkais|ratken|resolved|solved|closed)/.test(text);
-  const number = resolved ? /\d{1,4}/.exec(text) : null;
-  return { resolved, resolvedIn: number ? Number(number[0]) : null };
+  NUMBER_TOKEN.lastIndex = 0;
+  const number = resolved ? NUMBER_TOKEN.exec(text) : null;
+  NUMBER_TOKEN.lastIndex = 0;
+  return { resolved, resolvedIn: number && isChapterNumber(numberOf(number[0])) ? numberOf(number[0]) : null };
 }
 
 /**
@@ -446,7 +453,7 @@ function mergeProposals(lists, max = THREADS.MAX_THREADS) {
         byName.set(key, { ...thread, chapters: thread.chapters.slice(), questions: thread.questions.slice() });
         continue;
       }
-      had.chapters = Array.from(new Set(had.chapters.concat(thread.chapters))).sort((a, b) => a - b);
+      had.chapters = Array.from(new Set(had.chapters.concat(thread.chapters))).sort(compareChapterNumbers);
       had.resolved = thread.resolved;
       had.resolvedIn = thread.resolved ? thread.resolvedIn : null;
       if (!had.description) had.description = thread.description;
@@ -651,7 +658,7 @@ function chapterPlaces(project) {
     for (const chapter of flatChapters([item])) top.set(chapter.id, index);
   });
   const byNumber = new Map();
-  for (const row of numberedChapters(project)) byNumber.set(row.number, { chapterId: row.id, chapterIndex: top.has(row.id) ? top.get(row.id) : row.number - 1 });
+  numberedChapters(project).forEach((row, index) => byNumber.set(row.number, { chapterId: row.id, chapterIndex: top.has(row.id) ? top.get(row.id) : index }));
   return byNumber;
 }
 
@@ -694,17 +701,18 @@ function threadFromProposal(proposal, project, meta) {
 }
 
 /**
- * Chapter numbers in words, runs of consecutive numbers joined: 'luku 2', 'luvut 1, 3–4'. '' for none.
- * @param {number[]} numbers in reading order
+ * Chapter numbers in words, runs of consecutive numbers joined: 'luku 2', 'luvut 1, 3–4'; a chapter under another
+ * by itself: 'luvut 1–2, 2.1, 3'. '' for none.
+ * @param {Array<number|string>} numbers in reading order
  */
 function chapterWords(numbers) {
-  const list = (Array.isArray(numbers) ? numbers : []).filter(Number.isInteger);
+  const list = (Array.isArray(numbers) ? numbers : []).filter(isChapterNumber);
   if (list.length === 0) return '';
   const ranges = [];
   let first = list[0];
   let previous = list[0];
   for (const number of list.slice(1).concat([null])) {
-    if (number !== null && number === previous + 1) {
+    if (number !== null && Number.isInteger(number) && Number.isInteger(previous) && number === previous + 1) {
       previous = number;
       continue;
     }
@@ -727,11 +735,11 @@ function chapterWords(numbers) {
  */
 function threadChapters(thread, project) {
   if (!isRecord(thread)) return [];
-  const numberOf = new Map(numberedChapters(project).map(row => [row.id, row.number]));
+  const byId = new Map(numberedChapters(project).map(row => [row.id, row.number]));
   const numbers = new Set();
   const take = (place) => {
     if (isRecord(place)) {
-      if (numberOf.has(place.chapterId)) numbers.add(numberOf.get(place.chapterId));
+      if (byId.has(place.chapterId)) numbers.add(byId.get(place.chapterId));
       else if (Number.isInteger(place.chapterIndex) && place.chapterIndex >= 0) numbers.add(place.chapterIndex + 1);
     } else if (Number.isInteger(place) && place >= 0) {
       numbers.add(place + 1);
@@ -740,7 +748,8 @@ function threadChapters(thread, project) {
   take(thread.introduced);
   for (const development of Array.isArray(thread.developments) ? thread.developments : []) take(development);
   take(thread.resolved);
-  return Array.from(numbers).sort((a, b) => a - b);
+  // In reading order: 2 before 2.1 before 3 (a chapter under another is numbered 2.1)
+  return Array.from(numbers).sort(compareChapterNumbers);
 }
 
 /**

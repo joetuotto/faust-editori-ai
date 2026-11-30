@@ -4,7 +4,7 @@
  *   SearchFormsOption({ checked, available, known, onChange })
  *       The option of the Etsi popover: `Kaikki taivutusmuodot`. Without Voikko it is disabled and says why
  *       (`Vaatii Voikon.`, menu spec B.8); before the question whether Voikko is there has been answered it is
- *       disabled without a word.
+ *       disabled with `Tarkistetaan, onko Voikko asennettu…` (P11 follow-up 2).
  *   SearchFormsProgress({ progress })
  *       The line shown while the chapters that were not analysed yet are read into words: `Tunnistetaan
  *       taivutusmuotoja… Luku 3/12`. The app stays usable meanwhile; the line is a live region.
@@ -31,7 +31,7 @@
 import { icons } from './icons.js';
 import { Callout } from './ui.js';
 import { formatCount } from '../services/format.fi.js';
-import { groupByChapter, formsFound, createFormSearch, LEMMA_SEARCH_TEXT as TEXT } from '../services/language/lemmaSearch.js';
+import { groupByChapter, formsFound, hitMoved, createFormSearch, LEMMA_SEARCH_TEXT as TEXT } from '../services/language/lemmaSearch.js';
 import { getLemmaCache } from '../services/language/lemmaCache.js';
 
 const { createElement: e, useEffect, useMemo, useRef, useState } = React;
@@ -40,7 +40,8 @@ const { createElement: e, useEffect, useMemo, useRef, useState } = React;
 const FORMS_SHOWN = 8;
 
 export function SearchFormsOption({ checked, available, known, onChange }) {
-  const reason = known && !available ? TEXT.needsVoikko : null;
+  // Before Voikko's first answer the box waits with its reason, then without Voikko it says what it needs
+  const reason = !known ? TEXT.checking : !available ? TEXT.needsVoikko : null;
   // The option takes the whole width of the options grid: its words do not widen the first column, so the
   // options above it stay on their lines
   return e('label', { className: 'faust-check', title: reason || TEXT.optionTip, style: { gridColumn: '1 / -1' } },
@@ -100,8 +101,15 @@ export function SearchFormsList({ results, currentIndex, onOpen }) {
   const { groups, listed, total } = useMemo(() => groupByChapter(results), [results]);
   const forms = useMemo(() => formsFound(results), [results]);
 
-  // Seuraava and Edellinen move the current hit: its row comes into view in the list
+  // Seuraava and Edellinen move the current hit: its row comes into view in the list. A new list with the same current
+  // hit (the search repeated while the author types) leaves the list where the author scrolled it (review C-08 c)
+  const shownHitRef = useRef(undefined);
   useEffect(() => {
+    const hit = results[currentIndex] || null;
+    const first = shownHitRef.current === undefined;
+    const moved = first || hitMoved(shownHitRef.current, hit);
+    shownHitRef.current = hit;
+    if (!moved) return;
     const row = rootRef.current && rootRef.current.querySelector('[aria-current="true"]');
     if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
   }, [currentIndex, results]);

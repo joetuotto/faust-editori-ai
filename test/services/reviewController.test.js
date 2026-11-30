@@ -3385,7 +3385,7 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(h.view().lastRun).toMatchObject({ kind: 'ok', outcome: 'ok' });
     expect(h.view().lastRun.lines).toEqual([
       'Tarkistettu <17:02>. 1 havainto.',
-      'Listattua kohtaa ei voitu kysyä mallilta uudelleen, joten se näytetään sellaisena kuin malli sen ensin listasi.'
+      'Listatusta kohdasta ei saatu mallilta toista vastausta, joten se näytetään sellaisena kuin malli sen ensin listasi.'
     ]);
     expect(h.view().findings).toHaveLength(1);
 

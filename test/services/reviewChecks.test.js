@@ -379,8 +379,10 @@ describe('describeCheck', () => {
   test('describeCheck names Käsikirjoituksen kansio for a nonfiction folder name', () => {
     const continuity = byId('continuity');
     // Ruling K-4 at the close of stage P5: the description says that the quick run asks the model twice, in a
-    // sentence that is also true of Tarkista perusteellisesti, which asks once
-    const TWICE = ' Tarkista ja Tarkista koko kirja kysyvät mallilta sen listaamista kohdista vielä toisen kerran, ennen kuin kohdat näytetään; Tarkista perusteellisesti kysyy kerran.';
+    // sentence that is also true of Tarkista perusteellisesti, which asks once. The P11 follow-up 2 (C-07 of stages
+    // P6–P7): it names no commands, so it is true of Analysoi luku as well
+    const TWICE = ' Malli arvioi listaamansa kohdat toisen kerran, ennen kuin ne näytetään; Tarkista perusteellisesti kysyy kerran.';
+    expect(TWICE).not.toMatch(/Tarkista koko kirja|Analysoi/);
     expect(describeCheck(continuity)).toBe('Malli vertaa lukua Tarinakansioon, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.' + TWICE);
     expect(describeCheck(continuity, 'Tarinakansio')).toBe(describeCheck(continuity));
     expect(describeCheck(continuity, 'Käsikirjoituksen kansio')).toBe('Malli vertaa lukua Käsikirjoituksen kansioon, Jatkuvuuskirjan vahvistettuihin kirjauksiin ja aiempien lukujen tiivistelmiin. Havainto näyttää molemmat kohdat.' + TWICE);
@@ -388,6 +390,8 @@ describe('describeCheck', () => {
     expect(continuity.description).toBe(describeCheck(continuity));
     expect(CONFIRM_TEXT.label).toBe('Toinen pyyntö: järjestelmäviesti');
     expect(CONFIRM_TEXT.hint).toContain('lähetetään sille vielä kerran näillä säännöillä');
+    // Said near the top of Näytä kehote (A-11 of stages P6–P7)
+    expect(CONFIRM_TEXT.lead).toBe('Jos malli listaa kohtia, tarkistus lähettää niistä toisen pyynnön. Sen järjestelmäviesti on alimpana.');
     // The stored description is the fiction wording
     expect(continuity.description).toBe(describeCheck(continuity));
   });

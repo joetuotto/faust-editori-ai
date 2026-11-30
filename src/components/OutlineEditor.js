@@ -26,7 +26,7 @@
  */
 import { icons } from './icons.js';
 import {
-  BEATS, BEATS_TEXT, normalizeBeats, addBeat, editBeat, moveBeat, removeBeat, markDone, proposalsOf,
+  BEATS, BEATS_TEXT, normalizeBeats, addBeat, editBeat, moveBeat, removeBeat, restoreBeat, rememberRemoval, removalLine, markDone, proposalsOf,
   acceptProposals, rejectProposals, outlineSummary
 } from '../services/story/beats.js';
 import { OUTLINE_TEXT } from '../services/ai/outlinePass.js';
@@ -100,6 +100,10 @@ function StepRow({ beat, index, total, editing, onEdit, onSave, onCancel, onTogg
   );
 }
 
+// A disabled button shows no tooltip of its own: the span around it carries its reason (menu spec B.8; review C-08 of
+// stage P8: Hyväksy, Hyväksy kaikki and Lisää askel had theirs on the button or none)
+const withReason = (reason, button) => (reason ? e('span', { title: reason, style: { display: 'inline-flex' } }, button) : button);
+
 // A command button that names its reason when it cannot run: a disabled button shows no tooltip of its own,
 // so the span carries it (menu spec B.8)
 function Command({ command, label, busyLabel, icon, primary }) {
@@ -124,22 +128,29 @@ export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propo
   const proposals = proposalsOf(chapter);
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState('');
+  // The steps removed since the outline was last otherwise changed, each with its place: Kumoa puts them back one at a
+  // time, the last first (review A-09 of stage P8; fix round 1 of the P11 follow-up 2, review A-01). Another act on the
+  // outline, or another chapter, ends the offer
+  const [removed, setRemoved] = useState([]);
   const addRef = useRef(null);
   const chapterId = chapter ? chapter.id : null;
 
   // Another chapter: nothing typed or opened for the one before stays
-  useEffect(() => { setEditingId(null); setDraft(''); }, [chapterId]);
+  useEffect(() => { setEditingId(null); setDraft(''); setRemoved([]); }, [chapterId]);
   useEffect(() => {
     if (focusKey && addRef.current) addRef.current.focus();
   }, [focusKey]);
 
   if (!chapter) return null;
   const full = beats.length >= BEATS.MAX_BEATS;
+  // Every write of the outline but Kumoa itself ends the offer to bring a removed step back
+  const change = (fn) => { setRemoved([]); onBeats(fn); };
   const add = () => {
     if (!draft.trim() || full) return;
-    onBeats(list => addBeat(list, draft));
+    change(list => addBeat(list, draft));
     setDraft('');
   };
+  const addReason = full ? BEATS_TEXT.full : !draft.trim() ? BEATS_TEXT.addFirst : null;
   const summary = outlineSummary(beats);
 
   const body = e(React.Fragment, null,
@@ -158,14 +169,31 @@ export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propo
         onEdit: () => setEditingId(beat.id),
         onSave: (text) => {
           setEditingId(null);
-          if (text.trim() && text.trim() !== beat.text) onBeats(list => editBeat(list, beat.id, text));
+          if (text.trim() && text.trim() !== beat.text) change(list => editBeat(list, beat.id, text));
         },
         onCancel: () => setEditingId(null),
         // Unmarked by hand, a step no longer says it was written from an accepted draft (review of P8, C-13)
-        onToggle: (done) => onBeats(list => (done ? markDone(list, beat.id, true) : markDone(list, beat.id, false, { draftedAt: null }))),
-        onMove: (delta) => onBeats(list => moveBeat(list, beat.id, delta)),
-        onRemove: () => onBeats(list => removeBeat(list, beat.id))
+        onToggle: (done) => change(list => (done ? markDone(list, beat.id, true) : markDone(list, beat.id, false, { draftedAt: null }))),
+        onMove: (delta) => change(list => moveBeat(list, beat.id, delta)),
+        onRemove: () => {
+          onBeats(list => removeBeat(list, beat.id));
+          setRemoved(list => rememberRemoval(list, beat, index));
+        }
       }))),
+
+    // The steps just removed can be put back where they stood, the last first
+    removed.length > 0 && e('div', { className: 'faust-outline__removed', role: 'status' },
+      e('span', { className: 'faust-meta' }, removalLine(removed)),
+      e('button', {
+        type: 'button',
+        className: 'faust-btn faust-btn--sm faust-btn--quiet',
+        title: BEATS_TEXT.undoRemoveTip,
+        onClick: () => {
+          const back = removed[removed.length - 1];
+          setRemoved(removed.slice(0, -1));
+          onBeats(list => restoreBeat(list, back.beat, back.index));
+        }
+      }, BEATS_TEXT.undoRemove)),
 
     // A new step
     e('div', { className: 'faust-outline__add', title: full ? BEATS_TEXT.full : undefined },
@@ -181,13 +209,13 @@ export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propo
         onChange: (ev) => setDraft(ev.target.value),
         onKeyDown: (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } }
       }),
-      e('button', {
+      withReason(addReason, e('button', {
         type: 'button',
         className: 'faust-btn faust-btn--sm',
-        disabled: !draft.trim() || full,
-        title: full ? BEATS_TEXT.full : undefined,
+        disabled: !!addReason,
+        title: addReason || undefined,
         onClick: add
-      }, icons.plus({ size: 14 }), BEATS_TEXT.add)
+      }, icons.plus({ size: 14 }), BEATS_TEXT.add))
     ),
 
     // The proposals of Ehdota runko: nothing of them is in the outline before Hyväksy
@@ -199,22 +227,22 @@ export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propo
           e('div', { className: 'faust-serif' }, proposal.text),
           e('div', { className: 'faust-outline__decide' },
             e('button', { type: 'button', className: 'faust-btn faust-btn--sm faust-btn--quiet', onClick: () => onChapter(ch => rejectProposals(ch, [proposal.id])) }, BEATS_TEXT.reject),
-            e('button', {
+            withReason(full ? BEATS_TEXT.full : null, e('button', {
               type: 'button',
               className: 'faust-btn faust-btn--sm',
               disabled: full,
               title: full ? BEATS_TEXT.full : undefined,
-              onClick: () => onChapter(ch => acceptProposals(ch, [proposal.id]))
-            }, BEATS_TEXT.accept))))),
+              onClick: () => { setRemoved([]); onChapter(ch => acceptProposals(ch, [proposal.id])); }
+            }, BEATS_TEXT.accept)))))),
       e('div', { className: 'faust-outline__decide' },
         e('button', { type: 'button', className: 'faust-btn faust-btn--sm faust-btn--quiet', onClick: () => onChapter(ch => rejectProposals(ch)) }, BEATS_TEXT.rejectAll),
-        proposals.length > 1 && e('button', {
+        proposals.length > 1 && withReason(full ? BEATS_TEXT.full : null, e('button', {
           type: 'button',
           className: 'faust-btn faust-btn--sm',
           disabled: full,
           title: full ? BEATS_TEXT.full : undefined,
-          onClick: () => onChapter(ch => acceptProposals(ch))
-        }, `${BEATS_TEXT.acceptAll} (${formatCount(proposals.length)})`)),
+          onClick: () => { setRemoved([]); onChapter(ch => acceptProposals(ch)); }
+        }, `${BEATS_TEXT.acceptAll} (${formatCount(proposals.length)})`))),
       model && e('div', { className: 'faust-meta', style: { overflowWrap: 'anywhere' } }, `Malli: ${model}`)
     ),
 

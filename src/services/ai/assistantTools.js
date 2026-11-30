@@ -30,7 +30,8 @@
  */
 
 const { formatCount } = require('../format.fi.js');
-const { chaptersInOrder, stripTodos } = require('./contextBuilder.js');
+const { stripTodos } = require('./contextBuilder.js');
+const { chapterNumbers, readChapterNumber, sameChapterNumber, hasNestedChapters } = require('../project/chapterTimes.js');
 const { confirmedEntries, formatEntryLine, nameMentioned } = require('../story/ledger.js');
 const { LEMMA_SEARCH, searchWord, searchAllForms, searchParts, searchNear } = require('../language/lemmaSearch.js');
 const { todoRanges } = require('../../editor/termMatch.js');
@@ -375,16 +376,33 @@ const TOOL_DEFINITIONS = deepFreeze([
 
 const TOOL_NAMES = Object.freeze(TOOL_DEFINITIONS.map(tool => tool.name));
 const READ_TOOLS = TOOL_DEFINITIONS.filter(tool => tool.name !== 'ehdota_muutos');
+
+// A book with a chapter under another numbers it 2.1 (chapterTimes.chapterNumbers, ruling 4.1 of amendment A13): its
+// definitions take the chapter's number as text. A book without nested chapters sends the definitions above, as before
+const NESTED_CHAPTER_FIELD = Object.freeze({ type: 'string', description: 'Luvun numero lukujärjestyksessä (1, 2, 2.1, 3 …). Toisen luvun alainen luku on 2.1.' });
+const NESTED_FIELDS = Object.freeze({
+  lue_kirjaukset: Object.freeze({ type: 'string', description: 'Luvun numero (1, 2, 2.1 …): sen luvun kirjaukset.' }),
+  ehdota_muutos: Object.freeze({ type: 'string', description: 'Avoimen luvun numero (1, 2, 2.1 …).' })
+});
+const NESTED_DEFINITIONS = deepFreeze(TOOL_DEFINITIONS.map((tool) => {
+  const properties = tool.input_schema.properties;
+  if (!properties.luku) return tool;
+  return { ...tool, input_schema: { ...tool.input_schema, properties: { ...properties, luku: NESTED_FIELDS[tool.name] || NESTED_CHAPTER_FIELD } } };
+}));
+const NESTED_READ_TOOLS = NESTED_DEFINITIONS.filter(tool => tool.name !== 'ehdota_muutos');
 // The first round of a request for text that changes a quoted passage of the open chapter (toolsFor `change`)
 const CHANGE_CHOICE = Object.freeze({ type: 'tool', name: 'ehdota_muutos' });
 
 /**
  * The definitions a question goes with: the four reading tools, and ehdota_muutos when the assistant may propose
- * text (not in Kysyvä tila). The same frozen objects every time.
- * @param {{ write?: boolean }} [options]
+ * text (not in Kysyvä tila). The same frozen objects every time. `nested` (a book with a chapter under another:
+ * chapterTimes.hasNestedChapters): the chapter's number goes as text (2.1); without it the definitions are as before.
+ * @param {{ write?: boolean, nested?: boolean }} [options]
  */
 function toolDefinitions(options = {}) {
-  return isRecord(options) && options.write === true ? TOOL_DEFINITIONS : READ_TOOLS;
+  const given = isRecord(options) ? options : {};
+  if (given.nested === true) return given.write === true ? NESTED_DEFINITIONS : NESTED_READ_TOOLS;
+  return given.write === true ? TOOL_DEFINITIONS : READ_TOOLS;
 }
 
 /**
@@ -509,10 +527,11 @@ function toolReserve(room, definitions) {
  * A chapter `upTo` names that is not in the book leaves every chapter later.
  */
 function chapterRows(project, upTo = null) {
-  const rows = chaptersInOrder(project).map((chapter, index) => ({
+  // Numbered as the summaries are: a chapter under another is 2.1 (chapterTimes.chapterNumbers)
+  const rows = chapterNumbers(project && project.structure).map(({ chapter, number }) => ({
     chapter,
     id: chapter.id,
-    number: index + 1,
+    number,
     title: oneLine(chapter.title),
     blocked: chapter.noAI === true,
     later: false
@@ -573,13 +592,17 @@ function toolTextRule(options = {}) {
   return given.text === true && given.write === true ? TOOL_RULES.text : null;
 }
 
-// The number or title a model gave; a title is matched without case and the marks around it
+// The number or title a model gave; a title is matched without case and the marks around it. A chapter under another
+// is 2.1, given as text or as a number (2.1 never finds chapter 2, nor 2 chapter 2.1)
 function findRow(rows, value) {
   if (Number.isInteger(value)) return rows.find(row => row.number === value) || null;
   const given = oneLine(typeof value === 'number' ? String(value) : value);
   if (!given) return null;
-  const digits = /^(?:luku\s*)?(\d{1,5})\.?$/i.exec(given);
-  if (digits) return rows.find(row => row.number === Number(digits[1])) || null;
+  const digits = /^(?:luku\s*)?(\d{1,5}(?:\.\d{1,4})*)\.?$/i.exec(given);
+  if (digits) {
+    const number = readChapterNumber(digits[1]);
+    return number === null ? null : rows.find(row => sameChapterNumber(row.number, number)) || null;
+  }
   const plain = given.replace(/^[”"'“«]+|[”"'“»]+$/g, '').trim().toLocaleLowerCase('fi');
   return rows.find(row => row.title.toLocaleLowerCase('fi') === plain) || null;
 }

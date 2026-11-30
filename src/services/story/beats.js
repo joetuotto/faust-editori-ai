@@ -52,7 +52,16 @@ const BEATS_TEXT = Object.freeze({
   rejectAll: 'Hylkää kaikki',
   cardEmpty: 'Lisää runko…',
   cardTip: 'Avaa luvun runko',
-  cardTitle: 'Runko'
+  cardTitle: 'Runko',
+  // The P11 follow-up 2: a disabled control says why (review C-08 of stage P8), and a removed step can be brought back
+  // (A-09: the step, also one written from an accepted draft, was gone at once)
+  addFirst: 'Kirjoita ensin askel.',
+  removed: (number) => `Askel ${number} poistettiin.`,
+  // Several removals in a row: Kumoa takes them back one at a time, the last first (fix round 1 of the P11 follow-up 2,
+  // review A-01)
+  removedMany: (count) => `${formatCount(count)} askelta poistettiin. Kumoa palauttaa ne yksi kerrallaan.`,
+  undoRemove: 'Kumoa',
+  undoRemoveTip: 'Palauta poistettu askel paikalleen'
 });
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -173,6 +182,47 @@ function moveBeat(beats, id, delta) {
 /** A step removed. */
 function removeBeat(beats, id) {
   return normalizeBeats(beats).filter(beat => beat.id !== id);
+}
+
+/**
+ * A removed step put back where it stood (Kumoa of Poista askel, the P11 follow-up 2): its own id, text, mark and
+ * draftedAt. Nothing changes when a step of that id is there again, or the outline is full.
+ * @param {Array} beats
+ * @param {{id: string, text: string, done?: boolean, draftedAt?: string|null}} beat the step as it was removed
+ * @param {number} index its place in the list before it was removed
+ */
+function restoreBeat(beats, beat, index) {
+  const list = normalizeBeats(beats);
+  if (!isRecord(beat) || typeof beat.id !== 'string' || !beat.id || list.some(item => item.id === beat.id)) return list;
+  const text = cleanText(beat.text);
+  if (!text || list.length >= BEATS.MAX_BEATS) return list;
+  const at = Number.isInteger(index) ? Math.max(0, Math.min(list.length, index)) : list.length;
+  const back = { id: beat.id, text, done: beat.done === true, draftedAt: isTime(beat.draftedAt) ? beat.draftedAt : null };
+  return [...list.slice(0, at), back, ...list.slice(at)];
+}
+
+/**
+ * The removals Kumoa can take back, the last one last (fix round 1 of the P11 follow-up 2, review A-01: only the last
+ * removal could be undone, so three quick presses of × lost two steps without a question). A removal adds itself with its
+ * place in the list it was removed from; taken back in the reverse order, each step returns to where it stood. Another
+ * act on the outline, or another chapter, starts the list again (the places belong to the outline as it stood). At most
+ * BEATS.MAX_BEATS are kept, the oldest go first.
+ * @param {Array<{beat: object, index: number}>} removals
+ * @param {object} beat the step as it was removed
+ * @param {number} index its place before it was removed
+ */
+function rememberRemoval(removals, beat, index) {
+  const list = Array.isArray(removals) ? removals.filter(item => isRecord(item) && isRecord(item.beat)) : [];
+  if (!isRecord(beat)) return list;
+  return [...list, { beat, index: Number.isInteger(index) && index >= 0 ? index : list.length }].slice(-BEATS.MAX_BEATS);
+}
+
+/** The line over Kumoa: `Askel 2 poistettiin.`, or for several `3 askelta poistettiin. Kumoa palauttaa …`; '' for none. */
+function removalLine(removals) {
+  const list = Array.isArray(removals) ? removals.filter(item => isRecord(item) && isRecord(item.beat)) : [];
+  if (list.length === 0) return '';
+  if (list.length === 1) return BEATS_TEXT.removed(formatCount(list[0].index + 1));
+  return BEATS_TEXT.removedMany(list.length);
 }
 
 /**
@@ -319,6 +369,9 @@ module.exports = {
   editBeat,
   moveBeat,
   removeBeat,
+  restoreBeat,
+  rememberRemoval,
+  removalLine,
   markDone,
   nextBeat,
   beatPosition,

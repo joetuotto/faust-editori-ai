@@ -243,4 +243,50 @@ function fieldHistoryFor(doc, options) {
   return history;
 }
 
-module.exports = { createFieldHistory, createStepLog, changedEnd, fieldHistoryFor, isTextField, MAX_STEPS, MERGE_MS };
+/**
+ * Kumoa and Tee uudelleen with the focus in a field of Etsi ja korvaa, after a replace (the P11 follow-up 2; older than the
+ * long-manuscript program, noted in amendment A4): the replace just made is undone, not the field's last typing. A replace
+ * leaves a mark (`replaceMark`): the fields as they read then and the project's undo steps it made, in the order it made
+ * them (Korvaa kaikki makes one per chapter). Kumoa and Tee uudelleen in those fields are the project's only while the
+ * field still reads as it did and the replace's own steps are where the mark left them: on top of the project's undo
+ * stack (the steps still done) and of its redo stack (the steps undone). A step typed, undone or redone in the
+ * manuscript since then moves the stacks, and the mark is gone: the field's own history is used (fix round 1 of the
+ * P11 follow-up 2, review C-02: Kumoa in the field undid the typing made after the replace, or a step from before it).
+ * So is typing in the field.
+ * @param {{fields: Object<string, string>, steps: Array<object>, done: number}|null} mark
+ * @param {'undo'|'redo'} direction
+ * @param {string} fieldId the focused field's id
+ * @param {string} value the focused field's value now
+ * @param {{undo?: object, redo?: object}} [tops] the last step of the project's undo stack and of its redo stack now
+ * @returns {{owner: 'project'|'field', mark: object|null}}
+ */
+function replaceUndoOwner(mark, direction, fieldId, value, tops) {
+  if (!mark || typeof mark !== 'object' || !mark.fields || !Object.prototype.hasOwnProperty.call(mark.fields, fieldId)) {
+    return { owner: 'field', mark: mark || null };
+  }
+  if (mark.fields[fieldId] !== value) return { owner: 'field', mark: null };
+  const steps = Array.isArray(mark.steps) ? mark.steps : [];
+  const done = Number.isInteger(mark.done) ? Math.min(Math.max(mark.done, 0), steps.length) : steps.length;
+  const top = tops && typeof tops === 'object' ? tops : {};
+  // The project's history has moved since the replace: its steps are no longer the next ones either way
+  const inPlace = steps.length > 0
+    && (done === 0 || top.undo === steps[done - 1])
+    && (done === steps.length || top.redo === steps[done]);
+  if (!inPlace) return { owner: 'field', mark: null };
+  if (direction === 'undo' && done > 0) return { owner: 'project', mark: { ...mark, done: done - 1 } };
+  if (direction === 'redo' && done < steps.length) return { owner: 'project', mark: { ...mark, done: done + 1 } };
+  return { owner: 'field', mark };
+}
+
+/**
+ * The mark a replace leaves: the find fields as they read, and the project's undo steps the replace made (the commands,
+ * oldest first), all of them done.
+ * @param {Object<string, string>} fields
+ * @param {Array<object>} steps
+ */
+function replaceMark(fields, steps) {
+  const list = Array.isArray(steps) ? steps.filter(step => step && typeof step === 'object') : [];
+  return { fields: { ...(fields || {}) }, steps: list, done: list.length };
+}
+
+module.exports = { createFieldHistory, createStepLog, changedEnd, fieldHistoryFor, isTextField, replaceUndoOwner, replaceMark, MAX_STEPS, MERGE_MS };

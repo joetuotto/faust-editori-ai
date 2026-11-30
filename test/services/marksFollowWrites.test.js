@@ -103,7 +103,7 @@ describe('the wiring of app.js and FaustEditor.js', () => {
 
   test('Korvaa kaikki hands the hits of each chapter as its change list', () => {
     expect(app).toContain('changes.push({ chapter, content, text: replaced.text, ranges: replaced.changes });');
-    expect(app).toContain('changes.forEach(change => setChapterText(change.chapter.id, change.content, change.text, null, change.ranges));');
+    expect(app).toContain('changes.forEach(change => setChapterText(change.chapter.id, change.content, change.text, { noMerge: true }, change.ranges))');
     expect(app).toContain('new window.UpdateContentCommand(setProject, chapterId, oldContent, newContent, meta, changes)');
   });
 

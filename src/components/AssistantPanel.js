@@ -53,6 +53,7 @@ import { ContextRow, useContextPreview } from './ContextRow.js';
 import { getAIClient } from '../services/ai/aiClient.js';
 import { getContextSession } from '../services/ai/contextSession.js';
 import { chaptersInOrder, isChapterBlocked } from '../services/ai/contextBuilder.js';
+import { chapterNumbers, hasNestedChapters } from '../services/project/chapterTimes.js';
 import { failureReason } from '../services/ai/failureNotice.js';
 import { lemmasReady, getLemmaCache } from '../services/language/lemmaCache.js';
 import { relocateTarget } from '../editor/suggestionModel.js';
@@ -97,7 +98,8 @@ function toolPlan(client, config, role, asking, answerTokens, project, chapterId
   const change = allowed && role === 'prose' && !asking && !hasSelection && ask ? !!quotedChange(ask) : false;
   const mode = toolsFor({ allowed, role, asking, hasSelection, change, blocked });
   if (!mode.on) return { ...mode, definitions: null, room: 0, reserve: 0, rules: NONE, textRule: null, upTo: null };
-  const definitions = toolDefinitions({ write: mode.write });
+  // A book with a chapter under another sends the chapter's number as text (2.1; ruling 4.1 of amendment A13)
+  const definitions = toolDefinitions({ write: mode.write, nested: hasNestedChapters(project && project.structure) });
   const room = loopRoom(client.budgetFor(model, answerTokens));
   const upTo = mode.text ? chapterId : null;
   return {
@@ -157,6 +159,8 @@ export function AssistantPanel(props) {
   const reading = questionReading({ question: input, asking, names, choice: kept });
   const answerTokens = ASSISTANT.ANSWER_TOKENS[role];
   const chapters = useMemo(() => chaptersInOrder(project), [project && project.structure]);
+  // The open chapter's number as the summaries give it (2.1 for a chapter under another)
+  const numbered = useMemo(() => chapterNumbers(project && project.structure), [project && project.structure]);
   // Which earlier pairs no longer go because of a chapter marked "Ei tekoälylle" (kept across renders)
   const pairGuardRef = useRef(null);
   if (!pairGuardRef.current) pairGuardRef.current = createPairGuard();
@@ -176,7 +180,7 @@ export function AssistantPanel(props) {
   const tooling = toolPlan(client, aiConfig, role, asking, answerTokens, project, chapterId, hasSelection, { question: input, text, names, blocked });
   const task = assistantTask({
     question: input, asking, role, hasSelection, blocked,
-    chapterLabel: openChapterLabel(chapters, chapterId), recap: history.recap, overheadChars: history.chars + tooling.reserve,
+    chapterLabel: openChapterLabel(numbered, chapterId), recap: history.recap, overheadChars: history.chars + tooling.reserve,
     toolRules: tooling.rules, toolTextRule: tooling.textRule
   });
   const editor = editorRef ? editorRef.current : null;

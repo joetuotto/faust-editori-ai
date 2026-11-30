@@ -143,7 +143,8 @@ describe('Tarkistus: what a Jatkuvuus run was compared with, what it left out, a
   test('the prompt view of the Jatkuvuus check shows the second request\'s rules under the first', () => {
     expect(panel).toContain("import { confirms, confirmTask, confirmRules } from '../services/ai/reviewPass.js';");
     expect(panel).toContain('const asksTwice = !isLocal && confirms(check);');
-    expect(panel).toContain('followUp: secondRules ? { label: CONFIRM_TEXT.label, hint: CONFIRM_TEXT.hint, text: secondRules } : undefined,');
+    // The P11 follow-up 2 (A-11 of stages P6–P7): a lead near the top of the view says there is a second request
+    expect(panel).toContain('followUp: secondRules ? { lead: CONFIRM_TEXT.lead, label: CONFIRM_TEXT.label, hint: CONFIRM_TEXT.hint, text: secondRules } : undefined,');
     const row = read('src/components/ContextRow.js');
     // Stage P10 added `tools` (Liminal Engine's definitions and rounds) after followUp
     expect(row).toContain('export function PromptDialog({ open, built, promptText, systemAsUser, sent, followUp, tools, onClose }) {');

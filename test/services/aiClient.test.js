@@ -222,7 +222,9 @@ describe('constants', () => {
       POST_CANCEL_COOLDOWN_MS: 0,
       SAFETY_TOKENS: 200,
       LOG_INSTRUCTION_MAX: 500,
-      RETRY_ON_REASONING_EXHAUSTED: true
+      RETRY_ON_REASONING_EXHAUSTED: true,
+      // The P11 follow-up 2 (ruling 4.4): an answer the caller stopped reading because it had what it asked for
+      ENOUGH_STOP_REASON: 'enough'
     });
     expect('EDIT_USE_STOP_SEQUENCE' in CLIENT_CONSTANTS).toBe(false);
   });

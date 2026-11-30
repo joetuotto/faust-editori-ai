@@ -114,7 +114,8 @@ describe('the Runko editor: Tietopaneeli ▸ Luku and the card view', () => {
   test('the editor writes through its two callbacks only, and its AI commands carry their reason on a span', () => {
     expect(editorComponent).not.toMatch(/setProject|electronAPI|getAIClient/);
     expect(editorComponent).toContain("e('span', { title: command.title || undefined, style: { display: 'block' } },");
-    expect(editorComponent).toContain('onClick: () => onChapter(ch => acceptProposals(ch, [proposal.id]))');
+    // The removals waiting for Kumoa are a list since fix round 1 of the P11 follow-up 2 (A-01)
+    expect(editorComponent).toContain('onClick: () => { setRemoved([]); onChapter(ch => acceptProposals(ch, [proposal.id])); }');
     expect(editorComponent).toContain('onClick: () => onChapter(ch => rejectProposals(ch))');
     // Unmarked by hand, a step no longer says it was written from an accepted draft (C-13)
     expect(editorComponent).toContain('markDone(list, beat.id, false, { draftedAt: null })');

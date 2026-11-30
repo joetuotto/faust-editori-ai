@@ -914,7 +914,7 @@ export function Popover(props) {
   return props.open === false ? null : e(PopoverFrame, props);
 }
 
-function PopoverFrame({ anchorRef, alignRef, title, width, onClose, footer, layer, menu = false, label, restoreFocus,
+function PopoverFrame({ anchorRef, alignRef, withinRef, title, width, onClose, footer, layer, menu = false, label, restoreFocus,
   closeLabel = 'Sulje', closeTitle, className, avoid, placeKey, children }) {
   const ref = useRef(null);
   // avoid: () => DOMRect-like | null, a box in the page the popover must not lie over (Etsi: the
@@ -967,6 +967,13 @@ function PopoverFrame({ anchorRef, alignRef, title, width, onClose, footer, laye
       const edge = alignRef && alignRef.current;
       const edgeRect = edge ? edge.getBoundingClientRect() : null;
       if (edgeRect && edgeRect.width > 0) left = Math.max(margin, Math.min(window.innerWidth - margin, edgeRect.right - margin) - width);
+      // withinRef: a box the popover stays inside from side to side (the card view: the card's Runko popover lay over
+      // the Tietopaneeli beside it at 1024 × 640; P11 follow-up 2, amendment A7's backlog)
+      const within = withinRef && withinRef.current;
+      const withinRect = within ? within.getBoundingClientRect() : null;
+      if (withinRect && withinRect.width > width + 2 * margin) {
+        left = Math.max(withinRect.left + margin, Math.min(left, withinRect.right - margin - width));
+      }
       el.style.left = left + 'px';
       let top = upwards ? rect.top - gap - el.offsetHeight : rect.bottom + gap;
       // The box to keep clear (the current search hit, when the text cannot scroll it from under the

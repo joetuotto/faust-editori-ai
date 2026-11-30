@@ -141,6 +141,8 @@
     style: { display: 'grid', gridTemplateColumns: columns, gap: 'var(--sp-4)', alignItems: 'start' }
   }, cells.map((cell, index) => e('div', { key: index }, cell)));
 
+  // The hint of Keskeiset kohtaukset (the P11 follow-up 2)
+  const KEY_SCENES_HINT = 'Omia muistiinpanojasi. Magnum Opus kirjoittaa luvun rungosta (Luku ▸ Runko), ei tästä luettelosta.';
   const section = (title, ...children) => e('section', { className: 'faust-section' },
     e('div', { className: 'faust-section__head' }, e('h3', { className: 'faust-section__title' }, title)),
     ...children
@@ -432,6 +434,8 @@
           ),
 
           section('Keskeiset kohtaukset',
+            // Two lists of scenes in one chapter: the field says which one Magnum Opus reads (review A-10 of stage P8)
+            e('div', { key: 'beats-note', className: 'faust-field__hint', style: { marginBottom: 'var(--sp-2)' } }, KEY_SCENES_HINT),
             ...tagEditor({
               id: ID + '-scene',
               label: 'Keskeiset kohtaukset',

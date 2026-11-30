@@ -3992,12 +3992,13 @@ describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
       await kept(failure('http_502', 'Yhdyskäytävä ei vastannut (502).'), 3);
       await kept(answer('', { refused: true }), 3);
       await kept(undefined, 3);
-      // One row answered: the question was answered, and the rows without a verdict stay as they are
-      await kept('1: vaikea sanoa\n2: ehkä\n3: RISTIRIITA', 0);
-      // A row the answer leaves out stays; the others are decided
+      // One row answered: the rows without a verdict stay as they are, and they are counted with the rows that got no
+      // second answer, so that the tab says it (the P11 follow-up 2, review C-08 d of stages P6–P7)
+      await kept('1: vaikea sanoa\n2: ehkä\n3: RISTIRIITA', 2);
+      // A row the answer leaves out stays and is counted; the others are decided
       const some = await run('', { request: twice('2: EI RISTIRIITAA') }).done;
       expect(some.drafts.map(draft => draft.ref.id)).toEqual(['e-wrist', 'e-letters']);
-      expect(some.unasked).toBe(0);
+      expect(some.unasked).toBe(2);
       // An answer that was read: nothing is unasked
       expect((await run('', { request: twice(SECOND) }).done).unasked).toBe(0);
     });

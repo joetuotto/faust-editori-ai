@@ -25,7 +25,7 @@ import { castPlanPrompt, questionsPrompt, profilePrompt, runCharacterRequest, st
 import { VOICE_EDIT, voiceEditNotice } from './src/services/ai/voiceEdit.js';
 // When a chapter's text and its summary last changed (stampEdits, in the project setter) and the chapter
 // tree: a chapter is found by its id also under another chapter (long-manuscript stage P1)
-import { stampEdits, summaryState, flatChapters, outlineNumbers, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
+import { stampEdits, summaryState, flatChapters, chapterNumbers, itemNumbers, itemLabel, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
 // The chapter's summary: the text in use, whose it is, the AI's proposal; Tee tiivistelmä on the request
 // layer; the summary field of the Luku tab and the proposal with Ota käyttöön and Hylkää (stage P2)
 import {
@@ -40,7 +40,7 @@ import { ChapterSummaryField, SummaryProposal } from './src/components/ChapterSu
 import { SuggestionBar } from './src/components/SuggestionBar.js';
 import { AiUsageLogSection } from './src/components/AiUsageLogSection.js';
 import { createSuggestionController } from './src/services/suggestions/suggestionController.js';
-import { fieldHistoryFor } from './src/editor/fieldHistory.js';
+import { fieldHistoryFor, replaceUndoOwner, replaceMark } from './src/editor/fieldHistory.js';
 import { CommandManager } from './src/utils/CommandManager.js';
 // Margin marks follow every change of their chapter's text: the rule, applied in the project setter (F1)
 import { followEdits } from './src/editor/annotationMapping.js';
@@ -95,7 +95,7 @@ import { getLemmaCache, lemmasReady } from './src/services/language/lemmaCache.j
 import { searchAllForms, LEMMA_SEARCH_TEXT } from './src/services/language/lemmaSearch.js';
 import { SearchFormsOption, SearchFormsProgress, SearchFormsNote, SearchFormsList, useFormSearch } from './src/components/SearchFormsList.js';
 import { locateQuote } from './src/editor/locateQuote.js';
-import { projectKind } from './src/services/story/codex.js';
+import { projectKind, folderName, folderCases } from './src/services/story/codex.js';
 import { QuickCheckResult } from './src/components/QuickCheckResult.js';
 import { ChapterReviewBadge, OldAdviceSection } from './src/components/ChapterReviewBadge.js';
 // Runko and Magnum Opus rebuilt on it (long-manuscript stage P8): the outline of a chapter and its editor (Tietopaneeli
@@ -685,6 +685,8 @@ function FAUSTApp() {
   const [outlineProposing, setOutlineProposing] = useState(null);
   const [outlineModels, setOutlineModels] = useState({});
   const outlinePop = usePopover();
+  // The card view's own box: the card's Runko popover stays inside it (P11 follow-up 2)
+  const corkboardRef = useRef(null);
   const [outlineCardId, setOutlineCardId] = useState(null);
 
   // Voice state
@@ -928,6 +930,8 @@ function FAUSTApp() {
   // it current between renders, because fast typing can outrun React state.
   liveContentRef.current = { chapterId: activeChapter?.id, content: activeChapter?.content || '' };
   projectRef.current = project;
+  // The chapter at its draft block, as the newest render opens it (openChapterDraft, set further down)
+  const openDraftRef = useRef(null);
   // Pikamuokkaus reads the editor, the project and the suggestion controller through these getters
   if (!quickEditRef.current) {
     quickEditRef.current = setupQuickEdit({
@@ -940,7 +944,9 @@ function FAUSTApp() {
       // Kirjoita kohdistimeen (I-09): Cmd+K without a selection writes a draft into an insert block at the caret
       writeAtCursor: true,
       // Deleting a saved prompt asks first; askConfirm is declared further down and called only later
-      askConfirm: (...args) => askConfirm(...args)
+      askConfirm: (...args) => askConfirm(...args),
+      // Näytä of the notice about a draft stopped by leaving its chapter: the newest render opens it (openDraftRef)
+      showDraft: (chapterId) => { if (openDraftRef.current) openDraftRef.current(chapterId); }
     });
   }
   // Magnum Opus from the outline (stage P8): the run of Kirjoita rungosta and the drafts of its steps. A step is
@@ -1804,13 +1810,31 @@ function FAUSTApp() {
   // be undone (fieldOwnsUndo). The other fields keep their steps in fieldHistory.js, which listens
   // from the first render on.
   const fieldHistory = fieldHistoryFor(document);
+  // Etsi ja korvaa: after a replace, Kumoa in its fields undoes the replace (fieldHistory.js replaceUndoOwner)
+  const replaceMarkRef = useRef(null);
+  // The undo steps `run` adds to the project's history, oldest first: the steps a replace makes (none when it changed
+  // nothing)
+  const newSteps = (run) => {
+    const history = commandManagerRef.current;
+    const known = new Set(history ? history.undoStack : []);
+    run();
+    return history ? history.undoStack.filter(step => !known.has(step)) : [];
+  };
   const runHistory = (direction) => {
     const active = document.activeElement;
     const inManuscript = active && active.closest && active.closest('.cm-content');
     const inPrompt = active && active.closest && active.closest('.cm-faust-prompt');
-    const fieldUndo = inPrompt
+    let fieldUndo = inPrompt
       ? quickEditRef.current.fieldOwnsUndo()
       : (active && !inManuscript && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA'));
+    if (fieldUndo && !inPrompt && (active.id === 'search-term' || active.id === 'replace-term')) {
+      // Only while the replace's own steps are next in the project's history (fix round 1, review C-02)
+      const history = commandManagerRef.current;
+      const tops = history ? { undo: history.undoStack[history.undoStack.length - 1], redo: history.redoStack[history.redoStack.length - 1] } : null;
+      const routed = replaceUndoOwner(replaceMarkRef.current, direction, active.id, active.value, tops);
+      replaceMarkRef.current = routed.mark;
+      if (routed.owner === 'project') fieldUndo = false;
+    }
     if (fieldUndo) {
       // Every field steps through its own history only. The browser's undo (execCommand) is one stack
       // for the whole window: past the field's own steps it reached the manuscript's editing steps and
@@ -2320,7 +2344,10 @@ function FAUSTApp() {
       return;
     }
 
-    updateChapterContent(content.slice(0, result.start) + replaceTerm + content.slice(result.end));
+    // Its own undo step, never merged with the typing before or after it: Kumoa in the field now undoes this replace,
+    // while that step is the next one to undo
+    const made = newSteps(() => updateChapterContent(content.slice(0, result.start) + replaceTerm + content.slice(result.end), false, { noMerge: true }));
+    replaceMarkRef.current = replaceMark({ 'search-term': searchTerm, 'replace-term': replaceTerm }, made);
 
     // Search again in the new text and go on from the replaced spot
     const results = collectSearchResults(searchTerm);
@@ -2368,7 +2395,9 @@ function FAUSTApp() {
       return;
     }
 
-    changes.forEach(change => setChapterText(change.chapter.id, change.content, change.text, null, change.ranges));
+    // Kumoa in the find fields now undoes the replace, one chapter a step, while those steps are the next ones
+    const made = newSteps(() => changes.forEach(change => setChapterText(change.chapter.id, change.content, change.text, { noMerge: true }, change.ranges)));
+    replaceMarkRef.current = replaceMark({ 'search-term': term, 'replace-term': replaceTerm }, made);
 
     setSearchResults([]);
     setCurrentSearchIndex(-1);
@@ -2382,6 +2411,12 @@ function FAUSTApp() {
     }, 0);
   };
 
+  // Another project opened with Etsi open: its word is searched in the new project (the old hits went with the old one)
+  useEffect(() => {
+    if (projectEpoch === 0 || !showFindDialog || !searchTerm) return;
+    performSearch(searchTerm);
+  }, [projectEpoch]);
+
   // Etsi closes by its close button, its format bar button, Esc, a press outside it, or another popover
   // opening (usePopover). Whatever the path, the hits and the record of the last search go with it.
   const closeFindDialog = () => setShowFindDialog(false);
@@ -2393,6 +2428,8 @@ function FAUSTApp() {
     lastSearchRef.current = '';   // the panel reopens without a stale "Ei osumia"
     // A search by base form that was still waiting for Voikko ends with the panel
     formSearch.cancel();
+    // So does the replace's claim on Kumoa: Etsi opened again starts with the fields' own history (review C-02)
+    replaceMarkRef.current = null;
   }, [showFindDialog]);
 
   // Hits belong to the term and the options they were found with. A new term clears them
@@ -2531,6 +2568,12 @@ function FAUSTApp() {
     setUnsavedChanges(false);
     setSearchResults([]);
     setCurrentSearchIndex(-1);
+    // The record of the last search and a search by base form still waiting for Voikko belong to the project that was
+    // open (review of stages P6–P7, verifier's note 1: with Etsi open, Avaa… showed Ei osumia for the old word in the
+    // new project). An open Etsi searches the new project again (the effect on projectEpoch)
+    lastSearchRef.current = '';
+    formSearch.cancel();
+    replaceMarkRef.current = null;
     // The undo history belongs to the project that was open
     if (commandManagerRef.current) commandManagerRef.current.clear();
     // The writing session counts from the opening (M C.8 row 16): its baseline is the opened manuscript
@@ -3270,6 +3313,8 @@ function FAUSTApp() {
     outlineNotices.close('step', current.chapterId);
     const result = await run.writeNext();
     if (projectEpochRef.current !== epoch || result.ok) return;
+    // An outline emptied while the bar was open: the Runko editor with its hint (review C-14 of stage P8)
+    if (result.code === 'no-beats') { run.open(current.chapterId); showOutlineEditor(current.chapterId, { hint: true }); return; }
     if (result.code === 'all-done') notify('info', OUTLINE_TEXT.allDone);
     else if (result.code === 'noAI') notify('warning', MESSAGES.noAI);
     else if (result.message) notify(result.code === 'conflict' || result.code === 'prompt' ? 'warning' : 'info', result.message);
@@ -3282,6 +3327,21 @@ function FAUSTApp() {
     if (!block || !Number.isFinite(block.pos) || typeof editor.scrollToPos !== 'function') return;
     editor.scrollToPos(block.pos, Math.round((editor.clientHeight || 0) / 8));
   };
+  // Näytä of the notice about a draft stopped by leaving its chapter (fix round 1 of the P11 follow-up 2, review C-05;
+  // rule A3): the chapter opens, and the page goes to the draft when the chapter keeps one. Called through openDraftRef,
+  // so it reads the render of the press
+  const openChapterDraft = (chapterId) => {
+    if (!findChapter(projectRef.current.structure, chapterId)) return;
+    if (focusMode) toggleFocusMode();
+    if (corkboardEnabled || liveContentRef.current.chapterId !== chapterId) {
+      setCorkboardEnabled(false);
+      setActiveChapterId(chapterId);
+      setTimeout(showStepDraft, 100);
+    } else {
+      showStepDraft();
+    }
+  };
+  openDraftRef.current = openChapterDraft;
 
   // Kirjoita rungosta (the stone, Työkalut ▸ Tekoäly ▸ Magnum Opus, the Tekoäly tab, the Runko section and the card's
   // popover): it opens the bar of the chapter, where the author chooses where a step goes and writes it with
@@ -3296,7 +3356,9 @@ function FAUSTApp() {
     const run = outlineRunRef.current;
     const current = run.current();
     const onScreen = !corkboardEnabled && liveContentRef.current.chapterId === id;
-    if (current && current.chapterId === id && onScreen) {
+    // An outline emptied while its bar is open goes on to open(), which closes the bar and opens the Runko editor
+    const emptied = outlineLabel((findChapter(projectRef.current.structure, id) || {}).beats) === null;
+    if (current && current.chapterId === id && onScreen && !emptied) {
       if (focusMode) toggleFocusMode();
       if (run.isStepDraft(suggestionInfo)) showStepDraft();
       return;
@@ -4425,7 +4487,9 @@ function FAUSTApp() {
     // (notifications, popovers); 0px for a closed panel
     style: {
       '--left-col-w': sidebarCollapsed ? '0px' : 'var(--sidebar-w)',
-      '--right-col-w': rightNow.engine || rightNow.language ? 'var(--aipanel-w)' : rightNow.inspector ? 'var(--inspector-w)' : '0px'
+      // Jatkuvuuskirja stands in the same slot: a notification that stays no longer lies over its view switch (review
+      // A-04 of stage P4; the P11 follow-up 2)
+      '--right-col-w': rightNow.engine || rightNow.language || rightNow.ledger ? 'var(--aipanel-w)' : rightNow.inspector ? 'var(--inspector-w)' : '0px'
     }
   },
     // Dialogs that can appear over anything else
@@ -5052,6 +5116,7 @@ function FAUSTApp() {
       },
         // Corkboard view (when enabled)
         corkboardEnabled ? e('div', {
+          ref: corkboardRef,
           className: 'faust-corkboard',
           style: {
             flex: 1,
@@ -5083,8 +5148,9 @@ function FAUSTApp() {
             }, 'Kätke korttinäkymä')
           ),
 
-          // Cards grid
-          e('div', { className: 'faust-cardgrid' },
+          // Cards grid. A card's number is the chapter's number of chapterNumbers, as Jatkuvuuskirja and the model read
+          // it; a folder that is no chapter has none (fix round 1 of the P11 follow-up 2, review C-07)
+          ((cardNumbers) => e('div', { className: 'faust-cardgrid' },
             project.structure.map((chapter, idx) =>
               e('div', {
                 key: chapter.id,
@@ -5143,7 +5209,7 @@ function FAUSTApp() {
                 // Card head: the title and the chapter's number
                 e('div', { className: 'faust-card__head' },
                   e('h3', { className: 'faust-card__title' }, chapter.title || 'Nimetön luku'),
-                  e('span', { className: 'faust-meta' }, String(idx + 1))
+                  cardNumbers.get(chapter) != null && e('span', { className: 'faust-meta' }, String(cardNumbers.get(chapter)))
                 ),
 
                 // Synopsis preview, upright and clamped to three lines: the summary in use (readSummary; an AI
@@ -5191,7 +5257,7 @@ function FAUSTApp() {
               title: 'Lisää uusi luku loppuun (' + shortcut('CmdOrCtrl+Shift+N') + ')',
               onClick: () => addChapter()
             }, '+ Uusi luku')
-          ),
+          ))(new Map(itemNumbers(project.structure).map(row => [row.chapter, row.number]))),
 
           // The outline of one card's chapter, the same editor as on the Luku tab (stage P8)
           outlinePop.open && (() => {
@@ -5200,6 +5266,8 @@ function FAUSTApp() {
             const commands = outlineCommands(chapter);
             return e(Popover, {
               ...outlinePop.popoverProps,
+              // Inside the card view: never over the Tietopaneeli beside it (amendment A7's backlog)
+              withinRef: corkboardRef,
               title: `${BEATS_TEXT.title} – ${chapter.title || 'Nimetön luku'}`,
               width: 400,
               className: 'faust-popover--result'
@@ -6005,9 +6073,11 @@ function FAUSTApp() {
                 style: { flex: '1 1 auto', minWidth: 0, maxWidth: '280px' }
               },
                 e('option', { value: '', disabled: true }, 'Valitse luku'),
-                outlineNumbers(project.structure).map(({ chapter: ch, number, depth }) =>
-                  e('option', { key: ch.id, value: ch.id },
-                    `${depth === 0 ? `${number}.` : number} ${ch.title || 'Nimetön luku'}${ch.id === activeChapterId ? ' (auki vasemmalla)' : ''}`)
+                // Numbered as Jatkuvuuskirja and the model number them (chapterNumbers); a folder that is no chapter has
+                // no number (fix round 1 of the P11 follow-up 2, review C-07)
+                itemNumbers(project.structure).map((row) =>
+                  e('option', { key: row.chapter.id, value: row.chapter.id },
+                    `${itemLabel(row, row.chapter.title)}${row.chapter.id === activeChapterId ? ' (auki vasemmalla)' : ''}`)
                 )
               ),
 
@@ -6147,18 +6217,20 @@ function FAUSTApp() {
               })(),
 
               // Summaries of all chapters, a chapter under another one included and numbered as the chapter list
-              // numbers it (2.1; fix round 1 of the P11 follow-up 1, review C-07)
+              // numbers it (2.1; fix round 1 of the P11 follow-up 1, review C-07), by chapterNumbers (fix round 1 of the
+              // P11 follow-up 2, review C-07)
               splitViewType === 'outline' && e('div', { style: { padding: '0 var(--sp-5)' } },
                 viewTitle('Lukujen tiivistelmät'),
                 e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' } },
-                  outlineNumbers(project.structure).map(({ chapter: ch, number, depth }) => {
+                  itemNumbers(project.structure).map((row) => {
+                    const ch = row.chapter;
                     const summary = readSummary(ch);
                     return e('div', {
                       key: ch.id,
                       className: ch.id === activeChapterId ? 'faust-card faust-card--compact is-selected' : 'faust-card faust-card--compact',
                       'aria-current': ch.id === activeChapterId ? 'true' : undefined
                     },
-                      e('h3', { className: 'faust-card__title', style: { margin: 0 } }, `${depth === 0 ? `${number}.` : number} ${ch.title || 'Nimetön luku'}`),
+                      e('h3', { className: 'faust-card__title', style: { margin: 0 } }, itemLabel(row, ch.title)),
                       summary
                         ? e('p', { className: 'faust-card__body', style: { margin: 0 } }, summary)
                         : e('p', { className: 'faust-meta', style: { margin: 0 } }, 'Ei tiivistelmää')
@@ -6631,12 +6703,17 @@ function FAUSTApp() {
           inspectorTab === 'ai' && !aiDisabled && !chapterNoAI && e('section', { className: 'faust-section' },
             e('div', { className: 'faust-section__head' }, e('div', { className: 'faust-section__title' }, 'Kirjoita tekoälyn kanssa')),
 
-            e('button', {
-              className: 'faust-btn faust-btn--block faust-btn--primary',
-              onClick: () => openWritePrompt(),
-              disabled: !activeChapter || corkboardEnabled,
-              title: !activeChapter ? 'Avaa ensin luku' : corkboardEnabled ? 'Kätke ensin korttinäkymä' : undefined
-            }, 'Kirjoita tekoälyn kanssa…'),
+            // A disabled button shows no tooltip of its own: the span carries its reason (menu spec B.8; review C-08 of P8)
+            (() => {
+              const reason = !activeChapter ? 'Avaa ensin luku' : corkboardEnabled ? 'Kätke ensin korttinäkymä' : null;
+              const button = e('button', {
+                className: 'faust-btn faust-btn--block faust-btn--primary',
+                onClick: () => openWritePrompt(),
+                disabled: !!reason,
+                title: reason || undefined
+              }, 'Kirjoita tekoälyn kanssa…');
+              return reason ? e('span', { title: reason, style: { display: 'block' } }, button) : button;
+            })(),
 
             e('div', { className: 'faust-meta', style: { marginTop: 'var(--sp-2)' } },
               'Tekoäly kirjoittaa kohdistimen kohdalle luonnoksen ohjeesi mukaan. Luonnos tulee lukuun vasta, kun hyväksyt sen.')
@@ -6715,12 +6792,14 @@ function FAUSTApp() {
                 e('div', { className: 'faust-section__title' }, 'Tarinan tiedot')
               ),
               e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
-                e('div', { className: 'faust-meta' }, 'Hahmot ja paikat, jotka tekoäly on poiminut luvuista.'),
+                // Nothing extracts these any more (stage P8 removed the tracker): the line says where they came from and
+                // where names go now (the P11 follow-up 2; amendment A7's backlog)
+                e('div', { className: 'faust-meta' }, `Hahmot ja paikat, jotka tekoäly poimi luvuista sovelluksen aiemmissa versioissa. Uusia ei enää poimita: kirjaa nimet ${folderCases(project).into}.`),
 
                 // Read-only counts are .faust-kv rows on the panel's edge, as under Projektin tiedot (one recipe, V 4.4)
                 e('div', null,
-                  e('div', { className: 'faust-kv' }, e('span', null, 'Hahmoja:'), e('span', null, characters.length.toLocaleString('fi-FI'))),
-                  e('div', { className: 'faust-kv' }, e('span', null, 'Paikkoja:'), e('span', null, locations.length.toLocaleString('fi-FI')))
+                  e('div', { className: 'faust-kv' }, e('span', null, 'Hahmoja:'), e('span', null, formatCount(characters.length))),
+                  e('div', { className: 'faust-kv' }, e('span', null, 'Paikkoja:'), e('span', null, formatCount(locations.length)))
                 ),
 
                 e('button', {
@@ -7165,7 +7244,8 @@ function FAUSTApp() {
             // Why Poimi kirjaukset waits: another AI command runs (its own run is the panel's `run`)
             held: analysisBusy === 'ledger' ? null : waitReason('ledger', sigilHeld()),
             onExtract: runLedgerExtraction,
-            onStop: stopLedgerExtraction
+            onStop: stopLedgerExtraction,
+            askConfirm
           })))
     ),
 
@@ -8360,6 +8440,10 @@ function FAUSTApp() {
       const threads = project.plotThreads || [];
       const lastIndex = Math.max(chapters.length - 1, 0);
       const threadHues = THREAD_HUES;
+      // A card's number is the one Jatkuvuuskirja and the model read (ruling 4.1 of A13): a folder is no chapter and
+      // takes no number line, so an empty folder no longer shifts the numbers after it (the lead's close of the P11
+      // follow-up 2). The bars still stand under the cards by their place
+      const chapterNumberOf = new Map(chapterNumbers(chapters).map(row => [row.chapter, row.number]));
       // A chapter position as the bars have always read it (the source of the bars is a later fix), kept inside the strip
       const chapterPosition = (value, fallback) => (
         typeof value === 'number' && Number.isFinite(value)
@@ -8387,6 +8471,7 @@ function FAUSTApp() {
                   const words = (chapter.content || '').split(/\s+/).filter(Boolean).length;
                   const status = normStatus(chapter.status);
                   const isActive = chapter.id === activeChapterId;
+                  const numberLine = chapterNumberOf.has(chapter) ? `Luku ${chapterNumberOf.get(chapter)}` : '';
 
                   return e('button', {
                     key: chapter.id || idx,
@@ -8400,11 +8485,11 @@ function FAUSTApp() {
                       closeTimeline();
                     }
                   },
-                    e('span', { className: 'faust-meta' }, `Luku ${idx + 1}`),
+                    e('span', { className: 'faust-meta' }, numberLine || '\u00a0'),
                     // The chapter's title is the author's words: serif, as the thread names beside it. A title that
                     // only repeats the number line (Luku 4) is not shown twice; its line stays (empty), so the
                     // word counts of the row share one line
-                    (chapter.title || '').trim() !== `Luku ${idx + 1}`
+                    !numberLine || (chapter.title || '').trim() !== numberLine
                       ? e('span', {
                           className: 'faust-card__title faust-card__title--author',
                           style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }

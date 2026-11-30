@@ -50,6 +50,8 @@ const TEXT = Object.freeze({
   // capital tells a name from another word, at its start nothing does
   optionTip: 'Etsi sanan kaikki taivutusmuodot kaikista luvuista: talo löytää myös muodot talossa ja taloon. Virkkeen alussa nimi ja samoin kirjoitettu sana eivät erotu toisistaan: Anna voi olla nimi tai sanan antaa muoto.',
   needsVoikko: 'Vaatii Voikon.',
+  // Before Voikko's first answer the option waits, and says why (review C-08 a of stages P6–P7, menu spec B.8)
+  checking: 'Tarkistetaan, onko Voikko asennettu…',
   noReplace: 'Korvaus ei ole käytössä, kun haetaan kaikkia taivutusmuotoja.',
   otherOption: 'Ei käytössä, kun haetaan kaikkia taivutusmuotoja.',
   // Luku 3/12: the chapters that have been read into words so far
@@ -282,16 +284,38 @@ function groupByChapter(results, options) {
 /**
  * The forms a search found, the most frequent first: what "Kaikki taivutusmuodot" means for this word.
  * @param {Array<{text: string}>} results
- * @returns {Array<{form: string, count: number}>} in lower case, so Talossa and talossa are one form
+ * @returns {Array<{form: string, count: number}>} one form whatever its case (Talossa and talossa are one), written as
+ *   the text has it most often
  */
 function formsFound(results) {
+  // One form whatever its case; it is written as the text has it most often (review A-13 of stages P6–P7: the line read
+  // `pekka 37 · pekan 7`), and of two spellings as often the first in the text
   const counts = new Map();
   for (const result of Array.isArray(results) ? results : []) {
-    const form = asText(result && result.text).normalize('NFC').replace(/\s+/g, ' ').toLocaleLowerCase('fi');
-    if (form) counts.set(form, (counts.get(form) || 0) + 1);
+    const written = asText(result && result.text).normalize('NFC').replace(/\s+/g, ' ');
+    const form = written.toLocaleLowerCase('fi');
+    if (!form) continue;
+    const had = counts.get(form) || { count: 0, spellings: new Map() };
+    had.count += 1;
+    had.spellings.set(written, (had.spellings.get(written) || 0) + 1);
+    counts.set(form, had);
   }
-  return Array.from(counts, ([form, count]) => ({ form, count }))
-    .sort((a, b) => b.count - a.count || a.form.localeCompare(b.form, 'fi'));
+  const shownAs = (spellings) => Array.from(spellings).reduce((best, item) => (item[1] > best[1] ? item : best))[0];
+  return Array.from(counts, ([form, item]) => ({ form: shownAs(item.spellings), key: form, count: item.count }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key, 'fi'))
+    .map(({ form, count }) => ({ form, count }));
+}
+
+/**
+ * Has the current hit moved to another place? The hit list keeps the current hit in view only when it does: a search
+ * repeated while the author types gives a new list each time, and a list the author scrolled must stay where it is
+ * (review C-08 c of stages P6–P7).
+ * @param {object|null} before the current hit of the earlier list
+ * @param {object|null} after the current hit now
+ */
+function hitMoved(before, after) {
+  const key = (hit) => (hit && typeof hit === 'object' ? `${String(hit.chapterId)}:${hit.start}:${hit.end}` : '');
+  return key(before) !== key(after);
 }
 
 /**
@@ -447,6 +471,7 @@ module.exports = {
   searchNear,
   groupByChapter,
   formsFound,
+  hitMoved,
   runFormSearch,
   createFormSearch
 };

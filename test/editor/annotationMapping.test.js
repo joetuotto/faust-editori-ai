@@ -953,3 +953,55 @@ describe('followEdits: the entries of Jatkuvuuskirja follow the text of their ch
     expect(out.structure[0].ledger.every(item => item.located && reads(next, item) === item.quote)).toBe(true);
   });
 });
+
+// The P11 follow-up 2 (amendment A4's backlog: "the limits of the place rule in the fix report's section 6"). Each limit
+// as the rule stands now, so that a change to it is seen: the first two are rare and never silent (the entry is flagged
+// or placed where its words stand), the third is the aligner's own bound
+describe('followEdits: the limits of the place rule, as they stand', () => {
+  const Q = 'puoli kymmenen';
+  const entryOn = (text, at, extra = {}) => ({
+    id: 'aika', kind: 'time', subject: 'Bussi', subjectId: null, text: 'Bussi lähtee puoli kymmenen.', quote: Q,
+    from: at, to: at + Q.length, located: true, status: 'confirmed', resolved: false, resolvedIn: null, note: '',
+    createdAt: '2026-11-30T10:00:00.000Z', statusAt: '2026-11-30T10:00:00.000Z', source: 'author', model: null, logId: null, ...extra
+  });
+  const book = (content, ledger) => ({ title: 'Kirja', structure: [{ id: 'a', title: 'a', content, wordCount: 1, ledger }] });
+  const step = (state, changes) => {
+    const content = apply(state.structure[0].content, changes);
+    return M.followEdits(state, { ...state, structure: [{ ...state.structure[0], content }] }, { chapterId: 'a', changes });
+  };
+
+  test('limit 1: one update that writes the entry\'s words in two places (not Kumoa) leaves it flagged', () => {
+    const TEXT2 = 'Bussi lähti puoli kymmenen. Marketta odotti.';
+    const at = TEXT2.indexOf(Q);
+    let state = book(TEXT2, [entryOn(TEXT2, at)]);
+    // The passage replaced by a paste that holds the words twice
+    state = step(state, [{ from: at, to: at + Q.length, insert: 'puoli kymmenen tai puoli kymmenen' }]);
+    const entry = state.structure[0].ledger[0];
+    expect(entry.located).toBe(false);
+    expect(entry.status).toBe('confirmed');
+  });
+
+  test('limit 2: a flagged entry does not take the same words elsewhere when a letter is typed and deleted inside them', () => {
+    const TWICE = 'Bussi lähti puoli kymmenen. Pekka tuli vasta puoli kymmenen jälkeen.';
+    const second = TWICE.lastIndexOf(Q);
+    const first = TWICE.indexOf(Q);
+    let state = book(TWICE, [entryOn(TWICE, second)]);
+    // The entry's own passage edited: flagged, remembers its place
+    state = step(state, [{ from: second + 6, to: second + Q.length, insert: 'yksitoista' }]);
+    expect(state.structure[0].ledger[0].located).toBe(false);
+    // A letter typed inside the other passage, then deleted again: the deletion writes those words back
+    state = step(state, [{ from: first + 3, to: first + 3, insert: 'x' }]);
+    state = step(state, [{ from: first + 3, to: first + 4, insert: '' }]);
+    expect(state.structure[0].ledger[0]).toMatchObject({ located: false, status: 'confirmed', quote: Q });
+  });
+
+  test('limit 2 without a remembered place (an old file): the deletion does not place the entry either', () => {
+    const TWICE = 'Bussi lähti puoli kymmenen. Pekka tuli vasta puoli kymmenen jälkeen.';
+    const first = TWICE.indexOf(Q);
+    const edited = TWICE.replace('vasta puoli kymmenen', 'vasta puoli yksitoista');
+    let state = book(edited, [entryOn(edited, 0, { located: false, from: null, to: null })]);
+    state = step(state, [{ from: first + 3, to: first + 3, insert: 'x' }]);
+    state = step(state, [{ from: first + 3, to: first + 4, insert: '' }]);
+    expect(state.structure[0].ledger[0].located).toBe(false);
+  });
+});

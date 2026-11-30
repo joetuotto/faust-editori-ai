@@ -594,6 +594,53 @@ function parseFindings(responseText, options) {
 // Judging one answer
 // ---------------------------------------------------------------------------
 
+/**
+ * Where the row after the `max`th begins in a streamed answer, or -1 while the answer has no more than `max` rows (ruling
+ * 4.4 of amendment A13: the quick Jatkuvuus run stops reading after the twelfth complete row, since no more cards are
+ * shown of one answer; a clean chapter's first answer once ran to 25 rows and its limit). A row begins as parseFindings
+ * begins one: at a quote or note label when the row before already has that field. The offset is that line's start, so
+ * the text before it holds `max` whole rows. An answer that opens with reasoning is never cut here.
+ * With `counts`, only the whole rows it accepts count toward `max` (fix round 1 of the P11 follow-up 2, review C-08: a row
+ * the pass drops by its own words, one that denies itself or says it repeats another, would otherwise take the place of
+ * a row past the twelfth that fills a card).
+ * @param {string} responseText the answer so far
+ * @param {number} max rows to keep
+ * @param {(finding: object) => boolean} [counts] a whole row as parseFindings reads it: does it count
+ * @returns {number}
+ */
+function answerRowsEnd(responseText, max, counts) {
+  const text = asText(responseText);
+  const limit = positiveInt(max);
+  if (limit === null || THINK_OPEN.test(text)) return -1;
+  const counted = typeof counts === 'function' ? counts : null;
+  // Does the whole row text.slice(from, to) count
+  const countsRow = (from, to) => {
+    if (!counted) return true;
+    const row = parseFindings(text.slice(from, to), { max: 1 }).findings[0];
+    return !!row && counted(row) === true;
+  };
+  let rows = 0;
+  let fields = null;
+  let rowStart = -1;
+  let at = 0;
+  for (const line of text.split('\n')) {
+    const start = at;
+    at += line.length + 1;
+    const match = FENCE_LINE.test(line) ? null : LABEL_LINE.exec(line.replace(/\r$/, ''));
+    if (!match) continue;
+    const name = FIELD_OF.get(match[2].toUpperCase().replace(/\s+/g, ' '));
+    if (fields === null || ((name === 'quote' || name === 'note') && fields.has(name))) {
+      // The row before is whole now that the next one begins
+      if (rowStart >= 0 && countsRow(rowStart, start)) rows += 1;
+      if (rows >= limit) return start;
+      rowStart = start;
+      fields = new Set();
+    }
+    fields.add(name);
+  }
+  return -1;
+}
+
 const verdict = (status, reason, message, fatal = false) => ({ status, reason, message, fatal });
 
 /**
@@ -878,6 +925,10 @@ function contextSources(built) {
 }
 
 const LEDGER_SOURCE_PARTS = ['ledger', 'ledgerState', 'ledgerOpen'];
+// A chapter number as chapterTimes.chapterNumbers gives it: a whole number, or text such as '2.1' for a chapter under
+// another (the rule of chapterTimes.isChapterNumber; this file loads nothing but plainView)
+const isChapterNumber = (value) => (Number.isInteger(value) && value > 0)
+  || (typeof value === 'string' && /^[1-9]\d{0,3}(?:\.\d{1,4})*$/.test(value));
 
 /**
  * The entries of Jatkuvuuskirja a built request carries, each with its short id as the model saw it.
@@ -899,7 +950,8 @@ function ledgerSources(built) {
       if (!entry || typeof entry.key !== 'string' || !entry.key || typeof entry.id !== 'string' || seen.has(entry.key)) continue;
       seen.add(entry.key);
       const title = asText(entry.title).trim();
-      const number = Number.isFinite(entry.number) ? entry.number : null;
+      // A whole number, or a nested chapter's text number (2.1: chapterTimes.chapterNumbers)
+      const number = isChapterNumber(entry.number) ? entry.number : null;
       sources.push({
         key: entry.key.toUpperCase(),
         id: entry.id,
@@ -1037,8 +1089,9 @@ function nameEntries(note, entries, manuscript) {
 }
 
 /**
- * The source a model named under LÄHDE: "Luku 2", "luku 2: Matka",
- * "Liisa Koskela", "tarinakansio: Mökki (paikka)".
+ * The source a model named under LÄHDE: "Luku 2", "luku 2: Matka", "Luku 2.1" (a chapter under another, ruling 4.1
+ * of amendment A13), "Liisa Koskela", "tarinakansio: Mökki (paikka)". "Luku 2" is never the summary of chapter 2.1,
+ * nor "Luku 2.1" that of chapter 2.
  * @returns {object|null}
  */
 function resolveSource(label, sources) {
@@ -1046,9 +1099,9 @@ function resolveSource(label, sources) {
   const list = Array.isArray(sources) ? sources : [];
   if (!named) return null;
 
-  const chapter = /Luku\s+(\d+)/i.exec(named);
+  const chapter = /Luku\s+(\d{1,4}(?:\.\d{1,4})*)(?!\d|\.\d)/i.exec(named);
   if (chapter) {
-    const start = new RegExp(`^Luku\\s+${chapter[1]}(?!\\d)`, 'i');
+    const start = new RegExp(`^Luku\\s+${chapter[1].replace(/\./g, '\\.')}(?!\\d|\\.\\d)`, 'i');
     const summary = list.find(source => source.kind === 'summary' && start.test(source.text));
     if (summary) return summary;
   }
@@ -1306,6 +1359,12 @@ function deniesItself(finding) {
 // "… ristiriidassa K23:n kanssa (toistettu havainto).")
 const REPEATS_ITSELF = /(?<![\p{L}])toistettu\s+havainto/iu;
 const repeatsItself = (finding) => REPEATS_ITSELF.test(asText(finding && finding.note));
+// A whole row of the quick Jatkuvuus run's first answer that can become a card: it has its quote and its note, and the
+// pass does not drop it by its own words (deniesItself, repeatsItself). Rows the second look takes back, or a `Sama …`
+// row beside the one it repeats, are known only later: the stop of ruling 4.4 counts them (fix round 1, review C-08)
+function countsAsCard(finding) {
+  return !!finding && finding.complete === true && !deniesItself(finding) && !repeatsItself(finding);
+}
 // A row that opens by calling itself the same as one before it (the verifier of stage P5, note 7: the next line of a
 // dialogue was a second card `Sama ristiriita: …` against the same entry). Read only when a row before it names the
 // same source
@@ -1619,6 +1678,9 @@ function runReview(params) {
     const verdicts = parseVerdicts(answer.text, drafts.length);
     // An answer that says nothing readable of any row is no answer to the second question
     if (verdicts.every(verdict => verdict === null)) return unasked();
+    // A row the answer says nothing readable of, beside rows it does answer, stays as the first answer gave it and is
+    // counted with the rows that got no second answer, so the tab says so (review C-08 d of stages P6–P7)
+    result.unasked += verdicts.filter(verdict => verdict === null).length;
     return drafts.filter((draft, index) => {
       if (verdicts[index] !== 'no') return true;
       result.denied += 1;
@@ -1663,6 +1725,10 @@ function runReview(params) {
       maxTokens: plan.task.answerTokens,
       // Without reasoning, as the model trial ran it (P0: thinking disabled, temperature 0)
       ...(quiet ? { thinking: 'off', temperature: 0 } : {}),
+      // The quick Jatkuvuus run reads no more than the rows its cards can show: the answer stops after the twelfth whole
+      // row (ruling 4.4 of amendment A13). The request layer ends the stream there, and the answer is whole as asked
+      // Rows the pass drops by their own words do not count (fix round 1, review C-08)
+      ...(confirms(check) ? { enough: (streamed) => { const end = answerRowsEnd(streamed, askedOf(check), countsAsCard); return end >= 0 ? end : null; } } : {}),
       meta: {
         action: 'review',
         actionLabel: isThorough(check) ? `Tarkistus: ${check.label} (perusteellinen)` : `Tarkistus: ${check.label}`,
@@ -1905,6 +1971,8 @@ module.exports = {
   planBatches,
   planReview,
   parseFindings,
+  answerRowsEnd,
+  countsAsCard,
   judgeBatch,
   anchorQuote,
   anchorFindings,

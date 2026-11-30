@@ -9,6 +9,7 @@ const {
   STATE_LABELS,
   projectKind,
   folderName,
+  folderCases,
   typesFor,
   createEntry,
   normalizeEntry,
@@ -99,6 +100,19 @@ describe('shape', () => {
     expect(folderName({ genre: 'fiction' })).toBe('Tarinakansio');
     expect(folderName(undefined)).toBe('Tarinakansio');
     expect(folderName({ genre: 'nonfiction' })).toBe('Käsikirjoituksen kansio');
+  });
+
+  // The lead's close of the P11 follow-up 2 (review C-14): the cases come from one table, not from comparing the name
+  test('folderCases: the name and its genitive, illative, inessive and elative', () => {
+    expect(folderCases({ genre: 'fiction' })).toEqual({
+      name: 'Tarinakansio', of: 'Tarinakansion', into: 'Tarinakansioon', in: 'Tarinakansiossa', from: 'Tarinakansiosta'
+    });
+    expect(folderCases(undefined).name).toBe(folderName(undefined));
+    expect(folderCases({ genre: 'nonfiction' })).toEqual({
+      name: 'Käsikirjoituksen kansio', of: 'Käsikirjoituksen kansion', into: 'Käsikirjoituksen kansioon',
+      in: 'Käsikirjoituksen kansiossa', from: 'Käsikirjoituksen kansiosta'
+    });
+    expect(Object.isFrozen(folderCases({ genre: 'nonfiction' }))).toBe(true);
   });
 
   test('createEntry defaults: state mentioned, empty lists, type by project kind', () => {

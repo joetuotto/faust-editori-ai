@@ -19,6 +19,7 @@
 const { formatCount } = require('../format.fi.js');
 const { asIsNotice, failureReason } = require('./failureNotice.js');
 const { isChapterBlocked, chaptersInOrder } = require('./contextBuilder.js');
+const { chapterNumbers, isChapterNumber } = require('../project/chapterTimes.js');
 const { trimToSentence } = require('../../editor/sentences.js');
 const { relocateTarget } = require('../../editor/suggestionModel.js');
 const { projectTerms } = require('../language/lemmaCache.js');
@@ -740,13 +741,19 @@ function assistantRules({ asking = false, role = 'analysis', hasSelection = fals
   return rules;
 }
 
-/** 'luku 3: ”Paluu”' for the rule that names the open chapter, from the chapters in reading order. */
+/**
+ * 'luku 3: ”Paluu”' for the rule that names the open chapter. `chapters`: the rows of chapterTimes.chapterNumbers (a
+ * chapter under another is 'luku 2.1'), or chapters in reading order, numbered by their place (as before).
+ */
 function openChapterLabel(chapters, chapterId) {
   const list = Array.isArray(chapters) ? chapters : [];
-  const index = list.findIndex(chapter => chapter && chapter.id === chapterId);
+  const index = list.findIndex(item => item && item.id === chapterId);
   if (index === -1) return '';
-  const title = oneLine(list[index].title);
-  return title ? `luku ${index + 1}: ”${title}”` : `luku ${index + 1}`;
+  const item = list[index];
+  const row = isRecord(item.chapter) && isChapterNumber(item.number);
+  const number = row ? item.number : index + 1;
+  const title = oneLine((row ? item.chapter : item).title);
+  return title ? `luku ${number}: ”${title}”` : `luku ${number}`;
 }
 
 /**
@@ -977,7 +984,7 @@ function prepareRequest({ start, asking = false, project, chapterId, text = '', 
     role: start.role,
     hasSelection: !!place,
     blocked: bookOnly,
-    chapterLabel: openChapterLabel(chaptersInOrder(project), chapterId),
+    chapterLabel: openChapterLabel(chapterNumbers(project && project.structure), chapterId),
     recap: history.recap,
     overheadChars: history.chars + (isRecord(tools) && Number.isFinite(tools.reserve) ? Math.max(0, tools.reserve) : 0),
     toolRules: isRecord(tools) && Array.isArray(tools.rules) ? tools.rules : [],

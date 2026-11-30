@@ -51,7 +51,7 @@ import { describeSet, describeBook, elapsedWords } from '../services/review/chap
 import { findEntry, sourceChanged, numberedChapters, KIND_LABELS, STATUS_LABELS as ENTRY_STATUS_LABELS, LEDGER_TEXT } from '../services/story/ledger.js';
 import { plainView } from '../editor/plainView.js';
 import { locateQuote } from '../editor/locateQuote.js';
-import { projectKind, folderName } from '../services/story/codex.js';
+import { projectKind, folderName, folderCases } from '../services/story/codex.js';
 import { MESSAGES } from '../services/ai/contextBuilder.js';
 import { getContextSession } from '../services/ai/contextSession.js';
 import { formatCount, AI_OFF_SENTENCE } from '../services/format.fi.js';
@@ -252,7 +252,7 @@ export function ReviewPanel(props) {
   }, [asksTwice, hasChapter, view.chapterId, project && project.language]);
   const rowProps = preview.rowProps && {
     ...preview.rowProps,
-    followUp: secondRules ? { label: CONFIRM_TEXT.label, hint: CONFIRM_TEXT.hint, text: secondRules } : undefined,
+    followUp: secondRules ? { lead: CONFIRM_TEXT.lead, label: CONFIRM_TEXT.label, hint: CONFIRM_TEXT.hint, text: secondRules } : undefined,
     onExcludeChange: (ids) => { preview.rowProps.onExcludeChange(ids); setChoice(prev => ({ ...prev, exclude: ids })); },
     onIncludeChange: (ids) => { preview.rowProps.onIncludeChange(ids); setChoice(prev => ({ ...prev, include: ids })); }
   };
@@ -673,8 +673,7 @@ export function ReviewPanel(props) {
 
     let openRef = null;
     if (ref && ref.id && ref.kind === 'codex' && onOpenCodexEntry) {
-      const where = folder === 'Käsikirjoituksen kansio' ? 'Käsikirjoituksen kansiossa' : 'Tarinakansiossa';
-      openRef = { title: `Avaa kohde ${where}`, act: () => onOpenCodexEntry(ref.id) };
+      openRef = { title: `Avaa kohde ${folderCases(project).in}`, act: () => onOpenCodexEntry(ref.id) };
     } else if (ref && ref.id && ref.kind === 'summary' && onSelectChapter) {
       openRef = { title: TEXT.openChapter, act: () => onSelectChapter(ref.id) };
     }

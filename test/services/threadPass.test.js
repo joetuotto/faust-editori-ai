@@ -78,7 +78,8 @@ describe('what is sent of the book', () => {
     expect(material.chapters).toEqual([
       { id: 'l1', number: 1, title: 'Avain', from: 'summary', text: 'Marketta pyytää Pekkaa hakemaan Ilmarin kirjeet Varissaaren mökiltä.' },
       // No summary: the beginning of the text, without the author's note
-      { id: 'l3', number: 3, title: 'Vene', from: 'text', text: 'Anna ja Pekka ajoivat Tiiralla Varissaareen. Arkussa oli kaksikymmentäkolme kirjettä.\nPekka liukastui rantakalliolla.' },
+      // Under the part (the third item): numbered 3.1 after it (ruling 4.1 of amendment A13, the P11 follow-up 2)
+      { id: 'l3', number: '3.1', title: 'Vene', from: 'text', text: 'Anna ja Pekka ajoivat Tiiralla Varissaareen. Arkussa oli kaksikymmentäkolme kirjettä.\nPekka liukastui rantakalliolla.' },
       // A proposal that waits for the author's decision is not the summary
       { id: 'l5', number: 5, title: 'Paluu', from: 'summary', text: 'Pekka palaa Marketan luo kirjeiden kanssa.' }
     ]);
@@ -95,7 +96,7 @@ describe('what is sent of the book', () => {
     expect(payload).not.toContain('Odottava ehdotus');
     expect(payload).not.toContain('TODO');
     expect(payload.startsWith('Luku 1: Avain\nMarketta pyytää Pekkaa')).toBe(true);
-    expect(payload).toContain('Luku 3: Vene (luvun alku, ei tiivistelmää)\nAnna ja Pekka ajoivat');
+    expect(payload).toContain('Luku 3.1: Vene (luvun alku, ei tiivistelmää)\nAnna ja Pekka ajoivat');
     expect(payload.endsWith('Avoimet lupaukset:\n' + material.promises.join('\n'))).toBe(true);
   });
 
@@ -248,7 +249,7 @@ describe('the run', () => {
     const sent = request.mock.calls[0][0];
     expect(sent).toMatchObject({ thinking: 'off', temperature: 0, maxTokens: THREADS.ANSWER_TOKENS + THREADS.REASONING_TOKENS });
     expect(sent.meta).toEqual({ action: 'threads', actionLabel: 'Tunnista juonilangat', instruction: '', runId: 't-1' });
-    expect(sent.messages[0].content).toContain('Luku 3: Vene (luvun alku, ei tiivistelmää)');
+    expect(sent.messages[0].content).toContain('Luku 3.1: Vene (luvun alku, ei tiivistelmää)');
     expect(JSON.stringify(sent)).not.toContain('SALAINEN');
     // The probe without the chapters, then the one request, built by the probe's measurement
     expect(build).toHaveBeenCalledTimes(2);
@@ -319,7 +320,11 @@ describe('the run', () => {
 });
 
 describe('from a proposal to a thread', () => {
-  const [letters, trust] = parseThreads(TWO).threads;
+  // The book's chapter Vene stands under a part and is numbered 3.1 (the P11 follow-up 2): the request names it so, and
+  // the model's LUVUT line reads it so
+  const [parsedLetters, parsedTrust] = parseThreads(TWO.replace(/(LUVUT:[^\n]*?)\b3\b/g, '$13.1')).threads;
+  const letters = parsedLetters;
+  const trust = parsedTrust;
 
   test('a confirmed proposal becomes a thread of the stored shape, with its chapters by id; it is never the model\'s own write', () => {
     const project = book();
@@ -343,7 +348,7 @@ describe('from a proposal to a thread', () => {
   });
 
   test('chapter numbers the book does not have are left out; a thread without chapters has no place', () => {
-    const odd = threadFromProposal({ ...letters, chapters: [3, 99], resolved: true, resolvedIn: 42 }, book(), { now: NOW, makeId: () => 't' });
+    const odd = threadFromProposal({ ...letters, chapters: ['3.1', 99, 3], resolved: true, resolvedIn: 42 }, book(), { now: NOW, makeId: () => 't' });
     expect(odd.introduced).toEqual({ chapterIndex: 2, chapterId: 'l3' });
     expect(odd.resolved).toEqual({ chapterIndex: 2, chapterId: 'l3' });
     const placeless = threadFromProposal({ name: 'Irrallinen', type: 'outo', chapters: [], resolved: false, questions: [] }, book(), { now: NOW, makeId: () => 't' });
@@ -355,11 +360,11 @@ describe('from a proposal to a thread', () => {
   // read "Luvut 1–4": the card printed the span from the first chapter to the last
   test('the card of a thread lists the chapters the thread names, as the proposal did, not the span between them', () => {
     const project = book();
-    expect(chapterWords(letters.chapters)).toBe('luvut 1, 3, 5');
+    expect(chapterWords(letters.chapters)).toBe('luvut 1, 3.1, 5');
     const thread = threadFromProposal(letters, project, { now: NOW, makeId: () => 'thread_1' });
-    // By chapter id: chapter 3 stands under a part, at another top-level place than its number
+    // By chapter id: chapter 3.1 stands under a part, at another top-level place than its number
     expect(threadChapters(thread, project)).toEqual(letters.chapters);
-    expect(chapterWords(threadChapters(thread, project))).toBe('luvut 1, 3, 5');
+    expect(chapterWords(threadChapters(thread, project))).toBe('luvut 1, 3.1, 5');
     // A resolved thread names the chapter of its resolution once
     const resolved = threadFromProposal(trust, project, { now: NOW, makeId: () => 'thread_2' });
     expect(chapterWords(threadChapters(resolved, project))).toBe(chapterWords(Array.from(new Set(trust.chapters.concat(trust.resolvedIn ? [trust.resolvedIn] : []))).sort((a, b) => a - b)));

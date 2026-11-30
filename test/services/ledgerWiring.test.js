@@ -13,6 +13,8 @@ const APP = read('app.js');
 const PANEL = read('src/components/LedgerPanel.js');
 const LEDGER = read('src/services/story/ledger.js');
 const PASS = read('src/services/ai/ledgerPass.js');
+// The P11 follow-up 2: the form's logic moved out of the panel (review C-09 of stage P4)
+const FORM = read('src/services/story/ledgerForm.js');
 const MAIN = read('electron.js');
 const body = (name) => {
   const from = APP.indexOf(`const ${name} = `);
@@ -52,7 +54,8 @@ describe('the panel in the right column', () => {
   });
 
   test('a view opens from its top: the three views share one scrolling element (review A-03)', () => {
-    expect(PANEL).toMatch(/const showView = \(next\) => \{\s*if \(next !== view && bodyRef\.current\) bodyRef\.current\.scrollTop = 0;\s*setView\(next\);\s*\};/);
+    // Fix round 1 of the P11 follow-up 2 (C-06): the view the next render draws is kept in a ref, for a question answered later
+    expect(PANEL).toMatch(/const showView = \(next\) => \{\s*if \(next !== viewRef\.current && bodyRef\.current\) bodyRef\.current\.scrollTop = 0;\s*viewRef\.current = next;\s*setView\(next\);\s*\};/);
     expect(PANEL).toContain("e(Segmented, { value: view, onChange: showView, items: VIEWS, label: 'Näkymä' })");
     expect(PANEL).toContain("e('div', { className: 'faust-panel__body', ref: bodyRef,");
     // No other path changes the view
@@ -62,11 +65,14 @@ describe('the panel in the right column', () => {
   test('Muokkaa: a link the name gives by itself follows a corrected name; a link the author picked stays (review C-05)', () => {
     // Since stage P6 the name is read with Voikko's base forms when the app has them (lemmaTable is null otherwise)
     expect(PANEL).toContain('linkTouched: linkPicked(entry.subject, entry.subjectId, codex, lemmaTable),');
-    expect(PANEL).toContain("if (typeof patch.subject === 'string' && !next.linkTouched) next.subjectId = linkSubject(patch.subject, codex, lemmaTable);");
+    // The rule is ledgerForm.js changedForm's (the P11 follow-up 2; unit-tested in ledgerForm.test.js)
+    expect(PANEL).toContain('const changeForm = (patch) => setForm((current) => changedForm(current, patch, codex, lemmaTable));');
+    expect(FORM).toContain("if (typeof given.subject === 'string' && !next.linkTouched) next.subjectId = linkSubject(given.subject, codex, lemmas);");
     expect(PANEL).toContain('const { table: lemmaTable, active: lemmaActive } = useLemmas();');
     // A link nobody picked follows the table when the typed name's words have been analysed
     expect(PANEL).toContain('const id = linkSubject(current.subject, codex, lemmaTable);');
-    expect(PANEL).toContain('const meta = { codex, lemmas: lemmaTable, deps: DEPS };');
+    // The new entry's links are made by ledgerForm.js planSave with the panel's codex and table (the P11 follow-up 2)
+    expect(PANEL).toContain('planSave(form, { chapter, chapterId, text, project, codex, lemmas: lemmaTable, deps: DEPS, now: now() })');
     expect(PANEL).toContain("onChange: (ev) => onChange({ subjectId: ev.target.value || null, linkTouched: true })");
   });
 
@@ -161,16 +167,17 @@ describe('the extraction in the app', () => {
 
 describe('nothing of Jatkuvuuskirja writes a chapter\'s text', () => {
   test('the panel, the ledger module and the pass never assign or spread a `content` into a chapter', () => {
-    // The panel's only writes: chapter.ledger through updateChapter
-    const writes = code(PANEL).match(/\{ \.\.\.ch, [^}]*\}/g) || [];
+    // The panel's and the form's only writes: chapter.ledger through updateChapter
+    const writes = [...(code(PANEL).match(/\{ \.\.\.ch, [^}]*\}/g) || []), ...(code(FORM).match(/\{ \.\.\.ch, [^}]*\}/g) || [])];
     expect(writes.length).toBeGreaterThan(0);
     for (const write of writes) expect(write).toMatch(/^\{ \.\.\.ch, ledger: [^,}]+ \}$/);
-    // An object made of a chapter with a `content` of its own: none, but the panel's read-only copy for a check
-    const CHAPTER_WITH_CONTENT = /\{\s*\.\.\.\w+\s*,[^{}]*\bcontent\s*:/g;
-    for (const source of [LEDGER, PASS]) expect(code(source).match(CHAPTER_WITH_CONTENT)).toBeNull();
-    expect(code(PANEL).match(CHAPTER_WITH_CONTENT)).toEqual(['{ ...chapter, content:']);
-    expect(PANEL).toContain('const check = form.chapterId === chapterId && chapter ? addEntry({ ...chapter, content: text }, fields, meta) : null;');
-    for (const source of [PANEL, LEDGER, PASS]) {
+    // An object made of a chapter with a `content` of its own: none, but the form's read-only copy for a check (the live
+    // text of the open chapter; ledgerForm.js planSave)
+    const CHAPTER_WITH_CONTENT = /\{\s*\.\.\.\w+(?:\.\w+)?\s*,[^{}]*\bcontent\s*:/g;
+    for (const source of [LEDGER, PASS, PANEL]) expect(code(source).match(CHAPTER_WITH_CONTENT)).toBeNull();
+    expect(code(FORM).match(CHAPTER_WITH_CONTENT)).toEqual(['{ ...ctx.chapter, content:']);
+    expect(PANEL).toContain('const plan = planSave(form, { chapter, chapterId, text, project, codex, lemmas: lemmaTable, deps: DEPS, now: now() });');
+    for (const source of [PANEL, LEDGER, PASS, FORM]) {
       expect(code(source)).not.toMatch(/\.content\s*=[^=]/);
       expect(code(source)).not.toMatch(/updateChapterContent|setChapterText|proposeChanges|\.propose\(/);
     }

@@ -113,9 +113,12 @@ describe('P6: Tarinakansio counts by base form and has the setting', () => {
   });
 
   test('without Voikko the switch is disabled and says why on the page; it is not drawn before the answer is known', () => {
-    expect(panel).toContain("needsVoikko: 'Vaatii Voikon.',");
+    // The words are codex.js's since the P11 follow-up 2 (FORMS_SWITCH_TEXT)
+    expect(panel).toContain('needsVoikko: FORMS_SWITCH_TEXT.needsVoikko,');
+    expect(require('../../src/services/story/codex').FORMS_SWITCH_TEXT.needsVoikko).toBe('Vaatii Voikon.');
     expect(panel).toContain('disabled: !lemmas.available,');
-    expect(panel).toContain("e('div', { className: 'faust-field__hint' }, lemmas.available ? FORMS_TEXT.settingHint : FORMS_TEXT.needsVoikko));");
+    // On or off it says what it does, without Voikko why not (codex.js formsSwitchHint, the P11 follow-up 2)
+    expect(panel).toContain("e('div', { className: 'faust-field__hint' }, formsSwitchHint({ available: lemmas.available, on: formsOn !== false })),");
     expect(panel).toContain('const formsSwitch = mentionsEnabled && lemmas.known && e(');
   });
 
@@ -140,9 +143,10 @@ describe('P6: the other readers of mentions take the same table', () => {
   test('Jatkuvuuskirja links a subject by base form, and asks for a typed subject only after a pause', () => {
     const panel = read('src/components/LedgerPanel.js');
     expect(panel).toContain('const { table: lemmaTable, active: lemmaActive } = useLemmas();');
-    expect(panel).toContain('next.subjectId = linkSubject(patch.subject, codex, lemmaTable);');
+    // ledgerForm.js changedForm since the P11 follow-up 2
+    expect(panel).toContain('changedForm(current, patch, codex, lemmaTable)');
     expect(panel).toContain('const timer = setTimeout(() => { getLemmaCache().warmTerms([formSubject]); }, 400);');
-    expect(panel).toContain('const meta = { codex, lemmas: lemmaTable, deps: DEPS };');
+    expect(panel).toContain('planSave(form, { chapter, chapterId, text, project, codex, lemmas: lemmaTable, deps: DEPS, now: now() })');
   });
 
   test('the proposals of Poimi kirjaukset are linked with the table after their subjects have been asked', () => {
@@ -215,7 +219,8 @@ describe('P7: Etsi ▸ Kaikki taivutusmuodot', () => {
   test('the option needs Voikko: it follows the cache, not the Tarinakansio setting, and says why when disabled', () => {
     expect(app).toContain('const formsSearch = searchForms && lemmas.available;');
     expect(app).toContain('e(SearchFormsOption, { checked: searchForms, available: lemmas.available, known: lemmas.known, onChange: setSearchForms })');
-    expect(list).toContain('const reason = known && !available ? TEXT.needsVoikko : null;');
+    // Before Voikko's first answer it waits with its reason (the P11 follow-up 2, review C-08 a)
+    expect(list).toContain('const reason = !known ? TEXT.checking : !available ? TEXT.needsVoikko : null;');
     expect(list).toContain('disabled: !available,');
     expect(list).toContain("reason && e('span', { className: 'faust-check__hint' }, reason));");
   });
@@ -253,7 +258,8 @@ describe('P7: Etsi ▸ Kaikki taivutusmuodot', () => {
     expect(app).toContain('if (formSearch.busy) return e(SearchFormsProgress, { progress: formSearch.progress });');
     expect(list).toContain('TEXT.progress(formatCount(progress.done), formatCount(progress.total)));');
     // Closing Etsi, another word and another option give the waiting search up
-    expect((app.match(/formSearch\.cancel\(\);/g) || []).length).toBe(3);
+    // ... and, since the P11 follow-up 2, another project opening (verifier's note 1 of stages P6–P7)
+    expect((app.match(/formSearch\.cancel\(\);/g) || []).length).toBe(4);
     expect(app).toContain('}, [caseSensitive, matchWholeWord, useRegex, searchInAllChapters, searchGlobally, formsSearch]);');
     // And so does the popover's own end
     expect(list).toContain('searchRef.current.cancel();');

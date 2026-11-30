@@ -145,6 +145,9 @@ export function PromptDialog({ open, built, promptText, systemAsUser, sent, foll
   },
     systemAsUser && typeof promptText !== 'string' && e('div', { style: { marginBottom: 'var(--sp-4)' } },
       e(Callout, { role: 'info' }, 'Tälle mallille järjestelmäviesti lähetetään käyttäjäviestin alussa.')),
+    // A second request is said before the first one's long text (review A-11 of stages P6–P7: its field stood far down)
+    followUp && typeof followUp.text === 'string' && followUp.text !== '' && typeof followUp.lead === 'string' && followUp.lead !== ''
+      && e('div', { style: { marginBottom: 'var(--sp-4)' } }, e(Callout, { role: 'info' }, followUp.lead)),
     // Each text is as tall as its content: the dialog's body is the one scroller (4.8: no scroller
     // inside the body scroller), no resize grip, no half line at a field's lower edge
     system && e(Field, { label: 'Järjestelmäviesti' },

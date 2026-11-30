@@ -45,7 +45,8 @@ const MODULES = {
   'src/editor/pendingInsertView.js': ['createBlockView'],
   'src/services/suggestions/suggestionController.js': ['createSuggestionController'],
   // Final pass, package A (T-049): the own undo of the app's text fields
-  'src/editor/fieldHistory.js': ['createFieldHistory', 'createStepLog', 'changedEnd', 'fieldHistoryFor', 'isTextField', 'MAX_STEPS', 'MERGE_MS'],
+  // The P11 follow-up 2: Kumoa in Etsi ja korvaa's fields after a replace (replaceUndoOwner, replaceMark)
+  'src/editor/fieldHistory.js': ['createFieldHistory', 'createStepLog', 'changedEnd', 'fieldHistoryFor', 'isTextField', 'replaceUndoOwner', 'replaceMark', 'MAX_STEPS', 'MERGE_MS'],
   'src/services/ai/actions.js': ['BUILTIN_ACTIONS', 'DEFAULT_ACTION_IDS', 'actionsFor', 'findAction', 'menuEntries', 'normalizeSavedPrompts', 'addSavedPrompt', 'removeSavedPrompt', 'labelFromPrompt'],
   'src/services/ai/editRequest.js': ['LIMITS', 'WRITE_LENGTHS', 'QUICK_EDIT_THINKING', 'ACTION_SENDS_AT_ONCE', 'editTask', 'refineMessages', 'writeTask', 'answerTokensFor', 'previewUnmask', 'promptMessage'],
   'src/editor/promptTarget.js': ['resolveEditTarget'],
@@ -56,7 +57,8 @@ const MODULES = {
   'utils/aiContextMenu.js': ['sanitizeContext', 'takeContext', 'buildAiSubmenu'],
   'src/editor/termMatch.js': ['parseTerm', 'parseTermList', 'formatTermList', 'compileTerms', 'findTermMatches', 'todoRanges', 'countTerms'],
   // I-07 adds the section's list (CodexPanel.js draws it)
-  'src/services/story/codex.js': ['TYPES', 'PERSON_TYPES', 'TYPE_LABELS', 'TYPE_PLURALS', 'STATES', 'STATE_LABELS', 'projectKind', 'folderName', 'typesFor', 'createEntry', 'normalizeEntry', 'normalizeCodex', 'updateEntry', 'removeEntry', 'prepareEntries', 'matchPrepared', 'matchEntries', 'countMentions', 'selectForContext', 'formatEntry', 'pendingLegacy', 'migrateLegacy', 'entryFromResearchNote', 'findBySource', 'FILTER_FROM', 'listGroups'],
+  // The P11 follow-up 2: the hint and limits of the switch Tunnista taivutusmuodot Voikolla (FORMS_SWITCH_TEXT, formsSwitchHint)
+  'src/services/story/codex.js': ['FORMS_SWITCH_TEXT', 'formsSwitchHint', 'TYPES', 'PERSON_TYPES', 'TYPE_LABELS', 'TYPE_PLURALS', 'STATES', 'STATE_LABELS', 'projectKind', 'folderName', 'folderCases', 'typesFor', 'createEntry', 'normalizeEntry', 'normalizeCodex', 'updateEntry', 'removeEntry', 'prepareEntries', 'matchPrepared', 'matchEntries', 'countMentions', 'selectForContext', 'formatEntry', 'pendingLegacy', 'migrateLegacy', 'entryFromResearchNote', 'findBySource', 'FILTER_FROM', 'listGroups'],
   'src/services/ai/contextBuilder.js': ['buildContext', 'describeParts', 'isChapterBlocked', 'chaptersInOrder', 'readSummary', 'normalizeContextFields', 'stripTodos', 'tailLines', 'headLines', 'DROP_ORDER', 'LEDGER_PARTS', 'TASK_PROFILES', 'LANGUAGE_RULES', 'UNCALIBRATED_MARGIN', 'MENTION_DETECTION', 'MESSAGES'],
   'src/services/ai/contextSession.js': ['createContextSession', 'getContextSession'],
   'src/editor/termHighlightCore.js': ['createTermHighlightKit'],
@@ -76,7 +78,8 @@ const MODULES = {
   'src/services/review/reviewChecks.js': ['BUILTIN_CHECKS', 'DEFAULT_CHECK_IDS', 'QUICK_CHECK_ID', 'CONTINUITY_CHECK_ID', 'ANALYSIS_LEFT_OUT', 'THOROUGH_TEXT', 'BOOK_TEXT', 'continuityBasisHint', 'thoroughCheck', 'GROUP_LABELS', 'CUSTOM_LIMITS', 'checksFor', 'analysisChecks', 'findCheck', 'describeCheck', 'makeCustomCheck', 'validateCustomCheck', 'normalizeCustomChecks', 'canAddCustomCheck', 'CONFIRM_TEXT'],
   // I-08's review fixes add nothingToCompare (the panel's preview says Ei vertailtavaa before a run)
   // Stage P3 adds pickAcrossBatches (a check with a limit for the whole run: Pika-arvio keeps five findings)
-  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'ledgerSources', 'ledgerReference', 'hasBackground', 'deniesItself', 'confirmTask', 'confirmRules', 'confirms', 'parseVerdicts', 'nameEntries', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare'],
+  // The P11 follow-up 2 adds answerRowsEnd (the quick Jatkuvuus run stops reading after its twelfth row: ruling 4.4)
+  'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'answerRowsEnd', 'countsAsCard', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'ledgerSources', 'ledgerReference', 'hasBackground', 'deniesItself', 'confirmTask', 'confirmRules', 'confirms', 'parseVerdicts', 'nameEntries', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare'],
   'src/services/review/localChecks.js': ['LOCAL', 'PERSON_TYPES', 'avoidWordFindings', 'longSentenceFindings', 'typographyQuestionFindings', 'nameVariationFindings', 'runLocalCheck', 'sentenceWordCount', 'clampLimit'],
   'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'REF_KINDS', 'SUMMARY_ONLY', 'ledgerRefs', 'onSummaryOnly', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'findingSeverity', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'deniedLine', 'unaskedLine', 'deniedRowsOf', 'DENIED_ROWS', 'textFingerprint', 'modelStats', 'feedbackGroups'],
   'src/services/review/reviewController.js': ['createReviewController', 'createDefaultReviewController'],
@@ -108,7 +111,8 @@ const MODULES = {
   'src/editor/markDrawing.js': ['trimmedRange', 'softWrapGaps', 'faceAt'],
   'src/editor/wrapGapsCore.js': ['createWrapGapKit', 'GAP_CLASS'],
   // Long-manuscript program (28 Nov 2026), stage P1: when a chapter's text and summary changed, and the chapter tree
-  'src/services/project/chapterTimes.js': ['touchText', 'touchSynopsis', 'touchSynopsisAI', 'summaryState', 'flatChapters', 'outlineNumbers', 'findChapter', 'updateChapter', 'stampEdits', 'stampImported'],
+  // The P11 follow-up 2 (ruling 4.1 of amendment A13): one chapter numbering (2.1 for a chapter under another)
+  'src/services/project/chapterTimes.js': ['touchText', 'touchSynopsis', 'touchSynopsisAI', 'summaryState', 'flatChapters', 'outlineNumbers', 'isChapterItem', 'chapterNumbers', 'itemNumbers', 'itemLabel', 'isChapterNumber', 'readChapterNumber', 'sameChapterNumber', 'compareChapterNumbers', 'hasNestedChapters', 'findChapter', 'updateChapter', 'stampEdits', 'stampImported'],
   // Stage P2: the summary in use, whose it is and the AI's proposal; Tee tiivistelmä on the request layer
   // The review fixes of P1-P2 add sameSummary and replacedOwnNote (Kumoa after Ota käyttöön), the rule of the
   // typed batch of the Luku tab's field (summaryDraft.js) and the notices kept by chapter (chapterNotices.js)
@@ -125,6 +129,8 @@ const MODULES = {
   'src/services/review/chapterReview.js': ['REVIEW_TEXT', 'TEMPO_LABELS', 'formatScore', 'findingCount', 'hasQuickRun', 'oldReview', 'openFindingCount', 'wasChecked', 'chapterBadge', 'preferredCheckId', 'SIGIL_NAMES', 'RUN_NAMES', 'waitReason', 'waitNotice', 'sigilTip', 'analysisTip', 'quickTip', 'summaryTip', 'quickReport', 'quickDoneNotice', 'describeSet', 'analysisReport', 'thoroughReport', 'elapsedWords', 'leftOutSentence', 'describeBook', 'bookReport'],
   // Stage P4: Jatkuvuuskirja. The entries of a chapter (chapter.ledger), their place in the text, their link to
   // Tarinakansio and the lists the panel and the later stages read; and the extraction on the request layer
+  // The P11 follow-up 2: Jatkuvuuskirja's form out of the component (reviews C-06, C-09, C-10, A-07, A-08 of stage P4)
+  'src/services/story/ledgerForm.js': ['FORM_TEXT', 'trimmedSelection', 'quoteAsShown', 'openFormValues', 'changedForm', 'formChanged', 'formView', 'replaceQuestion', 'nextKind', 'planSave'],
   'src/services/story/ledger.js': ['KINDS', 'KIND_LABELS', 'KIND_PLURALS', 'STATUSES', 'STATUS_LABELS', 'PROMISE_LABELS', 'LEDGER', 'LEDGER_TEXT', 'entryCount', 'createEntry', 'normalizeLedger', 'sourceChanged', 'canConfirm', 'confirm', 'reject', 'confirmAll', 'editEntry', 'resolvePromise', 'anchorQuoteIn', 'reanchorLedger', 'rememberedPlace', 'linkSubject', 'capLedger', 'addProposals', 'addEntry', 'groupByKind', 'countLedger', 'needsReminder', 'numberedChapters', 'chapterLabel', 'bookLedger', 'openPromises', 'stateBefore', 'selectForReview', 'formatEntryLine', 'entryName', 'confirmedBeforeCount', 'findEntry', 'resolveChoices', 'nameMentioned', 'linkPicked', 'confirmedEntries'],
   'src/services/ai/ledgerPass.js': ['LEDGER_PASS', 'LABELS', 'NONE_MARKERS', 'KIND_WORDS', 'KINDS', 'LEDGER_ROLE', 'LEDGER_INSTRUCTION', 'LEDGER_PASS_TEXT', 'ledgerRules', 'ledgerTask', 'renderLedgerRequest', 'planLedger', 'readKind', 'parseEntries', 'anchorEntries', 'runLedger', 'runChapterLedger', 'extractionReport'],
   // Stage P6: Voikko's base forms for mentions. The lemma table (pure), the renderer's cache of it (one batch a
@@ -132,13 +138,13 @@ const MODULES = {
   'src/services/language/lemmas.js': ['buildLemmaTable', 'lemmaKey', 'matchLemma', 'wordKey', 'wordsOf', 'tokensOf', 'termWords', 'termBases', 'wordBases', 'opensSentence', 'lemmaIndex', 'tableOf', 'LEMMA_WORD_SOURCE'],
   'src/services/language/lemmaCache.js': ['createLemmaCache', 'createSweep', 'followTable', 'getLemmaCache', 'lemmasReady', 'projectTerms', 'LEMMA_CACHE'],
   // searchParts, searchNear: the P10 follow-up (Liminal Engine's search of several words)
-  'src/services/language/lemmaSearch.js': ['LEMMA_SEARCH', 'LEMMA_SEARCH_TEXT', 'searchWord', 'searchAllForms', 'searchParts', 'searchNear', 'groupByChapter', 'formsFound', 'runFormSearch', 'createFormSearch'],
+  'src/services/language/lemmaSearch.js': ['LEMMA_SEARCH', 'LEMMA_SEARCH_TEXT', 'searchWord', 'searchAllForms', 'searchParts', 'searchNear', 'groupByChapter', 'formsFound', 'hitMoved', 'runFormSearch', 'createFormSearch'],
   // Stage P5: Tunnista juonilangat on the request layer. It proposes threads; the author confirms them
   'src/services/ai/threadPass.js': ['THREADS', 'THREAD_TEXT', 'THREAD_TYPE_LABELS', 'REASONS', 'threadCount', 'proposalCount', 'threadMaterial', 'chapterBlock', 'threadPayload', 'threadRules', 'threadTask', 'planThreads', 'parseThreads', 'mergeProposals', 'judgeAnswer', 'runThreads', 'runBookThreads', 'alreadyThread', 'threadFromProposal', 'chapterWords', 'threadChapters', 'withoutRejected', 'rejectedSentence', 'confirmProposals', 'keepWaiting', 'proposalModels', 'waitingSentence', 'leftOutSentence', 'threadsReport'],
   // Stage P8: Runko, the outline of a chapter (chapter.beats, the proposals of Ehdota runko), Ehdota runko and the task of
   // one step on the request layer, the run of Kirjoita rungosta (its bar and which draft is which step's), and the
   // versions of an old file, read, rated and restored without RefinementManager
-  'src/services/story/beats.js': ['BEATS', 'BEATS_TEXT', 'normalizeBeats', 'makeBeatId', 'newBeatId', 'addBeat', 'editBeat', 'moveBeat', 'removeBeat', 'markDone', 'nextBeat', 'beatPosition', 'beatCount', 'outlineLabel', 'outlineSummary', 'normalizeProposals', 'proposalsOf', 'withProposals', 'acceptProposals', 'rejectProposals'],
+  'src/services/story/beats.js': ['BEATS', 'BEATS_TEXT', 'normalizeBeats', 'makeBeatId', 'newBeatId', 'addBeat', 'editBeat', 'moveBeat', 'removeBeat', 'restoreBeat', 'rememberRemoval', 'removalLine', 'markDone', 'nextBeat', 'beatPosition', 'beatCount', 'outlineLabel', 'outlineSummary', 'normalizeProposals', 'proposalsOf', 'withProposals', 'acceptProposals', 'rejectProposals'],
   'src/services/ai/outlinePass.js': ['OUTLINE', 'OUTLINE_TEXT', 'REASONS', 'outlineLines', 'proposeRules', 'proposeTask', 'parseOutline', 'judgeOutline', 'runOutline', 'runChapterOutline', 'proposeNotice', 'stepReason', 'stepNotice', 'stepRules', 'stepTask'],
   'src/services/story/outlineRun.js': ['createOutlineRun', 'outlineCommandState', 'startAction', 'OUTLINE_RUN_TEXT', 'PLACES'],
   'src/services/project/chapterVersions.js': ['findVersion', 'restoreVersion', 'rateVersion'],

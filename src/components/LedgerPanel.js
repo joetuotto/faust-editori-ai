@@ -20,6 +20,8 @@
  *     run               null | { chapterId, batch, batches }: the extraction that runs now
  *     held              null | string: why Poimi kirjaukset waits (another AI command runs)
  *     onExtract(), onStop()          start the extraction of the open chapter; stop the running one
+ *     askConfirm(title, message, confirmLabel, cancelLabel)  the app's question: a form with changes is not replaced
+ *                       by another without it (P11 follow-up 2)
  *
  * Avoimet lupaukset lists every confirmed promise that is not marked Lunastettu, with its chapter (stage P5).
  * Merkitse lunastetuksi asks for the chapter where the promise is resolved (the open one is offered first) and
@@ -43,14 +45,15 @@ import { getAIClient } from '../services/ai/aiClient.js';
 import { formatCount } from '../services/format.fi.js';
 import { MESSAGES } from '../services/ai/contextBuilder.js';
 import { locateQuote } from '../editor/locateQuote.js';
-import { folderName, TYPE_LABELS } from '../services/story/codex.js';
+import { folderCases, TYPE_LABELS } from '../services/story/codex.js';
 import { getLemmaCache } from '../services/language/lemmaCache.js';
 import { useLemmas } from './useLemmas.js';
 import {
   KINDS, KIND_LABELS, STATUS_LABELS, PROMISE_LABELS, LEDGER, LEDGER_TEXT, entryCount, normalizeLedger, sourceChanged,
-  canConfirm, confirm as confirmEntry, reject, confirmAll, editEntry, addEntry, reanchorLedger, linkSubject, linkPicked, groupByKind, countLedger,
+  canConfirm, confirm as confirmEntry, reject, confirmAll, reanchorLedger, linkSubject, linkPicked, groupByKind, countLedger,
   needsReminder, bookLedger, openPromises, resolvePromise, resolveChoices, numberedChapters, chapterLabel
 } from '../services/story/ledger.js';
+import { trimmedSelection, quoteAsShown, openFormValues, changedForm, formChanged, formView, replaceQuestion, nextKind, planSave } from '../services/story/ledgerForm.js';
 
 const { createElement: e, Fragment, useState, useEffect, useLayoutEffect, useMemo, useRef } = React;
 
@@ -119,20 +122,12 @@ const STATUS_CHIP = {
 const DEPS = { locateQuote };
 const NONE = [];
 const asText = (value) => (typeof value === 'string' ? value : '');
-// One line, as a quote is shown; the stored quote keeps its line breaks
-const shownQuote = (quote) => asText(quote).replace(/\s+/g, ' ').trim();
+// One line, as the author sees the sentence (no Markdown marks: review A-07 of stage P4); the stored quote keeps its
+// words and line breaks (ledgerForm.js quoteAsShown)
+const shownQuote = quoteAsShown;
 
 // A chapter's stored entries on its stored text: what every write starts from
 const storedLedger = (chapter) => reanchorLedger({ ledger: normalizeLedger(chapter.ledger) }, asText(chapter.content), DEPS);
-
-// A selection without the spaces and line breaks at its ends, with its offsets
-function trimmedSelection(selection) {
-  if (!selection || typeof selection.text !== 'string') return null;
-  const lead = selection.text.length - selection.text.trimStart().length;
-  const quote = selection.text.trim();
-  if (!quote || !Number.isInteger(selection.start)) return null;
-  return { quote, from: selection.start + lead, to: selection.start + lead + quote.length };
-}
 
 function smallButton(label, onClick, options = {}) {
   const button = e('button', {
@@ -201,7 +196,7 @@ function EntryForm({ form, codex, folder, chapterTitle, onChange, onSave, onCanc
         onChange: (ev) => onChange({ subject: ev.target.value })
       })),
     entries.length > 0 && e('label', { className: 'faust-field' },
-      e('span', { className: 'faust-field__label' }, folder === 'Käsikirjoituksen kansio' ? 'Käsikirjoituksen kansion kohde' : 'Tarinakansion kohde'),
+      e('span', { className: 'faust-field__label' }, `${folder.of} kohde`),
       e('select', {
         className: 'faust-select faust-select--sm',
         value: form.subjectId || '',
@@ -259,7 +254,7 @@ function EntryForm({ form, codex, folder, chapterTitle, onChange, onSave, onCanc
 export function LedgerPanel(props) {
   const {
     open, onClose, project, chapter, text = '', editorRef, selection, updateChapter, onReveal, onOpenCodexEntry,
-    request, aiDisabled, aiConfig, onOpenAISettings, run, held, onExtract, onStop
+    request, aiDisabled, aiConfig, onOpenAISettings, run, held, onExtract, onStop, askConfirm
   } = props;
 
   const [view, setView] = useState('chapter');
@@ -274,17 +269,23 @@ export function LedgerPanel(props) {
   const closedFormRef = useRef(null);         // the form that just closed: where the focus goes back to
   // Another view opens from its top: the three share one scrolling element, which would keep the place the
   // view before was read to. Set before the view is drawn, so a form that opens with it can still bring itself into sight
+  // The view as the next render draws it: a question answered later reads where the panel is by then
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const showView = (next) => {
-    if (next !== view && bodyRef.current) bodyRef.current.scrollTop = 0;
+    if (next !== viewRef.current && bodyRef.current) bodyRef.current.scrollTop = 0;
+    viewRef.current = next;
     setView(next);
   };
 
   const chapterId = chapter ? chapter.id : null;
+  const chapterIdRef = useRef(chapterId);
+  chapterIdRef.current = chapterId;
   const chapterTitle = (chapter && asText(chapter.title).trim()) || TEXT.untitled;
   const codex = project && Array.isArray(project.codex) ? project.codex : NONE;
   // Voikko's base forms, when the app has them: the link of a name to Tarinakansio reads them (stage P6)
   const { table: lemmaTable, active: lemmaActive } = useLemmas();
-  const folder = folderName(project);
+  const folder = folderCases(project);
   const codexById = useMemo(() => new Map(codex.filter(entry => entry && entry.id).map(entry => [entry.id, entry])), [codex]);
 
   // The open chapter's entries on its live text: an entry whose words are not there reads Lähde muuttunut
@@ -303,6 +304,9 @@ export function LedgerPanel(props) {
     () => (open && view === 'promises' ? openPromises(project) : NONE),
     [open, view, project && project.structure]
   );
+  // Read when the form question is answered: Avoimet lupaukset draws an edit form at its promise's row (formView)
+  const promisesRef = useRef(promises);
+  promisesRef.current = promises;
   // The chapters by id, as the book numbers them: where a resolved promise says it was resolved
   const chapterNames = useMemo(
     () => new Map(open ? numberedChapters(project).map(item => [item.id, chapterLabel(item)]) : NONE),
@@ -319,12 +323,31 @@ export function LedgerPanel(props) {
   });
   const now = () => new Date().toISOString();
 
-  const openForm = (values) => {
+  // A form with the author's changes in it is not replaced without asking (review C-10 of stage P4): the question is the
+  // app's own dialog (askConfirm); without one, the open form stays. A form out of sight (another chapter opened, another
+  // view) is named by its chapter, and Jatka muokkausta brings it back into view (fix round 1 of the P11 follow-up 2,
+  // review C-06: the question was about a form the author could not see)
+  const formRef = useRef(null);
+  formRef.current = form;
+  const openForm = async (values) => {
+    const open = formRef.current;
+    if (open && formChanged(open)) {
+      const where = () => ({
+        chapterId: chapterIdRef.current, view: viewRef.current, project, listed: promisesRef.current.map(item => item.entry.id)
+      });
+      const question = replaceQuestion(open, where());
+      const drop = typeof askConfirm === 'function'
+        ? await askConfirm(question.title, question.message, question.confirm, question.cancel, { danger: true })
+        : false;
+      if (formRef.current !== open) return;
+      if (!drop) {
+        const target = formView(open, where());
+        if (target) showView(target);
+        return;
+      }
+    }
     formCountRef.current += 1;
-    setForm({
-      key: formCountRef.current, mode: 'new', chapterId, entryId: null, kind: lastKindRef.current, subject: '', subjectId: null,
-      linkTouched: false, text: '', quote: '', from: null, to: null, note: '', error: null, ...values
-    });
+    setForm({ key: formCountRef.current, ...openFormValues({ chapterId, ...values }, lastKindRef.current) });
   };
   const openNew = () => openForm({ mode: 'new' });
   const openFromSelection = (picked) => {
@@ -344,7 +367,8 @@ export function LedgerPanel(props) {
   // A link the author picked stays until the author changes it. A link that is what the name gives by itself is
   // automatic: when the name is corrected (a model's KUKA can be the wrong person), the link follows the new name
   const openEdit = (entry, ownerId) => openForm({
-    mode: 'edit', chapterId: ownerId, entryId: entry.id, kind: entry.kind, subject: entry.subject, subjectId: entry.subjectId,
+    // The view it was opened in: where it is shown again when it goes out of sight (formView)
+    mode: 'edit', chapterId: ownerId, view, entryId: entry.id, kind: entry.kind, subject: entry.subject, subjectId: entry.subjectId,
     linkTouched: linkPicked(entry.subject, entry.subjectId, codex, lemmaTable), text: entry.text, quote: entry.quote, from: entry.from, to: entry.to,
     note: entry.note
   });
@@ -373,12 +397,7 @@ export function LedgerPanel(props) {
 
   // A typed name links itself to Tarinakansio until the author picks the link by hand. With Voikko's base forms
   // (stage P6) an inflected name whose stem changes links too (Pekan → Pekka, with no stem given as an alias)
-  const changeForm = (patch) => setForm((current) => {
-    if (!current) return current;
-    const next = { ...current, ...patch, error: null };
-    if (typeof patch.subject === 'string' && !next.linkTouched) next.subjectId = linkSubject(patch.subject, codex, lemmaTable);
-    return next;
-  });
+  const changeForm = (patch) => setForm((current) => changedForm(current, patch, codex, lemmaTable));
   // The words of a typed name are asked of Voikko after a pause in typing (they may stand nowhere in the text),
   // and a link nobody picked by hand follows the answer
   const formSubject = form && !form.linkTouched ? asText(form.subject).trim() : '';
@@ -395,35 +414,18 @@ export function LedgerPanel(props) {
     });
   }, [lemmaTable]);
 
+  // Tallenna / Luo kirjaus (ledgerForm.js planSave): a refusal is said in the form and nothing is written; Muokkaa
+  // refuses a changed quote that is not in the text with the new-entry form's sentence (review C-06 of stage P4)
   const saveForm = () => {
     if (!form) return;
-    lastKindRef.current = form.kind;
-
-    if (form.mode === 'edit') {
-      const patch = { kind: form.kind, subject: form.subject, subjectId: form.subjectId, text: form.text, quote: form.quote, note: form.note };
-      write(form.chapterId, (ledger, ch) => editEntry(ledger, form.entryId, patch, { text: asText(ch.content), deps: DEPS }));
-      closeForm();
+    const plan = planSave(form, { chapter, chapterId, text, project, codex, lemmas: lemmaTable, deps: DEPS, now: now() });
+    if (plan.error) {
+      setForm(current => (current ? { ...current, error: plan.error } : current));
       return;
     }
-
-    const fields = {
-      kind: form.kind, subject: form.subject, subjectId: form.subjectId, text: form.text, quote: form.quote,
-      from: form.from, to: form.to
-    };
-    const meta = { codex, lemmas: lemmaTable, deps: DEPS };
-    // A new entry is made in the open chapter. Checked first on what is on screen: a refusal is said in
-    // the form, and nothing is written
-    const check = form.chapterId === chapterId && chapter ? addEntry({ ...chapter, content: text }, fields, meta) : null;
-    if (check && !check.entry) {
-      const error = check.reason === 'quote' ? LEDGER_TEXT.quoteNotFound : check.reason === 'long' ? LEDGER_TEXT.quoteTooLong : LEDGER_TEXT.textMissing;
-      setForm(current => (current ? { ...current, error } : current));
-      return;
-    }
-    const at = now();
-    updateChapter(form.chapterId, (ch) => {
-      const made = addEntry(ch, fields, { ...meta, now: at });
-      return made.entry ? { ...ch, ledger: made.ledger } : ch;
-    });
+    // The next new entry opens with the last new entry's kind, never an edited one's (review A-08 of stage P4)
+    lastKindRef.current = nextKind(form, lastKindRef.current);
+    updateChapter(plan.chapterId, plan.apply);
     closeForm();
   };
 
@@ -484,7 +486,7 @@ export function LedgerPanel(props) {
           ? e('button', {
             type: 'button',
             className: 'faust-ledger__subject faust-ledger__subject--linked',
-            title: folder === 'Käsikirjoituksen kansio' ? 'Avaa kohde Käsikirjoituksen kansiossa' : 'Avaa kohde Tarinakansiossa',
+            title: `Avaa kohde ${folder.in}`,
             onClick: () => onOpenCodexEntry(linked.id)
           }, entry.subject)
           : e('span', { className: 'faust-ledger__subject' }, entry.subject)),
@@ -564,10 +566,12 @@ export function LedgerPanel(props) {
     const noModel = !aiDisabled && !getAIClient().modelFor('analysis');
     const reason = noAI ? MESSAGES.noAI : other ? TEXT.elsewhere : held ? `${TEXT.extract}: ${held}` : noModel ? TEXT.noModel : null;
 
-    // The panel's one primary action; while a form is open the form's own button is
+    // The panel's one primary action; while a form of this chapter is open the form's own button is (an edit form of a
+    // chapter left behind is not on this view: review C-10 of stage P4)
+    const formHere = !!form && form.chapterId === chapterId;
     const extractButton = e('button', {
       type: 'button',
-      className: 'faust-btn faust-btn--block' + (form ? '' : ' faust-btn--primary'),
+      className: 'faust-btn faust-btn--block' + (formHere ? '' : ' faust-btn--primary'),
       title: reason || TEXT.extractTip,
       disabled: !!reason || !!mine,
       'aria-busy': mine ? true : undefined,

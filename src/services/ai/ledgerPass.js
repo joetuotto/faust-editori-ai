@@ -271,6 +271,21 @@ function readKind(value) {
 
 const oneLine = (value) => asText(value).replace(/\s*\n\s*/g, ' ').trim();
 
+// The labels as they are asked for (LAJI, KUKA, LAINAUS, KIRJAUS): in any case they open a field. Another of the names a
+// model may use opens one only when it is written in capitals, as the asked ones are; inside an open field such a word
+// (Kohta, Note) is the value's own
+const ASKED_LABELS = new Set(Object.values(LABELS).map(names => names[0]));
+const continuesAsLabel = (label) => {
+  const written = asText(label).trim();
+  const upper = written.toUpperCase().replace(/\s+/g, ' ');
+  return !ASKED_LABELS.has(upper) && written !== written.toUpperCase();
+};
+// A kind word alone on a line goes on with the open field only when it is written in lower case and the field's value
+// has not ended its sentence (`Juna tulee, kun on` / `aika.`). A capitalised kind word opens the next entry, also when
+// the model left out the blank line and the value before it has no stop (a quote, a sentence without its full stop:
+// fix round 1 of the P11 follow-up 2, review C-01)
+const continuesAsWord = (word, value) => /^\p{Ll}/u.test(asText(word)) && !/[.!?:;”"»)\]]\s*$/u.test(asText(value).trim());
+
 /**
  * Read a model's answer as entries. A field that repeats starts the next entry, and so does a LAJI
  * line after a quote or a sentence; a kind word alone on a line is the LAJI field. An entry is taken only when it is
@@ -316,7 +331,9 @@ function parseEntries(responseText, options) {
     }
 
     const match = LABEL_LINE.exec(line);
-    if (match) {
+    // A value that runs over a line break may go on with words that look like a field (review C-08 of stage P4):
+    // an alias label not written in capitals (Kohta: …, Note: …) goes on with the open field
+    if (match && !(current && field && continuesAsLabel(match[2]))) {
       let value = match[5].trim();
       // **LAINAUS: x**: the decoration opened in front of the label closes at the end of the line
       if (match[1] && !match[3] && !match[4] && value.endsWith(match[1])) value = value.slice(0, -match[1].length).trim();
@@ -335,7 +352,9 @@ function parseEntries(responseText, options) {
       continue;
     }
     const bare = BARE_KIND_LINE.exec(line);
-    if (bare) {
+    // A kind word alone is the LAJI of the next entry, unless it goes on with the open field: a word in lower case
+    // after a value that has not ended its sentence (KIRJAUS: Juna tulee, kun on / aika.: review C-08 of stage P4)
+    if (bare && !(current && field && continuesAsWord(bare[1], current[field]))) {
       put('kind', bare[1]);
       // What follows is the next labelled field, never more of the kind
       field = null;
@@ -677,6 +696,10 @@ const TEXT = Object.freeze({
 
 // '1 uusi kirjaus', '6 uutta kirjausta'
 const newCount = (n) => (n === 1 ? '1 uusi kirjaus' : `${formatCount(n)} uutta kirjausta`);
+// How many of the model's drafts the chapter's list already had (addProposals `skipped`): the notice says it, so that a
+// run that adds little is not read as a run that found little (P4's backlog in amendment A4)
+const alreadyLine = (n) => (n > 0 ? `Mallin ehdotuksista ${formatCount(n)} oli jo kirjattu.` : '');
+const joinDetail = (...parts) => parts.filter(Boolean).join(' ') || undefined;
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 // A notice can outlive a chapter switch, so it names its chapter: ' luvussa ”Kirjasto”', or nothing
 // for a chapter without a title
@@ -686,7 +709,8 @@ const inChapter = (chapterTitle) => (titleOf(chapterTitle) ? ` luvussa ”${titl
 /**
  * What Poimi kirjaukset tells in a notice when its run ends.
  * @param {{outcome: string, message?: string|null}} result the run's result
- * @param {{added?: number}} [merged] what reached the chapter's list (addProposals of ledger.js)
+ * @param {{added?: number, skipped?: number}} [merged] what reached the chapter's list (addProposals of ledger.js); skipped:
+ *   the model's drafts the list already had (the notice says how many, P11 follow-up 2)
  * @param {string} [chapterTitle] the chapter the run was made in: the notice names it
  * @returns {{show: 'none'} | {show: 'notice', kind: 'success'|'info'|'warning'|'error', text: string,
  *   detail?: string, keep: boolean, open: boolean}}
@@ -696,24 +720,26 @@ const inChapter = (chapterTitle) => (titleOf(chapterTitle) ? ` luvussa ”${titl
 function extractionReport(result, merged, chapterTitle) {
   const given = isRecord(result) ? result : {};
   const added = isRecord(merged) && Number.isFinite(merged.added) && merged.added > 0 ? merged.added : 0;
+  const had = isRecord(merged) && Number.isFinite(merged.skipped) && merged.skipped > 0 ? merged.skipped : 0;
   const where = inChapter(chapterTitle);
   const place = added > 0 ? TEXT.place : undefined;
+  const already = alreadyLine(had);
   const notice = (kind, text, detail, keep) => ({ show: 'notice', kind, text, detail, keep, open: added > 0 });
 
   if (given.outcome === 'dropped') return { show: 'none' };
   if (given.outcome === 'ok') {
-    return notice('success', added > 0 ? `Poiminta valmis: ${newCount(added)}${where}.` : `Poiminta valmis${where}. Ei uusia kirjauksia.`, place, false);
+    return notice('success', added > 0 ? `Poiminta valmis: ${newCount(added)}${where}.` : `Poiminta valmis${where}. Ei uusia kirjauksia.`, joinDetail(already, place), false);
   }
   if (given.outcome === 'partial') {
     const got = added > 0 ? ` ${capital(newCount(added))} ehti valmistua.` : '';
     // Why a part was not read (the first failure's own sentence: an answer that could not be read, the
     // Ei tekoälylle wire guard), then where the new entries are decided
-    const why = [asText(given.message).trim(), place].filter(Boolean).join(' ') || undefined;
+    const why = joinDetail(asText(given.message).trim(), already, place);
     return notice('warning', `Poiminta jäi kesken${where}: osa luvusta jäi lukematta.${got}`, why, true);
   }
   if (given.outcome === 'stopped') {
-    if (added === 0) return notice('info', TEXT.stopped, undefined, false);
-    return notice('info', `Poiminta pysäytettiin${where}. ${capital(newCount(added))} ehti valmistua.`, place, false);
+    if (added === 0) return notice('info', TEXT.stopped, already || undefined, false);
+    return notice('info', `Poiminta pysäytettiin${where}. ${capital(newCount(added))} ehti valmistua.`, joinDetail(already, place), false);
   }
   if (given.outcome === 'blocked') return notice('warning', asText(given.message) || NO_TEXT_MESSAGE, undefined, false);
 

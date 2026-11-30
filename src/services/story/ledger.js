@@ -31,7 +31,7 @@
  * (test/services/ledger.test.js).
  */
 
-const { flatChapters } = require('../project/chapterTimes.js');
+const { chapterNumbers, isChapterNumber } = require('../project/chapterTimes.js');
 const { matchEntries } = require('./codex.js');
 const { compileTerms, findTermMatches } = require('../../editor/termMatch.js');
 const { lemmaIndex } = require('../language/lemmas.js');
@@ -578,7 +578,18 @@ function linkSubject(subject, codex, lemmas) {
 
   let rest = name;
   for (let i = matches.length - 1; i >= 0; i--) rest = rest.slice(0, matches[i].start) + rest.slice(matches[i].end);
-  return WORD.test(rest) ? null : id;
+  if (WORD.test(rest)) return null;
+  // A name that another entry covers as well (an alias two entries share: Lind of Marketta Lind and Ilmari Lind) means
+  // neither of them for sure: it stays a plain name, and the author picks the link in Muokkaa (review C-10 of stage P4)
+  const others = codex.filter(entry => isRecord(entry) && entry.id !== id);
+  const alsoCovers = (entry) => {
+    const found = matchEntries(name, [entry], { skipTodo: false, lemmas: lemmas || null }).matches;
+    if (found.length === 0) return false;
+    let left = name;
+    for (let i = found.length - 1; i >= 0; i--) left = left.slice(0, found[i].start) + left.slice(found[i].end);
+    return !WORD.test(left);
+  };
+  return others.some(alsoCovers) ? null : id;
 }
 
 /**
@@ -709,6 +720,7 @@ function holdsOneOf(text, entry, others) {
  *    only its own quote: a hand-picked quote may be a whole paragraph, or a few words of a sentence that
  *    says more (a model's wider quote over a hand-made entry held a second thing each of the three times
  *    it was seen).
+ * An entry without a quote hides a draft of its family of kinds with the same sentence (the verifier's L-2 of stage P4).
  * A later run may add an Aika to a sentence that has a Lupaus. Within one run a model lists what it means
  * to list: two drafts on one quote are two entries when their kind or their sentence differs.
  * A draft's place was found in the text the run read: when the chapter's text has changed since, the
@@ -719,7 +731,8 @@ function holdsOneOf(text, entry, others) {
  * @param {{text?: string, codex?: Array, lemmas?: Map, model?: string, logId?: string, now?: string, deps?: object}} [meta]
  *   text: the chapter text the drafts' offsets belong to; lemmas: Voikko's base forms (lemmas.js), by which a
  *   subject is linked to its Tarinakansio entry
- * @returns {{ledger: Array<object>, added: number, skipped: number, unlocated: number}}
+ * @returns {{ledger: Array<object>, added: number, skipped: number, repeated: number, unlocated: number}}
+ *   skipped: drafts the list had before this run; repeated: drafts that repeat an earlier draft of the same run
  */
 function addProposals(chapter, drafts, meta) {
   const info = isRecord(meta) ? meta : {};
@@ -730,17 +743,31 @@ function addProposals(chapter, drafts, meta) {
   // proposals that stand in the text
   const recorded = new Map(KINDS.map(kind => [kind, { proposed: [] }]));
   const quotes = new Map(Object.values(QUOTE_FAMILY).map(family => [family, new Set()]));
+  // The sentences of the entries that have no quote (the author's own statement, or a proposal whose quote the author
+  // cleared), by family of kinds: such an entry hides the same sentence offered again with a quote (the verifier's L-2
+  // of stage P4: a cleared proposal came back in the next run, same kind and sentence)
+  const unquoted = new Set();
   for (const entry of existing) {
-    if (!entry.quote) continue;
+    if (!entry.quote) {
+      if (asText(entry.text).trim()) unquoted.add(sameSaying(QUOTE_FAMILY[entry.kind], entry.text));
+      continue;
+    }
     quotes.get(QUOTE_FAMILY[entry.kind]).add(sameQuote(entry.quote));
     if (entry.located && entry.source === 'model') recorded.get(entry.kind).proposed.push(entry);
   }
-  // quote → what this run has said of it so far
+  // quote → what this run has said of it so far (the drafts it added), and what its drafts said at all
   const said = new Map();
+  const seen = new Map();
+  const has = (map, key, saying) => map.has(key) && map.get(key).has(saying);
 
   const change = base === content ? null : changeBetween(base, content);
   const added = [];
+  // skipped: drafts the list already had before this run; repeated: drafts that repeat an earlier draft of this run
+  // (the same quote, kind and sentence), whatever became of that one. The run's notice counts only the first (fix
+  // round 1 of the P11 follow-up 2, reviews C-03 and A-03: two identical drafts on an empty list read "1 oli jo
+  // kirjattu", and a chapter read in two parts counted one recorded entry twice). Which drafts are added is unchanged
   let skipped = 0;
+  let repeated = 0;
   let unlocated = 0;
   for (const draft of Array.isArray(drafts) ? drafts : []) {
     // A proposal rests on a quote: a draft without one, without a sentence or of no known kind is no entry
@@ -748,9 +775,18 @@ function addProposals(chapter, drafts, meta) {
     const key = sameQuote(draft.quote);
     const saying = sameSaying(draft.kind, draft.text);
     const had = recorded.get(draft.kind);
-    const sayings = said.get(key);
-    if (quotes.get(QUOTE_FAMILY[draft.kind]).has(key) || (sayings && sayings.has(saying))) {
-      skipped += 1;
+    const again = has(seen, key, saying);
+    seen.set(key, (seen.get(key) || new Set()).add(saying));
+    const recordedBefore = () => {
+      if (again) repeated += 1;
+      else skipped += 1;
+    };
+    if (has(said, key, saying)) {
+      repeated += 1;
+      continue;
+    }
+    if (quotes.get(QUOTE_FAMILY[draft.kind]).has(key) || unquoted.has(sameSaying(QUOTE_FAMILY[draft.kind], draft.text))) {
+      recordedBefore();
       continue;
     }
 
@@ -759,16 +795,16 @@ function addProposals(chapter, drafts, meta) {
     });
     if (change && entry.located) entry = reanchorEntry(content, entry, { ...info.deps, ...change });
     if (entry.located && (underRanges(content, entry.from, entry.to, had.proposed) || holdsOneOf(content, entry, had.proposed))) {
-      skipped += 1;
+      recordedBefore();
       continue;
     }
     if (!entry.located) unlocated += 1;
-    said.set(key, (sayings || new Set()).add(saying));
+    said.set(key, (said.get(key) || new Set()).add(saying));
     added.push(entry);
   }
 
-  if (added.length === 0) return { ledger: existing, added: 0, skipped, unlocated: 0 };
-  return { ledger: capLedger(existing.concat(added)), added: added.length, skipped, unlocated };
+  if (added.length === 0) return { ledger: existing, added: 0, skipped, repeated, unlocated: 0 };
+  return { ledger: capLedger(existing.concat(added)), added: added.length, skipped, repeated, unlocated };
 }
 
 /**
@@ -901,17 +937,16 @@ function needsReminder(chapter) {
     && !normalizeLedger(chapter.ledger).some(entry => entry.status === 'confirmed');
 }
 
-// A folder without text of its own is a heading, not a chapter (the rule of contextBuilder.js, which
-// cannot be required here: it will read this file)
-const isChapter = (item) => item.type !== 'folder' || asText(item.content).trim() !== '';
-
 /**
- * The chapters of a project in reading order, numbered as the summaries number them (Luku 1, Luku 2 …).
- * @returns {Array<{chapter: object, id: string, number: number, title: string}>}
+ * The chapters of a project in reading order, numbered as the summaries number them (Luku 1, Luku 2 …; a chapter
+ * under another Luku 2.1: chapterTimes.chapterNumbers, ruling 4.1 of amendment A13). A folder without text of its
+ * own is a heading, not a chapter.
+ * @returns {Array<{chapter: object, id: string, number: number|string, title: string}>} number: a whole number, or
+ *   text such as '2.1' for a chapter under another
  */
 function numberedChapters(project) {
-  return flatChapters(project && project.structure).filter(isChapter)
-    .map((chapter, index) => ({ chapter, id: chapter.id, number: index + 1, title: asText(chapter.title).trim() }));
+  return chapterNumbers(project && project.structure)
+    .map(row => ({ chapter: row.chapter, id: row.id, number: row.number, title: asText(row.chapter.title).trim() }));
 }
 
 /** 'Luku 2: Kirjasto', or 'Luku 2' for a chapter without a title. */
@@ -1156,7 +1191,7 @@ function formatEntryLine(item) {
   // In a request about a chapter before the one it was resolved in it is still an open promise
   const kind = KIND_LABELS[entry.kind] || '';
   const cells = [
-    Number.isFinite(given.number) ? `Luku ${given.number}` : null,
+    isChapterNumber(given.number) ? `Luku ${given.number}` : null,
     entry.kind === 'promise' && entry.resolved === true && given.open !== true ? `${kind} (${PROMISE_LABELS.resolved.toLowerCase()})` : kind,
     cell(entry.subject) || '–',
     cell(entry.text),
@@ -1175,7 +1210,7 @@ function entryName(row) {
   const given = isRecord(row) ? row : {};
   const entry = isRecord(given.entry) ? given.entry : {};
   return [
-    Number.isFinite(given.number) ? `Luku ${given.number}` : '',
+    isChapterNumber(given.number) ? `Luku ${given.number}` : '',
     KIND_LABELS[entry.kind] || '',
     cell(entry.subject)
   ].filter(Boolean).join(' · ');

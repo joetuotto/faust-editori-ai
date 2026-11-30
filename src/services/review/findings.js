@@ -709,15 +709,17 @@ function deniedLine(n) {
 }
 
 /**
- * The rows a quick continuity run could not ask of the model again (the second request failed, or its answer
- * could not be read): they are shown as the model first listed them, and the line says so; '' for none.
+ * The rows of a quick continuity run that got no second answer: the second request failed, its answer could not be
+ * read, or it said nothing readable of the row. They are shown as the model first listed them, and the line says so in
+ * words true of each case (review A-10 of stages P6–P7: "could not be asked" was not true of an answer that came but
+ * could not be read); the count through formatCount (C-08 b). '' for none.
  */
 function unaskedLine(n) {
   const unasked = count(n);
   if (unasked === 0) return '';
   return unasked === 1
-    ? 'Listattua kohtaa ei voitu kysyä mallilta uudelleen, joten se näytetään sellaisena kuin malli sen ensin listasi.'
-    : `Listattuja kohtia (${unasked}) ei voitu kysyä mallilta uudelleen, joten ne näytetään sellaisina kuin malli ne ensin listasi.`;
+    ? 'Listatusta kohdasta ei saatu mallilta toista vastausta, joten se näytetään sellaisena kuin malli sen ensin listasi.'
+    : `Listatuista kohdista (${formatCount(unasked)}) ei saatu mallilta toista vastausta, joten ne näytetään sellaisina kuin malli ne ensin listasi.`;
 }
 
 /**
@@ -765,9 +767,8 @@ function describeRun(record, options) {
   }
 
   // What the run read: only of a run that read something
-  if (READ_OUTCOMES.includes(record.outcome)) {
-    const denied = deniedLine(record.denied);
-    if (denied) lines.push(denied);
+  const read = READ_OUTCOMES.includes(record.outcome);
+  if (read) {
     const unasked = unaskedLine(record.unasked);
     if (unasked) lines.push(unasked);
     const basis = basisLine(record.basis, folderName);
@@ -779,6 +780,12 @@ function describeRun(record, options) {
   else if (suppressed > 1) lines.push(`${suppressed} aiemmin käsiteltyä havaintoa jätettiin pois.`);
   if (record.dropped) lines.push(`Osa taustatiedoista ei mahtunut mallin ikkunaan. ${record.dropped}`);
   if (stale) lines.push('Luku on muuttunut tarkistuksen jälkeen.');
+  // The rows the model listed and took back come last: the panel's list of them (Näytä kohdat, jotka malli listasi ja
+  // kumosi itse) follows this line, with nothing between (review A-09 of stages P6–P7)
+  if (read) {
+    const denied = deniedLine(record.denied);
+    if (denied) lines.push(denied);
+  }
 
   return { kind, lines };
 }

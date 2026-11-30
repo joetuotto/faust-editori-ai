@@ -1287,15 +1287,16 @@ describe('inputs', () => {
     expect(chaptersInOrder(null)).toEqual([]);
     expect(chaptersInOrder({ structure: 'x' })).toEqual([]);
 
-    // The numbers of the summaries are positions in that order
+    // The numbers of the summaries follow the outline (ruling 4.1 of amendment A13, the P11 follow-up 2): a chapter
+    // under another is 1.1 after its parent; a heading folder without text takes a place for the chapters under it
     const built = buildContext({ task: 'edit', project, chapterId: 'l3', selection: { start: 0, end: 4 } });
     expect(part(built, 'summaries').text).toBe([
-      'Luku 1: Yksi – Ensimmäinen.',
-      'Luku 2: Kaksi – Toinen.',
-      'Luku 3: Kaksi A – Alaluku.',
-      'Luku 4: Osa II – Kansio, jolla on tekstiä.'
+      'Luku 1.1: Yksi – Ensimmäinen.',
+      'Luku 1.2: Kaksi – Toinen.',
+      'Luku 1.2.1: Kaksi A – Alaluku.',
+      'Luku 2: Osa II – Kansio, jolla on tekstiä.'
     ].join('\n'));
-    expect(part(built, 'summaries').label).toBe('tiivistelmät (luvut 1–4)');
+    expect(part(built, 'summaries').label).toBe('tiivistelmät (luvut 1.1, 1.2, 1.2.1, 2)');
   });
 });
 
@@ -2278,7 +2279,7 @@ describe('the assistant profile (Liminal Engine, long-manuscript stage P9)', () 
   });
 
   // Review of the stage, C-06: a chapter under another chapter
-  test('a chapter under another chapter: numbered in reading order, its own summary and text sent, a protected sibling left out', () => {
+  test('a chapter under another chapter: numbered as the outline, its own summary and text sent, a protected sibling left out', () => {
     const project = book({
       structure: [
         { id: 'k1', title: 'Avain', content: 'Ensimmäinen luku.', synopsis: 'Marketta antaa Pekalle avaimen.',
@@ -2292,10 +2293,11 @@ describe('the assistant profile (Liminal Engine, long-manuscript stage P9)', () 
     const built = ask({ project, chapterId: 'k1a' });
     const text = userOf(built);
     expect(built.blocked).toBeNull();
-    expect(text).toContain('<kirjan_luvut>\nLuku 1: Avain – Marketta antaa Pekalle avaimen.\nLuku 4: Paluu – Pekka palaa kaupunkiin.\n</kirjan_luvut>');
+    // Numbered as the outline (the P11 follow-up 2): the protected sibling is 1.2, the next top-level chapter 2
+    expect(text).toContain('<kirjan_luvut>\nLuku 1: Avain – Marketta antaa Pekalle avaimen.\nLuku 2: Paluu – Pekka palaa kaupunkiin.\n</kirjan_luvut>');
     expect(text).toContain('<luvun_tiivistelma>\nRisto valvoo laiturilla.\n</luvun_tiivistelma>');
     expect(text).toContain('Risto valvoi.');
     expect(text).not.toMatch(/SALAINEN/);
-    expect(part(built, 'summaries').skippedNoAI).toEqual([3]);
+    expect(part(built, 'summaries').skippedNoAI).toEqual(['1.2']);
   });
 });

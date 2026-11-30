@@ -108,6 +108,110 @@ function outlineNumbers(structure) {
   return rows;
 }
 
+// A folder without text of its own is a heading, not a chapter (the rule of contextBuilder.js and ledger.js)
+const isChapterItem = (item) => isRecord(item) && (item.type !== 'folder' || textOf(item.content).trim() !== '');
+// A heading folder takes a place in the numbering only when there is a chapter under it
+const holdsChapter = (item) => Array.isArray(item.children) && item.children.some(child => isChapterItem(child) || (isRecord(child) && holdsChapter(child)));
+
+/**
+ * The chapters of a structure in reading order, each with the one number the author and the model read (ruling 4.1 of
+ * amendment A13 of the long-manuscript program): a top-level chapter by its place, as a number (2); a chapter under
+ * another by its parent's number and its own place, as text ('2.1'), as outlineNumbers numbers them. A folder without
+ * text of its own is a heading, not a chapter: it takes a place when it holds chapters (its children are then 1.1, 1.2)
+ * and none when it holds none. So a book without nested chapters is numbered 1, 2, 3 … exactly as the flat count of
+ * its chapters numbered it before, and every prompt of such a book stays as it was.
+ * @returns {Array<{chapter: object, id: string, number: number|string, depth: number}>}
+ */
+function chapterNumbers(structure) {
+  return numberedItems(structure).filter(row => !row.heading).map(({ heading, ...row }) => row);
+}
+
+// The walk of chapterNumbers: every chapter, and every heading folder that holds chapters (heading: true), with its place
+function numberedItems(structure) {
+  const rows = [];
+  const walk = (list, prefix, depth) => {
+    let place = 0;
+    for (const item of Array.isArray(list) ? list : []) {
+      if (!isRecord(item)) continue;
+      const chapter = isChapterItem(item);
+      if (!chapter && !holdsChapter(item)) continue;
+      place += 1;
+      const number = prefix ? `${prefix}.${place}` : place;
+      rows.push({ chapter: item, id: item.id, number, depth, heading: !chapter });
+      walk(item.children, String(number), depth + 1);
+    }
+  };
+  walk(structure, '', 0);
+  return rows;
+}
+
+/**
+ * Every item of a structure in reading order, folders too, as a list that shows them all reads them (the split view):
+ * a chapter with its number of chapterNumbers, a heading folder that holds chapters with the place its chapters' numbers
+ * begin with (`1. Osa` over `1.1`, the lead's close of the P11 follow-up 2: the verifier's N-2), an empty folder with
+ * none (fix round 1, review C-07: the split view's list numbered an empty folder, so `3. Kirjasto` stood beside
+ * `Luku 2: Kirjasto`).
+ * @returns {Array<{chapter: object, number: number|string|null, depth: number}>}
+ */
+function itemNumbers(structure) {
+  const numbers = new Map(numberedItems(structure).map(row => [row.chapter, row.number]));
+  return outlineNumbers(structure).map(row => ({ ...row, number: numbers.has(row.chapter) ? numbers.get(row.chapter) : null }));
+}
+
+/** An item's line in such a list: `2. Kirjasto`, `2.1 Kellari`, `3. Osa`, an empty folder by its title only. */
+function itemLabel(row, title) {
+  const name = textOf(title).trim() || 'Nimetön luku';
+  if (!row || row.number === null || row.number === undefined) return name;
+  return row.depth === 0 ? `${row.number}. ${name}` : `${row.number} ${name}`;
+}
+
+// A chapter number as the model writes it: 2, 2.1, 2.1.3 (a full stop that ends a sentence is not part of it)
+const NUMBER_TEXT = /^\d{1,4}(?:\.\d{1,4})*$/;
+
+/** True for a number chapterNumbers gives: a whole number from 1, or text such as '2.1'. */
+function isChapterNumber(value) {
+  if (Number.isInteger(value)) return value > 0;
+  return typeof value === 'string' && NUMBER_TEXT.test(value) && !/^0+(?:\.|$)/.test(value);
+}
+
+/**
+ * The chapter number a text names: 'Luku 2.1', 'luku 2', '2.1', '2.' (the sentence's stop is not part of it). A whole
+ * number is a number (2), a nested one text ('2.1'), as chapterNumbers gives them; null when the text names none.
+ * 'Luku 2' never reads as 2.1, nor 'Luku 2.1' as 2.
+ * @param {string|number} value
+ * @returns {number|string|null}
+ */
+function readChapterNumber(value) {
+  if (Number.isInteger(value)) return value > 0 ? value : null;
+  const text = typeof value === 'number' ? String(value) : textOf(value);
+  const match = /(?:^|[^\p{L}\p{N}.])(\d{1,4}(?:\.\d{1,4})*)(?![\p{N}]|\.\d)/u.exec(` ${text}`);
+  if (!match) return null;
+  const digits = match[1];
+  if (/^\d+$/.test(digits)) return Number(digits) > 0 ? Number(digits) : null;
+  return isChapterNumber(digits) ? digits : null;
+}
+
+/** The same chapter number, whether it is given as 2 or '2'. */
+const sameChapterNumber = (a, b) => isChapterNumber(a) && isChapterNumber(b) && String(a) === String(b);
+
+/** Reading order of two chapter numbers: 2 before 2.1 before 2.2 before 3, 2.9 before 2.10. */
+function compareChapterNumbers(a, b) {
+  const parts = (value) => String(value).split('.').map(Number);
+  const x = parts(a);
+  const y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if (x[i] === undefined) return -1;
+    if (y[i] === undefined) return 1;
+    if (x[i] !== y[i]) return x[i] - y[i];
+  }
+  return 0;
+}
+
+/** True when some chapter of the structure stands under another item: its numbers are then like 2.1. */
+function hasNestedChapters(structure) {
+  return chapterNumbers(structure).some(row => row.depth > 0);
+}
+
 /** The chapter with an id, children included; null when there is none. */
 function findChapter(structure, id) {
   if (id === undefined || id === null) return null;
@@ -267,6 +371,15 @@ module.exports = {
   summaryState,
   flatChapters,
   outlineNumbers,
+  isChapterItem,
+  chapterNumbers,
+  itemNumbers,
+  itemLabel,
+  isChapterNumber,
+  readChapterNumber,
+  sameChapterNumber,
+  compareChapterNumbers,
+  hasNestedChapters,
   findChapter,
   updateChapter,
   stampEdits,
