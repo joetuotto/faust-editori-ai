@@ -178,7 +178,7 @@ describe('Runko and Magnum Opus (amendment A7\'s backlog)', () => {
 
 describe('one chapter numbering (ruling 4.1 of amendment A13)', () => {
   test('fix round 1 (C-07): the split view and the card view number by chapterNumbers, a folder that is no chapter has no number', () => {
-    expect(app).toContain("import { stampEdits, summaryState, flatChapters, chapterNumbers, itemNumbers, itemLabel, findChapter, updateChapter } from './src/services/project/chapterTimes.js';");
+    expect(app).toContain("import { stampEdits, summaryState, flatChapters, chapterNumbers, itemNumbers, itemLabel, storedChapterNumber, storedChapterList, findChapter, updateChapter } from './src/services/project/chapterTimes.js';");
     expect(app).not.toContain('outlineNumbers(');
     expect(app).toContain("`${itemLabel(row, row.chapter.title)}${row.chapter.id === activeChapterId ? ' (auki vasemmalla)' : ''}`)");
     expect(app).toContain("e('h3', { className: 'faust-card__title', style: { margin: 0 } }, itemLabel(row, ch.title)),");

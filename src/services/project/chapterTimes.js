@@ -158,6 +158,42 @@ function itemNumbers(structure) {
   return outlineNumbers(structure).map(row => ({ ...row, number: numbers.has(row.chapter) ? numbers.get(row.chapter) : null }));
 }
 
+/**
+ * Chapter numbers that the removed StoryContinuityTracker stored as indices of project.structure (Tarinan tiedot and
+ * Paikat: a place's `firstMentioned`, the `appearances` of a character or a place), as the author reads chapter numbers
+ * now: the number chapterNumbers gives the top-level item at that index (the final review, K-13; A13's ruling 4.1, one
+ * numbering wherever the author reads a chapter number: `index + 1` differed after a heading folder, a nested chapter or
+ * a move). An index that is not a whole number, has no item or names a folder without its own number (a heading) has
+ * none: storedChapterNumber gives null, storedChapterNumbers leaves it out and keeps the order of the rest.
+ */
+function storedChapterNumbers(structure, indices) {
+  if (!Array.isArray(structure) || !Array.isArray(indices)) return [];
+  const numbers = new Map(chapterNumbers(structure).map(row => [row.chapter, row.number]));
+  const numberAt = (index) => (Number.isInteger(index) && index >= 0 && index < structure.length && numbers.has(structure[index])
+    ? numbers.get(structure[index])
+    : null);
+  return indices.map(numberAt).filter(number => number !== null);
+}
+
+function storedChapterNumber(structure, index) {
+  const [number] = storedChapterNumbers(structure, [index]);
+  return number === undefined ? null : number;
+}
+
+/**
+ * The line `Esiintyy N luvussa: a, b, c…` of such stored indices, counted and listed from one list: the numbers
+ * storedChapterNumbers gives (the lead's nit round, NR1-03: the count was of every stored index and the list of the
+ * numbered ones among the first five, so `Esiintyy 3 luvussa: 4` read for stored 0, 3, 4). An index without a number
+ * is neither counted nor listed.
+ * @returns {{count: number, shown: Array, more: boolean}} count: the numbered indices; shown: the first `limit` of
+ *   them, in the stored order; more: whether there are more than shown
+ */
+function storedChapterList(structure, indices, limit = 5) {
+  const all = storedChapterNumbers(structure, indices);
+  const max = Number.isInteger(limit) && limit >= 0 ? limit : 5;
+  return { count: all.length, shown: all.slice(0, max), more: all.length > max };
+}
+
 /** An item's line in such a list: `2. Kirjasto`, `2.1 Kellari`, `3. Osa`, an empty folder by its title only. */
 function itemLabel(row, title) {
   const name = textOf(title).trim() || 'Nimetön luku';
@@ -375,6 +411,9 @@ module.exports = {
   chapterNumbers,
   itemNumbers,
   itemLabel,
+  storedChapterNumber,
+  storedChapterNumbers,
+  storedChapterList,
   isChapterNumber,
   readChapterNumber,
   sameChapterNumber,

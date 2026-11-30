@@ -148,7 +148,7 @@ describe('reduce', () => {
 
   test('fail keeps the instruction as the draft', () => {
     const sending = reduce(createState(), { type: 'send', instruction: 'Tee tästä tiiviimpi' });
-    const error = { code: 'missing_tag', message: 'Ei ehdotusta: vastauksesta puuttuu sulkeva </teksti>-tagi.', detail: 'Valitettavasti' };
+    const error = { code: 'missing_tag', message: 'Ei ehdotusta: vastaus katkesi tai ei ollut pyydetyssä muodossa.', detail: 'Valitettavasti' };
     const state = reduce(sending, { type: 'fail', error });
     expect(state).toMatchObject({ phase: 'error', error, draft: 'Tee tästä tiiviimpi', waiting: false });
   });

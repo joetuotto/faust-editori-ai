@@ -602,7 +602,8 @@ function blockedMessage(built) {
  * @param {AbortSignal} [params.signal]
  * @param {Function} [params.onProgress] ({ batchIndex, batchCount, linesDone, linesTotal, corrections })
  * @param {Function} [params.onBatch] ({ batchIndex, batchCount, changes, setAside, baseText }); may
- *   return (or resolve to) { skipped: [{ index, reason }] }, the result of the caller's propose
+ *   return (or resolve to) { skipped: [{ index, reason }] }, the result of the caller's propose, or { dropped: true }
+ *   when the caller used nothing of the answer (its chapter was marked Ei tekoälylle): the run stops before that batch
  * @param {(answer: object, reason: string) => void} [params.markUnusable] aiClient.markUnusable: an answer of which no line
  *   could be used is marked `unreadable` on its usage row
  * @param {() => (Promise<*>|*)} [params.prepare] awaited before anything is built (the app's wait for Voikko's
@@ -646,6 +647,12 @@ async function runProofread(params) {
     batchCount: batches.length,
     batchesDone: 0,
     linesSent: 0,
+    // Of linesSent, the lines at or after resumeLine: Jatka sends them again, so a resumed run's totals count them
+    // once (the final review, PR-1)
+    linesToResend: 0,
+    // An answer came but nothing of it could be used, and the retry of its batch failed or was stopped: the run did
+    // not end "before the first answer" (the final review, PR-2)
+    unusedAnswer: false,
     linesUnchanged: 0,
     linesChanged: 0,
     corrections: 0,
@@ -766,9 +773,10 @@ async function runProofread(params) {
     // Only the answers whose lines end as truncated are reported: a first answer
     // that the halves made good is not
     const rejections = [];
+    // `unused`: the first answer came and could not be used (the final review, PR-2)
     for (const half of [batchLines.slice(0, middle), batchLines.slice(middle)]) {
       const answer = await ask(half);
-      if (answer.kind === 'stopped') return { ...answer, sent: true };
+      if (answer.kind === 'stopped') return { ...answer, sent: true, unused: true };
       if (answer.kind === 'failed') {
         failures.push(answer);
         // Its lines are accounted for as well: set aside, not lost from the counts
@@ -781,7 +789,7 @@ async function runProofread(params) {
         entries.push(...answer.entries);
       }
     }
-    if (failures.length === 2) return { ...failures[1], sent: true };
+    if (failures.length === 2) return { ...failures[1], sent: true, unused: true };
     return { kind: 'done', sent: true, entries, failures, rejections };
   }
 
@@ -814,6 +822,11 @@ async function runProofread(params) {
   let linesDone = 0;
   let failuresInRow = 0;
   let firstFailedLine = null;
+  let firstFailedBatch = null;
+  // The batches counted as sent that ended with no answer the run used (failed, stopped): { index, count }. Those
+  // from the resume point on are what Jatka sends again (linesToResend; the final review, PR-1)
+  const unanswered = [];
+  let resumeBatch = null;
   const progress = (batchIndex) => {
     if (typeof onProgress !== 'function') return;
     onProgress({ batchIndex, batchCount: batches.length, linesDone, linesTotal, corrections: result.corrections });
@@ -824,26 +837,34 @@ async function runProofread(params) {
     if (aborted()) {
       result.status = 'stopped';
       result.resumeLine = resumePoint(batchLines[0]);
+      resumeBatch = batchIndex;
       break;
     }
     progress(batchIndex);
 
     const done = await processBatch(batchLines);
     if (done.sent) result.linesSent += batchLines.length;
+    if (done.unused) result.unusedAnswer = true;
+    if (done.sent && (done.kind === 'stopped' || done.kind === 'failed')) unanswered.push({ index: batchIndex, count: batchLines.length });
 
     if (done.kind === 'stopped') {
       result.status = 'stopped';
       result.resumeLine = resumePoint(batchLines[0]);
+      resumeBatch = batchIndex;
       break;
     }
     if (done.kind === 'failed') {
       result.failedBatches.push({ index: batchIndex, reason: done.reason, message: done.message });
-      if (failuresInRow === 0) firstFailedLine = batchLines[0];
+      if (failuresInRow === 0) {
+        firstFailedLine = batchLines[0];
+        firstFailedBatch = batchIndex;
+      }
       failuresInRow += 1;
       if (failuresInRow >= 2) {
         result.status = 'failed';
         result.error = done.message;
         result.resumeLine = resumePoint(firstFailedLine);
+        resumeBatch = firstFailedBatch;
         break;
       }
       linesDone += batchLines.length;
@@ -851,6 +872,9 @@ async function runProofread(params) {
       continue;
     }
     failuresInRow = 0;
+    // What this batch adds to the run, so that an answer the caller drops leaves none of it (onBatch's `dropped`)
+    const failedBefore = result.failedBatches.length;
+    const unchangedBefore = result.linesUnchanged;
     for (const failure of done.failures) {
       result.failedBatches.push({ index: batchIndex, reason: failure.reason, message: failure.message });
     }
@@ -941,6 +965,19 @@ async function runProofread(params) {
     if (typeof onBatch === 'function') {
       reply = await onBatch({ batchIndex, batchCount: batches.length, changes, setAside, baseText });
     }
+    // The caller dropped the whole answer: its chapter was marked "Ei tekoälylle" during the run (the check of the lead's
+    // fixes, RC-1 / RC-2). The batch counts as not run: nothing of it is counted, set aside or reported as failed, the
+    // run stops there, and Jatka sends it again from its first line
+    if (reply && reply.dropped === true) {
+      result.failedBatches.length = failedBefore;
+      result.linesUnchanged = unchangedBefore;
+      if (done.sent) unanswered.push({ index: batchIndex, count: batchLines.length });
+      result.status = 'stopped';
+      result.droppedAnswer = true;
+      result.resumeLine = resumePoint(batchLines[0]);
+      resumeBatch = batchIndex;
+      break;
+    }
     const skippedIndexes = new Set();
     const moved = new Set();
     for (const skip of (reply && Array.isArray(reply.skipped) ? reply.skipped : [])) {
@@ -976,6 +1013,10 @@ async function runProofread(params) {
     result.status = 'failed';
     result.error = last.message;
     result.resumeLine = firstFailedLine ? resumePoint(firstFailedLine) : null;
+    resumeBatch = firstFailedLine ? firstFailedBatch : null;
+  }
+  if (result.resumeLine && resumeBatch !== null) {
+    result.linesToResend = unanswered.filter(item => item.index >= resumeBatch).reduce((sum, item) => sum + item.count, 0);
   }
 
   result.summary = summaryLine(result);
@@ -1109,16 +1150,23 @@ function summaryLine(result) {
   const corrections = (result && result.corrections) || 0;
   const aside = result && Array.isArray(result.setAside) ? result.setAside.length : 0;
 
+  // A run's result that says how many lines were checked: when none was and every answered line was set aside, nothing
+  // was found to be in order, so not "Ei korjattavaa, 3 riviä ohitettu" (the lead's nit round, NP-2; the Kielenhuolto
+  // chip's note, LC-05). A result without those counts reads as before
+  const counted = result && Number.isFinite(result.linesUnchanged) && Number.isFinite(result.linesChanged);
+  const nothingChecked = counted && result.linesUnchanged === 0 && result.linesChanged === 0 && corrections === 0 && aside > 0;
+
   let line = 'Ei korjattavaa';
   if (corrections === 1) line = '1 korjaus';
   else if (corrections > 1) line = `${corrections} korjausta`;
 
-  if (aside === 1) line += ', 1 rivi ohitettu';
+  if (nothingChecked) line = aside === 1 ? '1 rivi ohitettu' : `${aside} riviä ohitettu`;
+  else if (aside === 1) line += ', 1 rivi ohitettu';
   else if (aside > 1) line += `, ${aside} riviä ohitettu`;
 
   if (result && result.status === 'stopped') return `Pysäytetty: ${line}`;
   if (result && result.status === 'failed') return `Keskeytyi virheeseen: ${line}`;
-  return line;
+  return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 /**

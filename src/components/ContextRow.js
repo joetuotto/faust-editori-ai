@@ -177,16 +177,21 @@ export function PromptDialog({ open, built, promptText, systemAsUser, sent, foll
   );
 }
 
+// What the author can do over the model's room, after the line's numbers. A host without a selection gives its own
+// (overBudgetHint: the character dialogs, the final review S3-F14)
+const OVER_BUDGET_HINT = 'Lyhennä valintaa tai vaihda mallia.';
+
 /**
  * The row. Full mode takes `built`; plain mode takes `parts` ([{ label, chars }]) and `note`.
  * exclude / include are the switched-off part ids and the entries added by hand. `sent`
  * ({ system, messages }) is what a request built from `built` actually sent, when its turns differ.
+ * overBudgetHint: the sentence after the numbers of an over-budget line, for a host without a selection.
  */
 export function ContextRow(props) {
   const {
     built, parts, note, folder = 'Tarinakansio', taskId,
     exclude = [], include = [], onExcludeChange, onIncludeChange,
-    manualChoices = [], notice, promptText, systemAsUser, sent, followUp, tools
+    manualChoices = [], notice, promptText, systemAsUser, sent, followUp, tools, overBudgetHint
   } = props;
   const [expanded, setExpanded] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
@@ -236,7 +241,7 @@ export function ContextRow(props) {
     ? e(Callout, { role: 'warning' }, notice)
     : built.overBudget
       ? e(Callout, { role: 'warning' },
-          `Teksti on liian pitkä tälle mallille: noin ${formatCount(built.totalTokens)} tokenia, tilaa ${formatCount(built.budgetTokens)}. Lyhennä valintaa tai vaihda mallia.`)
+          `Teksti on liian pitkä tälle mallille: noin ${formatCount(built.totalTokens)} tokenia, tilaa ${formatCount(built.budgetTokens)}. ${overBudgetHint || OVER_BUDGET_HINT}`)
       : built.blocked
         ? e('div', { className: 'faust-meta' }, 'Ei lähetettävää.')
         : null;

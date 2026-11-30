@@ -43,7 +43,8 @@ import { isChapterBlocked, MESSAGES } from '../services/ai/contextBuilder.js';
 import { buildVoikkoInput, voikkoFindings, nameHits } from '../services/language/voikkoCheck.js';
 import { lemmasReady, getLemmaCache } from '../services/language/lemmaCache.js';
 import {
-  TYPOGRAPHY_META, VOIKKO_META, PROOFREAD_META, setAsideReason, runSummary, languageName, typographyView,
+  TYPOGRAPHY_META, VOIKKO_META, PROOFREAD_META, setAsideReason, runSummary, batchFailureLines, runErrorLine, PROOFREAD_PROTECTED_TEXT, PROOFREAD_REFUSED_TEXT, changeRows,
+  emptyTotals, runTotals, languageName, typographyView,
   excerptAround, proofPlan, batchNumberOf, notRunText, resumePlace, locatePassage, setAsideChanges,
   voikkoWordRows, voikkoChange, confirmDashLines
 } from '../services/language/languageTools.js';
@@ -288,6 +289,9 @@ export function LanguagePanel(props) {
     abortRef.current = abort;
     let groupId = previous ? previous.groupId : null;
     const startedFor = chapterId;
+    // Set when the chapter was marked Ei tekoälylle during the run (P-2 / LC-02): 'dropped', an answer that came after
+    // the mark was not used; 'refused', a later request was refused for the mark (FN-1, FN1-1)
+    let protectedStop = false;
 
     setRun({
       chapterId: startedFor,
@@ -295,7 +299,7 @@ export function LanguagePanel(props) {
       groupId,
       progress: { batchIndex: 0, batchCount: runPlan.batches.length, linesDone: 0, linesTotal: runPlan.lines.length, corrections: 0 },
       plan: runPlan,
-      totals: previous ? previous.totals : { corrections: 0, linesSent: 0, linesUnchanged: 0, linesChanged: 0, setAside: [] },
+      totals: previous ? previous.totals : emptyTotals(),
       resumeLine: null,
       result: null
     });
@@ -324,7 +328,17 @@ export function LanguagePanel(props) {
       },
       // One group for the whole run; every batch lands on its own words through baseText (contracts 4.3)
       onBatch: ({ changes }) => {
-        if (!aliveRef.current || !changes || changes.length === 0) return { skipped: [] };
+        if (!aliveRef.current) return { skipped: [] };
+        // The chapter was marked "Ei tekoälylle" while the run went on (the check of the lead's fixes, P-2 / LC-02, RC-1,
+        // RC-2): nothing of this answer is used, also when it holds no change (its set-aside lines would offer Ehdota
+        // silti), its usage rows say why, and the run stops before this batch, so that Jatka sends it again. Suggestions
+        // of earlier batches came before the mark and stay, as a draft's earlier attempts do
+        if (isChapterBlocked(projectRef.current, startedFor)) {
+          for (const row of changeRows(changes)) aiClient.markUnusable(row, 'marked_protected');
+          protectedStop = 'dropped';
+          return { dropped: true, skipped: [] };
+        }
+        if (!changes || changes.length === 0) return { skipped: [] };
         const res = controller.propose(startedFor, changes, { baseText: runText, groupId: groupId || undefined, meta: PROOFREAD_META });
         if (!groupId && res && res.groupId) {
           groupId = res.groupId;
@@ -334,18 +348,17 @@ export function LanguagePanel(props) {
       }
     }).then((result) => {
       if (abortRef.current === abort) abortRef.current = null;
+      // Marked during the run, and a later request of it was refused for the mark (an answer asked again in halves, a
+      // next batch after a failure): the same event, said the same way (the final check of the lead's fixes, FN-1)
+      if (!protectedStop && isChapterBlocked(projectRef.current, startedFor)
+        && (result.failedBatches || []).some(failure => failure && failure.message === MESSAGES.noAI)) protectedStop = 'refused';
       setRun((current) => {
         if (!current || current.chapterId !== startedFor) return current;
-        const before = current.totals;
         const tag = (entry) => ({ ...entry, baseText: result.baseText, runId: result.runId, model: result.model, provider: cfg ? cfg.provider : null, dashDialogue: options.dashDialogue === true });
-        const totals = {
-          corrections: before.corrections + result.corrections,
-          linesSent: before.linesSent + result.linesSent,
-          linesUnchanged: before.linesUnchanged + result.linesUnchanged,
-          linesChanged: before.linesChanged + result.linesChanged,
-          setAside: [...before.setAside, ...result.setAside.map(tag)]
-        };
-        return { ...current, status: result.status, groupId: groupId || current.groupId, totals, result, resumeLine: result.resumeLine, plan: runPlan };
+        // A line Jatka sent again is counted once, and an answer that could not be used is remembered for the summary
+        // (the final review, PR-1 and PR-2: languageTools.js runTotals)
+        const totals = runTotals(current.totals, result, result.setAside.map(tag));
+        return { ...current, status: result.status, groupId: groupId || current.groupId, totals, result, resumeLine: result.resumeLine, plan: runPlan, protectedStop };
       });
     }, (error) => {
       if (abortRef.current === abort) abortRef.current = null;
@@ -641,8 +654,10 @@ export function LanguagePanel(props) {
     const mine = run.groupId ? pending.filter(item => item.groupId === run.groupId) : [];
     const dialogue = mine.filter(item => item.meta && item.meta.dialogue === true).length;
     const bulk = mine.length - dialogue;
-    const summary = runSummary({ ...totals, status: result.status });
-    const failures = (result.failedBatches || []).map(failure => `Erä ${formatCount(failure.index + 1)} epäonnistui: ${reasonOf(failure.message)}.`);
+    const summary = runSummary({ ...totals, status: result.status, protectedStop: run.protectedStop || false });
+    const failures = batchFailureLines(result.failedBatches, formatCount);
+    // The run's own reason once, without the request layer's lead-in (LC-06 / P-3)
+    const runError = runErrorLine(result, failures);
     const stoppedEarly = result.status === 'stopped' || result.status === 'failed';
     const place = stoppedEarly ? resumePlace(text, result.resumeLine) : null;
     const first = stoppedEarly && result.resumeLine ? batchNumberOf(run.plan, result.resumeLine.index) : null;
@@ -659,13 +674,20 @@ export function LanguagePanel(props) {
       }
     };
 
+    // A model's line is never proposed into a chapter marked Ei tekoälylle, whenever it was answered (the check of the
+    // lead's fixes, RC-1): Ehdota silti is disabled with the reason (B.8)
+    const anywayButton = (entry) => (blockedNoAI
+      ? e('span', { title: MESSAGES.noAI, style: { display: 'inline-flex' } }, smallButton('Ehdota silti', null, () => {}, { disabled: true }))
+      : smallButton('Ehdota silti', null, () => suggestAnyway(entry)));
+
     return e(React.Fragment, null,
       e(Section, { title: `Kielenhuolto: ${chapterTitle}` },
         e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
           e('div', { className: 'faust-serif', role: 'status' }, summary),
           e('div', { className: 'faust-meta' },
             `Lähetetty ${count(totals.linesSent, 'rivi')} · ennallaan ${formatCount(totals.linesUnchanged)} · korjattu ${formatCount(totals.linesChanged)}`),
-          result.status === 'failed' && result.error && e(Callout, { role: 'error' }, result.error),
+          run.protectedStop && e(Callout, { role: 'warning' }, run.protectedStop === 'dropped' ? PROOFREAD_PROTECTED_TEXT : PROOFREAD_REFUSED_TEXT),
+          runError && e(Callout, { role: 'error' }, runError),
           failures.length > 0 && e(Callout, { role: 'error' }, failures.map((line, i) => e('div', { key: i }, line))),
           dialogue > 0 && e(Callout, { role: 'warning' }, `Vuorosanojen ehdotuksia: ${formatCount(dialogue)}. Käy ne läpi yksitellen.`),
           mine.length > 0 && blockButton(`Hyväksy loput (${formatCount(bulk)})`,
@@ -676,7 +698,9 @@ export function LanguagePanel(props) {
             `Ennen hyväksymistä otetaan tilannekuva nimellä ”Ennen kielenhuoltoa: ${chapterTitle}”. Automaattisista tilannekuvista säilytetään kolme uusinta.`),
           stoppedEarly && first && e('div', { className: 'faust-meta' }, notRunText(first, run.plan.batches.length)),
           stoppedEarly && place
-            ? blockButton('Jatka', () => startRun(true))
+            // A chapter marked Ei tekoälylle since the run: Jatka would only be refused (B.8, the reason as its title)
+            ? e('span', { title: blockedNoAI ? MESSAGES.noAI : undefined, style: { display: 'flex', flexDirection: 'column' } },
+              blockButton('Jatka', () => startRun(true), blockedNoAI ? { disabled: true, title: MESSAGES.noAI } : {}))
             : blockButton('Aja uudelleen', () => setRun(null)),
           // The dash-line notice was read before the run; after it, it stands under the result's own
           // actions and no longer between the count and Hyväksy loput
@@ -686,7 +710,7 @@ export function LanguagePanel(props) {
           key: entry.key + ':' + i,
           actions: [
             e(React.Fragment, { key: 'show' }, smallButton('Näytä', 'Näytä kohta tekstissä', () => revealPassage(entry.original, entry.from))),
-            e(React.Fragment, { key: 'fix' }, smallButton('Ehdota silti', null, () => suggestAnyway(entry)))
+            e(React.Fragment, { key: 'fix' }, anywayButton(entry))
           ]
         },
           e('span', { className: 'faust-quote' }, entry.original.length > 80 ? entry.original.slice(0, 80) + '…' : entry.original),
@@ -696,7 +720,7 @@ export function LanguagePanel(props) {
           key: entry.key + ':' + i,
           actions: [
             e(React.Fragment, { key: 'show' }, smallButton('Näytä', 'Näytä kohta tekstissä', () => revealPassage(entry.original, entry.from))),
-            entry.reason === 'suspect' && e(React.Fragment, { key: 'fix' }, smallButton('Ehdota silti', null, () => suggestAnyway(entry)))
+            entry.reason === 'suspect' && e(React.Fragment, { key: 'fix' }, anywayButton(entry))
           ]
         },
           e('span', { className: 'faust-quote' }, entry.original.length > 80 ? entry.original.slice(0, 80) + '…' : entry.original),

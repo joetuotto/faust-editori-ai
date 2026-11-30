@@ -119,6 +119,8 @@ function createLemmaCache(deps) {
   // The batches run one after another: one voikkospell at a time
   let queue = Promise.resolve();
   let inFlight = 0;
+  // The batches that wait their turn in the queue, not sent yet: another project cancels them (reset)
+  const waiting = new Set();
   let version = 0;
   const listeners = new Set();
   const counters = { batches: 0, words: 0, lastBatchMs: 0, lastBatchWords: 0, lastMergeMs: 0, failures: 0 };
@@ -200,7 +202,16 @@ function createLemmaCache(deps) {
     if (fresh.length === 0) return queue.then(allAnswered);
 
     inFlight += 1;
+    const batch = { forms: fresh, cancelled: false };
+    waiting.add(batch);
     const run = queue.then(async () => {
+      waiting.delete(batch);
+      // Another project was opened while the batch waited its turn: it is not sent, and its forms were given back to
+      // whoever asks for them next (reset; the final review, S2-10)
+      if (batch.cancelled) {
+        inFlight -= 1;
+        return false;
+      }
       const started = now();
       let response = null;
       try {
@@ -438,9 +449,20 @@ function createLemmaCache(deps) {
     return { available: available === true, known: available !== null, enabled, active: isActive(), reason, version };
   }
 
-  /** Another project: the records of its chapters go. The answers stay: a word is a word in every book. */
+  /**
+   * Another project: the records of its chapters go. The answers stay: a word is a word in every book. The batches
+   * that wait their turn are the previous project's and are not sent: with a slow Voikko the new project's first
+   * batch (a search by base form) waited behind them (the final review, S2-10). Their forms are no longer `asked`,
+   * so the new project's batches ask them again. A batch already sent finishes and its answers enter the store, but
+   * the chapter record it was for is gone: warm marks only its own record, never one the new project made.
+   */
   function reset() {
     for (const id of Array.from(timers.keys())) cancelLater(id);
+    for (const batch of waiting) {
+      batch.cancelled = true;
+      for (const form of batch.forms) asked.delete(form);
+    }
+    waiting.clear();
     chapters.clear();
     emit();
   }
@@ -486,8 +508,12 @@ function createSweep(cache, options) {
   let seen = new Map();
   // chapter id → { content, count }: the failed batches of the text the chapter has now
   let tries = new Map();
+  // Raised by reset: a run of the previous project hands over no more chapters and records nothing (the final
+  // review, S2-10: it went on through the previous book's chapters after Avaa…)
+  let epoch = 0;
 
   async function run(chapters) {
+    const mine = epoch;
     const changed = [];
     const present = new Set();
     for (const chapter of Array.isArray(chapters) ? chapters : []) {
@@ -506,10 +532,12 @@ function createSweep(cache, options) {
     if (changed.length === 0) return { asked: 0, failed: 0 };
 
     try {
-      await cache.ensureChapters(changed);
+      await cache.ensureChapters(changed, { shouldStop: () => epoch !== mine });
     } catch (error) {
       // Counted below: none of these chapters is analysed
     }
+    // Another project was opened meanwhile: its sweep keeps its own record of what was handed over
+    if (epoch !== mine) return { asked: changed.length, failed: 0 };
     let failed = 0;
     for (const item of changed) {
       // Another text was handed over meanwhile: that run answers for it
@@ -529,6 +557,7 @@ function createSweep(cache, options) {
   }
 
   function reset() {
+    epoch += 1;
     seen = new Map();
     tries = new Map();
   }

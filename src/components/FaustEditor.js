@@ -86,6 +86,7 @@ import {
 } from '../editor/suggestions.js';
 import { wordDiff } from '../editor/wordDiff.js';
 import { inlinePrompt } from '../editor/inlinePrompt.js';
+import { promptSpace } from '../editor/inlinePromptCore.js';
 import { smartTyping, SmartTyping } from '../editor/smartTyping.js';
 import { termHighlight, setTermHighlightConfig } from '../editor/termHighlight.js';
 import { reviewHighlights, setFindingHighlights } from '../editor/reviewHighlights.js';
@@ -559,13 +560,21 @@ export const FaustEditor = forwardRef(function FaustEditor(props, ref) {
           // A read-only reference text has its own name (label) and no spelling marks (lead, 18 Nov 2026)
           EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: readOnly ? 'false' : 'true' }),
           // The page is a size container that clips: tooltips (the inline prompt) render in the layer host.
-          // They keep a 16px gutter at the window's edges (lead, final pass: I-05 live-14): CodeMirror places them
-          // inside this rectangle, and the prompt's room (positioned() in inlinePromptCore.js) is measured in it
+          // They keep a 16px gutter at the window's edges (lead, final pass: I-05 live-14) and stay inside the editor
+          // pane from side to side, off the panels beside it (the final review, S2-12): CodeMirror places them inside
+          // this rectangle (promptSpace in inlinePromptCore.js), and the prompt's room (positioned()) is measured in it
           tooltips({
             parent: document.querySelector('.faust-layer'),
             tooltipSpace: (view) => {
               const root = view.dom.ownerDocument.documentElement;
-              return { top: 16, left: 16, right: root.clientWidth - 16, bottom: root.clientHeight - 16 };
+              const pane = view.dom.closest('.faust-editor');
+              const prompt = view.dom.ownerDocument.querySelector('.faust-layer .cm-tooltip.cm-faust-prompt');
+              return promptSpace({
+                width: root.clientWidth,
+                height: root.clientHeight,
+                column: pane ? pane.getBoundingClientRect() : null,
+                promptWidth: prompt ? prompt.getBoundingClientRect().width : undefined
+              });
             }
           }),
           editorTheme,

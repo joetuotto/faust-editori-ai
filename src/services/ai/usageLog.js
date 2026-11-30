@@ -72,7 +72,9 @@ const REASON_LABELS = Object.freeze({
   max_tokens: 'vastausraja täyttyi',
   stop_reason: 'vastaus päättyi odottamatta',
   empty: 'tyhjä vastaus',
-  missing_tag: 'vastaus ei ollut muokattu teksti',
+  // Every task that reads a tagged answer: an edit, and a step draft of Kirjoita rungosta, which is new text (the final
+  // review, S1-F07: `vastaus ei ollut muokattu teksti` was untrue for the write tasks)
+  missing_tag: 'vastaus ei ollut pyydetyssä muodossa',
   prompt_truncated: 'malli ei nähnyt koko kehotetta',
   // Why a feature could not use an answer that arrived (answerIssueRow, the P11 follow-up)
   unreadable: 'vastauksen muotoa ei tunnistettu',
@@ -102,6 +104,23 @@ const issueOf = (row) => (isPlainObject(row) && row.outcome === 'ok' && ISSUES.i
 function reasonLabel(code) {
   if (typeof code !== 'string' || code.trim() === '') return null;
   return own(REASON_LABELS, code) ? REASON_LABELS[code] : code.replace(/_/g, ' ').trim();
+}
+
+// The stop reasons of an answer that ended as asked: the model's own end, a stop sequence, and `enough` (the caller
+// stopped reading a streamed answer that had what it asked for; its row reads `valmis`, the P11 follow-up 2)
+const WHOLE_STOPS = Object.freeze(['end_turn', 'stop_sequence', 'enough']);
+
+/**
+ * How an answer that arrived ended, in the words of REASON_LABELS (the final review, K-07; rule B.14: Koepyyntö showed
+ * the stop code as it is, `Valmis: end_turn`): null for an answer that ended as asked, `vastausraja täyttyi` for one cut
+ * at its limit, `malli kieltäytyi` for a refusal, and `vastaus päättyi odottamatta` (stop_reason) for any other code,
+ * an unknown or missing one too.
+ */
+function stopReasonLabel(code) {
+  const stop = typeof code === 'string' ? code.trim() : '';
+  if (WHOLE_STOPS.includes(stop)) return null;
+  if (stop === 'max_tokens' || stop === 'refusal' || stop === 'cancelled') return REASON_LABELS[stop];
+  return REASON_LABELS.stop_reason;
 }
 
 const DECISIONS = ['accepted', 'rejected', 'accept_undone'];
@@ -771,5 +790,5 @@ function exportText(log, options) {
 module.exports = {
   MAX_ROWS, MAX_TEXT, MAX_READS, SOURCES, SOURCE_LABELS, REASON_LABELS, ISSUES, ISSUE_LABELS,
   createLog, normalizeLog, appendRow, requestRow, decisionRow, runEndRow, answerIssueRow,
-  summarize, exportText, reasonLabel, recentRequests, outcomeText
+  summarize, exportText, reasonLabel, recentRequests, outcomeText, stopReasonLabel
 };

@@ -17,7 +17,6 @@ const CRITICAL_FILES = [
   { src: 'src/utils/constants.js', dst: 'dist/src/utils/constants.js' },
   { src: 'src/utils/annotationTypes.js', dst: 'dist/src/utils/annotationTypes.js' },
   { src: 'src/utils/voiceInput.js', dst: 'dist/src/utils/voiceInput.js' },
-  { src: 'src/services/story/ComplexityAnalyzer.js', dst: 'dist/src/services/story/ComplexityAnalyzer.js' },
   { src: 'src/components/AnnotationMargin.js', dst: 'dist/src/components/AnnotationMargin.js' },
   { src: 'src/components/Modals/LocationSheetModal.js', dst: 'dist/src/components/Modals/LocationSheetModal.js' },
   { src: 'src/components/Modals/ThreadSheetModal.js', dst: 'dist/src/components/Modals/ThreadSheetModal.js' },

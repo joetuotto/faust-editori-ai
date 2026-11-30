@@ -81,7 +81,7 @@ describe('historyForRequest: what of the conversation goes with the next request
     expect(history.kept).toBe(1);
     expect(history.keptFrom).toBe(4);
     expect(history.messages.map(m => m.content)).toEqual(['Entä hänen veljensä?', 'Ilmari Lind.']);
-    expect(history.recap).toBe('Aiemmin tässä keskustelussa kirjailija kysyi: ”Missä Varissaari on?”; ”Kuka asuu Lehtolassa?”.');
+    expect(history.recap).toBe('Aiemmin tässä keskustelussa kirjailija kysyi: ”Missä Varissaari on?”; ”Kuka asuu Lehtolassa?”');
     expect(history.recap.length).toBeLessThanOrEqual(ASSISTANT.RECAP_MAX_CHARS);
     // The recap block is counted with the turns
     expect(history.chars).toBeGreaterThan('Entä hänen veljensä?Ilmari Lind.'.length + history.recap.length);
@@ -99,7 +99,7 @@ describe('historyForRequest: what of the conversation goes with the next request
     expect(line).toContain('Kysymys numero 30');
     expect(line).not.toContain('Kysymys numero 1 ');
     const longQuestion = recapLine(['Hyvin pitkä kysymys ' + 'öljylamppu '.repeat(30)]);
-    expect(longQuestion).toMatch(/…”\.$/);
+    expect(longQuestion).toMatch(/…”$/);
   });
 
   test('the earlier turns may take a share of the prompt\'s room, never more than the cap', () => {

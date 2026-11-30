@@ -1625,6 +1625,14 @@ button.faust-ledger__quote:hover { color: var(--text); }
    the foot reserve the same, so all three end on one right edge whether or not the body scrolls. */
 .faust-panel__head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-height: 48px; padding: 0 calc(var(--sp-3) + var(--scrollbar-w)) 0 var(--sp-4); }
 .faust-panel__title { font: var(--type-title-panel); color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The sidebar's head: the word count, its goal and the hide button on one line at the sidebar's 220px for counts up to
+   six digits, `123 456 / 150 000 sanaa` (the final review, S3-F16: from four digits on the button went to a line of its
+   own at 1400 × 900). The readout's padding takes no room in the line (its text starts on the head's edge, its hover
+   fill keeps --sp-1 after the text), --sp-1 parts it from the button and the button from the sidebar's edge; nothing in
+   the head scrolls, so it keeps no scrollbar gutter, and its bar ends under the button. A longer count still moves the
+   button to a line of its own, never over the digits. */
+.faust-panel__head.faust-sidebar__head { padding-right: var(--sp-1); column-gap: var(--sp-1); }
+.faust-sidebar__goal.faust-btn { margin-left: calc(-1 * (var(--sp-3) + var(--bw))); margin-right: calc(-1 * (var(--sp-1) + var(--bw))); padding-right: var(--sp-1); }
 .faust-panel__title > .faust-icon { color: var(--accent-line); margin-right: var(--sp-2); }
 .faust-panel__tabs { flex: none; padding: 0 calc(var(--sp-4) + var(--scrollbar-w)) 0 var(--sp-4); }
 .faust-panel__body { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overscroll-behavior: contain; padding: var(--sp-3) var(--sp-4) var(--sp-5); }      /* a side panel never scrolls sideways: what is wider than the column must wrap (overflow-x was auto through overflow-y) */

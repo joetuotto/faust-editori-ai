@@ -72,6 +72,10 @@ import {
 const { createElement: e, useState, useEffect, useMemo, useRef } = React;
 
 const NONE = [];
+// Unreachable today (the final review, S2-08; kept as a guard by the lead's ruling): app.js always passes an open
+// chapter. The last chapter cannot be deleted, deleting the open one opens a neighbour, an empty structure opens with
+// `Luku 1`, a text-less folder opens as a chapter, and the views (Aikajana, Hahmot, Paikat, …) leave the editor's
+// chapter in place. It guards a question from being sent, and its answer placed, with no chapter to belong to.
 const NO_CHAPTER = 'Avaa ensin luku.';
 // The two readings of a question under the field (ruling D-1 of stage P9), drawn as the outline bar's place choice is
 const CHOICES = [

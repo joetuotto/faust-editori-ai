@@ -4188,7 +4188,8 @@ describe('nameEntries leaves the manuscript\'s own tokens alone (the P11 follow-
   ];
   test('a token after a word with a capital is part of a name; a small k is a word; an id in brackets or with its case is an id', () => {
     const manuscript = 'Huone K1 oli lukossa. Talo K12 seisoi tyhjänä.';
-    expect(nameEntries('Huone K1 oli lukossa (K12).', sources, manuscript)).toBe('Huone K1 oli lukossa (kirjaus (Luku 2 · Fakta · kirjeet)).');
+    // An id alone in its brackets takes the name inside them (the final review, S3-F13)
+    expect(nameEntries('Huone K1 oli lukossa (K12).', sources, manuscript)).toBe('Huone K1 oli lukossa (Luku 2 · Fakta · kirjeet).');
     expect(nameEntries('Talo K12 ja K1 ovat eri asioita.', sources, manuscript)).toBe('Talo K12 ja kirjaus (Luku 1 · Tila · Anna Virta) ovat eri asioita.');
     expect(nameEntries('huone k12 oli tyhjä, ja k1:n ovi auki.', sources)).toBe('huone k12 oli tyhjä, ja k1:n ovi auki.');
     // Inside a sentence a word with a capital before the token makes a name, written in the manuscript or not

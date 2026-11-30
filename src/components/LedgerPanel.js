@@ -45,6 +45,8 @@ import { getAIClient } from '../services/ai/aiClient.js';
 import { formatCount } from '../services/format.fi.js';
 import { MESSAGES } from '../services/ai/contextBuilder.js';
 import { locateQuote } from '../editor/locateQuote.js';
+// A quote that is already a line of dialogue keeps its own marks (the lead's nit round: S3-F12's twin in Jatkuvuuskirja)
+import { cardQuote } from '../services/review/findings.js';
 import { folderCases, TYPE_LABELS } from '../services/story/codex.js';
 import { getLemmaCache } from '../services/language/lemmaCache.js';
 import { useLemmas } from './useLemmas.js';
@@ -90,6 +92,8 @@ const TEXT = {
   promisesHint: 'Lupaus on asia, joka pitää myöhemmin lunastaa. Kun tarina on lunastanut sen, merkitse se lunastetuksi.',
   resolve: 'Merkitse lunastetuksi',
   resolveWhere: 'Missä luvussa lupaus lunastetaan?',
+  // Merkitse lunastetuksi of the form while no chapter is chosen (menu spec B.8; the final review, K-09)
+  resolveNone: 'Valitse ensin luku, jossa lupaus lunastetaan.',
   resolveTip: 'Merkitse lupaus lunastetuksi ja valitse luku, jossa se lunastetaan.',
   reopen: 'Merkitse avoimeksi',
   resolvedIn: (label) => `Lunastettu: ${label}`,
@@ -177,7 +181,7 @@ function EntryForm({ form, codex, folder, chapterTitle, onChange, onSave, onCanc
   },
     e('div', { className: 'faust-section__title', role: 'heading', 'aria-level': 4 }, isEdit ? TEXT.formEdit : TEXT.formNew),
     // The selection is the quote: shown, not typed
-    form.mode === 'selection' && e('div', { className: 'faust-quote faust-ledger__picked' }, `”${shownQuote(form.quote)}”`),
+    form.mode === 'selection' && e('div', { className: 'faust-quote faust-ledger__picked' }, cardQuote(shownQuote(form.quote))),
     e('div', { className: 'faust-field' },
       e('span', { className: 'faust-field__label' }, TEXT.kind),
       e(Segmented, {
@@ -503,8 +507,8 @@ export function LedgerPanel(props) {
             className: 'faust-ledger__quote',
             title: TEXT.showQuote,
             onClick: () => onReveal(ownerId, entry.from, entry.to, entry.quote)
-          }, `”${quote}”`)
-          : e('div', { className: 'faust-ledger__quote' }, `”${quote}”`))
+          }, cardQuote(quote))
+          : e('div', { className: 'faust-ledger__quote' }, cardQuote(quote)))
         : e('div', null, e('span', { className: 'faust-chip faust-chip--plain', title: LEDGER_TEXT.noQuoteTip }, LEDGER_TEXT.noQuote)),
       entry.note && e('div', { className: 'faust-meta' }, entry.note),
       resolvedWhere && e('div', { className: 'faust-meta' }, TEXT.resolvedIn(resolvedWhere)),
@@ -534,7 +538,11 @@ export function LedgerPanel(props) {
             }, choices.options.map(option => e('option', { key: option.id, value: option.id }, option.label)))),
           e('div', { className: 'faust-ledger__foot' },
             e('button', { type: 'button', className: 'faust-btn faust-btn--sm faust-btn--quiet', onClick: () => setResolving(null) }, TEXT.cancel),
-            e('button', { type: 'submit', className: 'faust-btn faust-btn--sm faust-btn--primary', disabled: !asking.chosen }, TEXT.resolve)))
+            // A disabled button shows no tooltip of its own: the span carries the reason too (menu spec B.8)
+            asking.chosen
+              ? e('button', { type: 'submit', className: 'faust-btn faust-btn--sm faust-btn--primary' }, TEXT.resolve)
+              : e('span', { title: TEXT.resolveNone, style: { display: 'inline-flex' } },
+                  e('button', { type: 'submit', className: 'faust-btn faust-btn--sm faust-btn--primary', disabled: true, title: TEXT.resolveNone }, TEXT.resolve))))
         : e('div', { className: 'faust-ledger__actions' },
           statusButton,
           promise && !entry.resolved && smallButton(TEXT.resolve, () => setResolving({

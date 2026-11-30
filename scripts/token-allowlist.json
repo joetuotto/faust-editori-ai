@@ -3,10 +3,6 @@
     "colourLiteral": 2,
     "pictograph": 1
   },
-  "src/services/story/ComplexityAnalyzer.js": {
-    "colourLiteral": 4,
-    "pictograph": 4
-  },
   "src/services/story/PlotThreadTracker.js": {
     "colourLiteral": 6
   }

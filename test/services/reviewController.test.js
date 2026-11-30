@@ -2667,8 +2667,11 @@ describe('Analysoi luku: a set of checks run one after another (runSet)', () => 
     expect(h.view().set).toBe(summary);
   });
 
-  test('a chapter marked Ei tekoälylle between two checks: the rest is not sent, and the row says why', async () => {
+  // The check of the lead's fixes (RC-3): the first check's answer arrived after the mark and became findings, whose
+  // suggestions Näytä ehdotus proposed into the marked chapter. Now the answer is not used and its row says why
+  test('a chapter marked Ei tekoälylle between two checks: the answer after the mark is not used, the rest is not sent', async () => {
     const h = setup();
+    h.ai.markUnusable = jest.fn(() => true);
     const first = deferred();
     h.queue.push(first, answer('EI HAVAINTOJA'));
     const started = h.controller.runSet(SET, { label: 'Analysoi luku' });
@@ -2677,10 +2680,73 @@ describe('Analysoi luku: a set of checks run one after another (runSet)', () => 
     first.resolve(answer(FILLER_ANSWER));
     const summary = await started.done;
     expect(h.ai.request).toHaveBeenCalledTimes(1);
+    // Cut short, not failed (the final check of the lead's fixes, FR-3 / LF-1): the first check was run
     expect(summary.outcome).toBe('partial');
-    expect(summary.rows.map(row => [row.checkId, row.outcome, row.message])).toEqual([
-      ['filler', 'ok', null], ['cliche', 'blocked', NO_AI], ['reading-feedback', 'skipped', null]
+    expect(summary.rows.map(row => [row.checkId, row.outcome, row.message, row.reason || null])).toEqual([
+      ['filler', 'blocked', 'Luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty.', 'marked_protected'],
+      ['cliche', 'blocked', NO_AI, null], ['reading-feedback', 'skipped', null, null]
     ]);
+    expect(h.chapter('c1').findings || []).toEqual([]);
+    expect(h.ai.markUnusable).toHaveBeenCalledWith({ logId: 'log-1' }, 'marked_protected');
+    const { describeSet, analysisReport } = require('../../src/services/review/chapterReview.js');
+    const described = describeSet(summary);
+    expect(described.kind).toBe('warn');
+    expect(described.lines[0]).toBe('Täytesanat: luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty');
+    expect(analysisReport(summary, 'Avain').text).toBe('Analyysi jäi kesken luvussa ”Avain”: luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty.');
+  });
+
+  // FR2-1: a failed run in a chapter marked during it stays failed, but keeps no sample of the answer that came
+  test('marked, then an answer that cannot be read: failed, and no sample of it is kept', async () => {
+    const h = setup();
+    const first = deferred();
+    h.queue.push(first);
+    h.controller.selectCheck(check('filler'));
+    const started = h.controller.runCheck(check('filler'));
+    h.store.project = { ...h.store.project, structure: h.store.project.structure.map(entry => (entry.id === 'c1' ? { ...entry, noAI: true } : entry)) };
+    h.render();
+    first.resolve(answer('Tässä mallin oma vapaa teksti luvusta, jota ei pyydetty muodossa.'));
+    const summary = await started.done;
+    expect(summary.outcome).toBe('failed');
+    const last = h.view().lastRun;
+    expect(last.failed.length).toBeGreaterThan(0);
+    for (const row of last.failed) expect(row).not.toHaveProperty('answer');
+    // The control: without the mark the sample is shown (Vastauksen alku)
+    const plain = setup();
+    plain.queue.push(answer('Tässä mallin oma vapaa teksti luvusta, jota ei pyydetty muodossa.'));
+    plain.controller.selectCheck(check('filler'));
+    await plain.controller.runCheck(check('filler')).done;
+    expect(plain.view().lastRun.failed.some(row => typeof row.answer === 'string' && row.answer !== '')).toBe(true);
+  });
+
+  // FR-1: Pysäytä after the mark: the run stays stopped, so a set ends there (and a book run, below)
+  test('marked, then Pysäytä: the set ends stopped, nothing more is sent, nothing of the run is kept', async () => {
+    const h = setup();
+    h.ai.markUnusable = jest.fn(() => true);
+    const first = deferred();
+    h.queue.push(first, answer('EI HAVAINTOJA'));
+    const started = h.controller.runSet(SET, { label: 'Analysoi luku' });
+    h.store.project = { ...h.store.project, structure: h.store.project.structure.map(entry => (entry.id === 'c1' ? { ...entry, noAI: true } : entry)) };
+    h.render();
+    h.controller.stop();
+    first.resolve(answer('', { cancelled: true }));
+    const summary = await started.done;
+    expect(h.ai.request).toHaveBeenCalledTimes(1);
+    expect(summary.outcome).toBe('stopped');
+    expect(h.chapter('c1').findings || []).toEqual([]);
+  });
+
+  test('Näytä ehdotus never proposes a model\'s suggestion into a chapter marked Ei tekoälylle, whenever it was made', async () => {
+    const h = await withFillerFindings();
+    h.store.project = { ...h.store.project, structure: h.store.project.structure.map(entry => (entry.id === 'c1' ? { ...entry, noAI: true } : entry)) };
+    h.render();
+    expect(h.controller.showFix('f-1')).toBe(false);
+    expect(h.propose).not.toHaveBeenCalled();
+    expect(h.view().notice).toBe(NO_AI);
+    // The panel's button is disabled with the reason
+    const panel = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'src/components/ReviewPanel.js'), 'utf8');
+    expect(panel).toContain("const fixBlocked = view.blocked && finding.kind !== 'local' ? MESSAGES.noAI : null;");
+    expect(panel).toContain('canFix && withReason(fixBlocked, e(\'button\', {');
+    expect(panel).toContain('disabled: !!fixBlocked,');
   });
 
   test('a set is refused like a single check, and a list without a model check is no set', async () => {
@@ -3114,6 +3180,67 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(sentChapters(h)).toEqual(['c1', 'c1', 'c4']);
     expect(findInTree(h.store.project.structure, 'c1').findings).toHaveLength(1);
     expect(h.controller.isRunning()).toBe(false);
+  });
+
+  // The final check of the lead's fixes, FR-1: a chapter marked while it is read, then Pysäytä: the stop held only
+  // without the mark; with it the run went on to the next chapters
+  test('marked while it is read, then Pysäytä: the whole run stops, nothing more is sent', async () => {
+    const h = start();
+    const first = deferred();
+    h.queue.push(first, answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'));
+    const started = h.controller.runBook(continuity, { label: 'Tarkista koko kirja' });
+    h.store.project = { ...h.store.project, structure: h.store.project.structure.map(entry => (entry.id === 'c1' ? { ...entry, noAI: true } : entry)) };
+    h.render();
+    h.controller.stop();
+    first.resolve(answer('', { cancelled: true }));
+    const summary = await started.done;
+    expect(sentChapters(h)).toEqual(['c1']);
+    expect(summary.outcome).toBe('stopped');
+  });
+
+  // FRn-1: a stop before any answer keeps its own words, with no `vastausta ei käytetty`
+  test('marked, then Pysäytä before any answer: the row reads as stopped, with no reason of its own', async () => {
+    const h = start();
+    const first = deferred();
+    h.queue.push(first);
+    const started = h.controller.runBook(continuity, { label: 'Tarkista koko kirja' });
+    h.store.project = { ...h.store.project, structure: h.store.project.structure.map(entry => (entry.id === 'c1' ? { ...entry, noAI: true } : entry)) };
+    h.render();
+    h.controller.stop();
+    first.resolve(answer('', { cancelled: true }));
+    const summary = await started.done;
+    expect(summary.rows[0]).toMatchObject({ chapterId: 'c1', outcome: 'stopped' });
+    expect(summary.rows[0]).not.toHaveProperty('reason');
+    const { describeBook } = require('../../src/services/review/chapterReview.js');
+    expect(describeBook(summary).lines[0]).toBe('Luku 1: Avain – pysäytettiin');
+  });
+
+  // FR-3: the chapter's answer not used reads as cut short there, not as `vertailtavaa ei ollut` or `ei tarkistettu`
+  test('marked while it is read, its answer arrives: the chapter reads so, the run goes on and ends cut short', async () => {
+    const h = start();
+    h.ai.markUnusable = jest.fn(() => true);
+    const first = deferred();
+    h.queue.push(first, answer('EI HAVAINTOJA'), answer('EI HAVAINTOJA'));
+    const started = h.controller.runBook(continuity, { label: 'Tarkista koko kirja' });
+    h.store.project = { ...h.store.project, structure: h.store.project.structure.map(entry => (entry.id === 'c1' ? { ...entry, noAI: true } : entry)) };
+    h.render();
+    first.resolve(answer(EYES_ANSWER));
+    const summary = await started.done;
+    expect(sentChapters(h)).toEqual(['c1', 'c4', 'c5']);
+    expect(summary.outcome).toBe('partial');
+    expect(summary.rows[0]).toMatchObject({ chapterId: 'c1', outcome: 'blocked', reason: 'marked_protected' });
+    expect(findInTree(h.store.project.structure, 'c1').findings || []).toEqual([]);
+    // FR-2: nothing of the dropped answer is stored with the run
+    const record = findInTree(h.store.project.structure, 'c1').reviewRuns.continuity;
+    expect(record).toMatchObject({ outcome: 'blocked', message: 'Luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty.', failedBatches: 0 });
+    expect(record).not.toHaveProperty('deniedRows');
+    expect(record).not.toHaveProperty('denied');
+    expect(record).not.toHaveProperty('unasked');
+    const { describeBook } = require('../../src/services/review/chapterReview.js');
+    const described = describeBook(summary);
+    expect(described.kind).toBe('warn');
+    expect(described.title).toMatch(/^Koko kirjan tarkistus jäi kesken: /);
+    expect(described.lines[0]).toBe('Luku 1: Avain – luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty');
   });
 
   // The final review, S3-F04: a run cut by Tekoäly pois read `pysäytettiin`, as if the author had stopped it

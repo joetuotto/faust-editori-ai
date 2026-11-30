@@ -148,6 +148,32 @@ const SUMMARY_ONLY = Object.freeze({
   hintFor: (folderInto = 'Tarinakansioon') => `Havainto ei nojaa Jatkuvuuskirjan kirjaukseen eikä ${folderInto}. Tiivistelmästä voi puuttua yksityiskohtia: tarkista kohta aiemmasta luvusta.`
 });
 
+// The quotation marks a quote of the text may open and end with: typographic, straight, guillemets, single
+const QUOTE_MARKS = '”“"»«’‘\'';
+// The single marks double as an apostrophe (`’90-luvulla`, `ett’`): they count only at both ends (the check of the
+// lead's fixes, RN-3)
+const DOUBLE_MARKS = '”“"»«';
+
+/**
+ * A quote as a card shows it, between the card's quotation marks. A quote that itself opens or ends with a quotation
+ * mark (a line of dialogue, with or without its speech tag) is shown as it is: it was wrapped again, `””The chest is
+ * still there. … I want them.””` (the final review, S3-F12), and `””Tule sisään”, hän sanoi.”` when only its start was
+ * a mark (the check of the lead's fixes, P-4). A single mark (’ ‘ ') counts only at both ends, as it is also an
+ * apostrophe (RN-3).
+ * @param {string} quote the quote as shown (ReviewPanel's shownQuote)
+ * @returns {string} '' for no quote
+ */
+function cardQuote(quote) {
+  const text = typeof quote === 'string' ? quote : '';
+  if (!text) return '';
+  if (text.length < 2) return `”${text}”`;
+  const first = text[0];
+  const last = text[text.length - 1];
+  if (DOUBLE_MARKS.includes(first) || DOUBLE_MARKS.includes(last)) return text;
+  if (QUOTE_MARKS.includes(first) && QUOTE_MARKS.includes(last)) return text;
+  return `”${text}”`;
+}
+
 /** True for a continuity finding that names no source or only a summary: its card says Vain tiivistelmän perusteella. */
 function onSummaryOnly(finding) {
   if (!finding || finding.kind !== 'continuity') return false;
@@ -827,6 +853,7 @@ module.exports = {
   normalizeFindings,
   REF_KINDS,
   SUMMARY_ONLY,
+  cardQuote,
   ledgerRefs,
   onSummaryOnly,
   statusesFor,

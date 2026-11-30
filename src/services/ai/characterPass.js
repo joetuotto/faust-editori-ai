@@ -46,7 +46,9 @@ const CHARACTER = Object.freeze({
   // measured for the cast plan and the profile (T-062, E-19)
   ANSWER_TOKENS: 8000,
   KINDS: Object.freeze({
-    cast: Object.freeze({ action: 'cast-plan', actionLabel: 'Suunnittele hahmot', failed: 'Hahmotyyppien analyysi' }),
+    // failed: the command's own name as the subject of B.12's `<Toiminto> epäonnistui` (the final review, S3-F14: it was
+    // `Hahmotyyppien analyysi`, a name the dialog does not use)
+    cast: Object.freeze({ action: 'cast-plan', actionLabel: 'Suunnittele hahmot', failed: 'Hahmojen suunnittelu' }),
     questions: Object.freeze({ action: 'character-questions', actionLabel: 'Uusi hahmo: kysymykset', failed: 'Kysymysten laatiminen' }),
     profile: Object.freeze({ action: 'character-profile', actionLabel: 'Uusi hahmo: profiili', failed: 'Hahmon profiilin luonti' })
   }),
@@ -67,7 +69,15 @@ const CHARACTER_TEXT = Object.freeze({
   incomplete: 'vastauksesta puuttui osa profiilista',
   overBudget: 'pyyntö on liian pitkä valitulle mallille',
   nothing: 'pyynnössä ei ole mitään lähetettävää',
-  retry: 'Yritä uudelleen.'
+  retry: 'Yritä uudelleen.',
+  // Over the model's room: what the author can shorten in each dialog, which has no selection (the final review,
+  // S3-F14: Mitä malli näkee said `Lyhennä valintaa`); characterOverBudget
+  tooLong: 'Teksti on liian pitkä tälle mallille.',
+  shorten: Object.freeze({
+    cast: 'Lyhennä hahmotyyppien luetteloa tai vaihda mallia.',
+    questions: 'Lyhennä esikuvien luetteloa tai vaihda mallia.',
+    profile: 'Lyhennä vastauksiasi tai vaihda mallia.'
+  })
 });
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -508,6 +518,19 @@ function builderResult(kind, outcome, context = {}, ai = null) {
 }
 
 /**
+ * What a character dialog says while its request is over the model's room (the final review, S3-F14): `hint` ends the
+ * line of Mitä malli näkee after its numbers (ContextRow's overBudgetHint, in place of the shared `Lyhennä valintaa tai
+ * vaihda mallia.`, which stays for the features that have a selection), and `reason` is the title of the dialog's
+ * disabled send button (menu spec B.8), so the request is not sent only to fail.
+ * @param {string} kind 'cast' | 'questions' | 'profile'
+ * @returns {{hint: string, reason: string}}
+ */
+function characterOverBudget(kind) {
+  const hint = own(CHARACTER_TEXT.shorten, kind) ? CHARACTER_TEXT.shorten[kind] : CHARACTER_TEXT.shorten.cast;
+  return { hint, reason: `${CHARACTER_TEXT.tooLong} ${hint}` };
+}
+
+/**
  * The one notice of a failed request (menu spec C.10 row 37): a sentence shown as it is, or
  * '<Toiminto> epäonnistui: <syy>.'. The profile's unreadable or incomplete answer adds 'Yritä uudelleen.' (C.10 row 40).
  * @returns {{kind: string, text: string}}
@@ -678,6 +701,6 @@ function profileFromAnswer(data, context = {}) {
 module.exports = {
   CHARACTER, CHARACTER_TEXT, GENRE_WORDS, INSTRUCTIONS, INSTRUCTIONS_EN,
   characterTask, usageInstruction, characterRequest, prepareCharacterRequest, readCharacterAnswer, incompleteReason,
-  judgeCharacterAnswer, runCharacterRequest, sendCharacterRequest, stopCharacterRequest, characterNotice,
+  judgeCharacterAnswer, runCharacterRequest, sendCharacterRequest, stopCharacterRequest, characterNotice, characterOverBudget,
   builderResult, profileFromAnswer, markUnusableAnswer, castPlanDraft, acceptCastPlan
 };

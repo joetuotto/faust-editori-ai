@@ -23,6 +23,8 @@ import { Callout } from './ui.js';
 // A quote as a card of Tarkistus shows it: the author's notes and the text's own markers left out
 import { shownQuote } from './ReviewPanel.js';
 import { REVIEW_TEXT } from '../services/review/chapterReview.js';
+// and between its quotation marks, unless the quote has its own (the final review, S3-F12)
+import { cardQuote } from '../services/review/findings.js';
 
 const { createElement: e } = React;
 
@@ -43,7 +45,7 @@ export function QuickCheckResult({ findings, warning, onShow, onOpenReview }) {
         list.map((finding) => {
           const quote = shownQuote(finding.quote, QUOTE_MAX);
           return e('li', { key: finding.id, 'data-id': finding.id, style: column('var(--sp-1)') },
-            e('div', { className: 'faust-finding__quote', style: { overflowWrap: 'anywhere' } }, quote ? `”${quote}”` : REVIEW_TEXT.noQuote),
+            e('div', { className: 'faust-finding__quote', style: { overflowWrap: 'anywhere' } }, quote ? cardQuote(quote) : REVIEW_TEXT.noQuote),
             finding.note && e('div', { className: 'faust-finding__note' }, finding.note),
             e('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--sp-2)' } },
               finding.located

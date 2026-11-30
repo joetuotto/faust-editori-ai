@@ -46,7 +46,7 @@ import { useSetting } from './useSetting.js';
 import { saveCustomCheck, DELETE_QUESTION } from './ReviewCheckDialog.js';
 import { checksFor, findCheck, describeCheck, canAddCustomCheck, THOROUGH_TEXT, BOOK_TEXT, CONFIRM_TEXT, continuityBasisHint } from '../services/review/reviewChecks.js';
 import { confirms, confirmTask, confirmRules } from '../services/ai/reviewPass.js';
-import { STATUS_LABELS, STATUS_HINTS, statusesFor, findingSeverity, ledgerRefs, onSummaryOnly, SUMMARY_ONLY } from '../services/review/findings.js';
+import { STATUS_LABELS, STATUS_HINTS, statusesFor, findingSeverity, ledgerRefs, onSummaryOnly, SUMMARY_ONLY, cardQuote } from '../services/review/findings.js';
 import { describeSet, describeBook, elapsedWords } from '../services/review/chapterReview.js';
 import { findEntry, sourceChanged, numberedChapters, KIND_LABELS, STATUS_LABELS as ENTRY_STATUS_LABELS, LEDGER_TEXT } from '../services/story/ledger.js';
 import { plainView } from '../editor/plainView.js';
@@ -93,6 +93,8 @@ const TEXT = Object.freeze({
   onlyCheck: 'Vain valittu tarkistus',
   previous: 'Edellinen havainto',
   next: 'Seuraava havainto',
+  // Why Edellinen and Seuraava are disabled while the list holds findings (menu spec B.8; the final review, K-09)
+  noneLocated: 'Yhtäkään havaintoa ei löytynyt tekstistä.',
   noQuote: '(ei lainausta)',
   unlocated: 'sijaintia ei löytynyt',
   unlocatedTitle: 'Lainausta ei löytynyt tekstistä. Malli on voinut mukailla sitä, tai kohta on muuttunut.',
@@ -590,7 +592,7 @@ export function ReviewPanel(props) {
         e('summary', null, icons.chevronRight({ size: 14 }), TEXT.deniedRows),
         e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)', marginTop: 'var(--sp-1)' } },
           last.denied.map((row, index) => e('div', { key: index, className: 'faust-meta is-selectable' },
-            e('div', null, shownQuote(row.quote) ? `”${shownQuote(row.quote)}”` : TEXT.noQuote),
+            e('div', null, shownQuote(row.quote) ? cardQuote(shownQuote(row.quote)) : TEXT.noQuote),
             e('div', null, row.note),
             row.second && e('div', null, TEXT.deniedSecond))))));
     }
@@ -618,6 +620,8 @@ export function ReviewPanel(props) {
   const counts = view.counts;
   const canBeInvalid = !isLocal || !view.filter.onlyCheck;
   const located = view.findings.filter(finding => finding.located).length;
+  // Findings are listed, but none of them was found in the text: nothing to step to (the final review, K-09)
+  const stepReason = located === 0 ? TEXT.noneLocated : null;
   const filterPart = e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-1)' } },
     e('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--sp-1) var(--sp-2)' } },
       e('label', { className: 'faust-field__label', htmlFor: 'faust-review-filter' }, TEXT.show),
@@ -632,10 +636,10 @@ export function ReviewPanel(props) {
           .map(([id, label]) => e('option', { key: id, value: id }, `${label} (${formatCount(counts[id] || 0)})`))),
       // Nothing listed: nothing to step through (the two chevrons and "– / 0" stood above Ei osumia)
       view.findings.length > 0 && e('span', { style: { display: 'flex', alignItems: 'center', gap: 'var(--sp-1)' }, onMouseDown: keepEditor },
-        e(IconButton, { icon: 'chevronUp', label: TEXT.previous, size: 'sm', disabled: located === 0, onClick: () => controller.step(-1) }),
+        withReason(stepReason, e(IconButton, { icon: 'chevronUp', label: TEXT.previous, title: stepReason || undefined, size: 'sm', disabled: located === 0, onClick: () => controller.step(-1) })),
         e('span', { className: 'faust-meta faust-num' },
           `${view.position ? formatCount(view.position.index) : '–'} / ${formatCount(view.findings.length)}`),
-        e(IconButton, { icon: 'chevronDown', label: TEXT.next, size: 'sm', disabled: located === 0, onClick: () => controller.step(1) }))),
+        withReason(stepReason, e(IconButton, { icon: 'chevronDown', label: TEXT.next, title: stepReason || undefined, size: 'sm', disabled: located === 0, onClick: () => controller.step(1) })))),
     e('label', { className: 'faust-check' },
       e('input', { type: 'checkbox', checked: view.filter.onlyCheck, onChange: (ev) => controller.setFilter({ onlyCheck: ev.target.checked }) }),
       TEXT.onlyCheck));
@@ -649,6 +653,8 @@ export function ReviewPanel(props) {
     const severity = isFeedbackFinding(finding) ? SEVERITY_CHIP[finding.data.severity] : null;
     const convert = finding.kind === 'local' && finding.data && finding.data.convert;
     const canFix = !isFeedbackFinding(finding) && (!!finding.suggestion || !!convert);
+    // A model's suggestion is never proposed into a chapter marked Ei tekoälylle (the check of the lead's fixes, RC-3)
+    const fixBlocked = view.blocked && finding.kind !== 'local' ? MESSAGES.noAI : null;
     const ref = finding.kind === 'continuity' ? finding.ref : null;
     const url = finding.data && typeof finding.data.url === 'string' ? finding.data.url : null;
     const select = () => controller.select(finding.id);
@@ -703,7 +709,8 @@ export function ReviewPanel(props) {
         : e('span', { className: 'faust-finding__kind' }, finding.checkLabel),
       !lead && finding.kind !== 'local' && finding.model ? e('span', { className: 'faust-finding__where' }, finding.model) : null,
       feedback && !lead && finding.note ? e('span', { className: noteClass }, finding.note) : null,
-      e('span', { className: 'faust-finding__quote' }, quote ? `”${quote}”` : TEXT.noQuote),
+      // A quote that opens and ends with its own quotation marks is not wrapped again (the final review, S3-F12)
+      e('span', { className: 'faust-finding__quote' }, quote ? cardQuote(quote) : TEXT.noQuote),
       (!finding.located || finding.approx || severity || summaryOnly) && e('span', { className: 'faust-finding__badges' },
         !finding.located && e('span', { className: 'faust-chip faust-chip--plain', title: TEXT.unlocatedTitle }, TEXT.unlocated),
         finding.located && finding.approx && e('span', { className: 'faust-chip faust-chip--plain', title: TEXT.approxTitle }, TEXT.approx),
@@ -737,8 +744,8 @@ export function ReviewPanel(props) {
                   if (live.chapterId !== view.chapterId) controller.showEarlier(finding.id, live.chapterId);
                   onReveal(live.chapterId, entry.from, entry.to, entry.quote);
                 }
-              }, `”${quote}”`)
-              : e('span', { className: 'faust-finding__quote' }, `”${quote}”`))
+              }, cardQuote(quote))
+              : e('span', { className: 'faust-finding__quote' }, cardQuote(quote)))
             : null,
           (changed || !quote || !entry || (entry && entry.status !== 'confirmed')) && e('span', { className: 'faust-finding__badges' },
             changed && e('span', { className: 'faust-chip faust-chip--warning', title: LEDGER_TEXT.changedTip }, LEDGER_TEXT.changed),
@@ -751,16 +758,18 @@ export function ReviewPanel(props) {
       }),
       active && ref && entries.length === 0 && e('span', { className: 'faust-finding__note' }, `Vertaa: ${ref.label}`),
       active && ref && entries.length === 0 && (ref.located
-        ? e('span', { className: 'faust-finding__quote' }, `”${shownQuote(ref.quote) || ''}”`)
+        ? e('span', { className: 'faust-finding__quote' }, cardQuote(shownQuote(ref.quote)) || '””')
         // A long chip: it wraps inside the card rather than running past it (the final review, S3-F03)
         : e('span', { className: 'faust-finding__badges' }, e('span', { className: 'faust-chip faust-chip--plain faust-chip--wrap' }, TEXT.noCompare))),
       active && (canFix || openRef || url) && e('span', { className: 'faust-finding__actions', onClick: stop },
-        canFix && e('button', {
+        canFix && withReason(fixBlocked, e('button', {
           type: 'button',
           className: 'faust-btn faust-btn--sm',
+          title: fixBlocked || undefined,
+          disabled: !!fixBlocked,
           onMouseDown: keepEditor,
           onClick: () => controller.showFix(finding.id)
-        }, TEXT.showFix),
+        }, TEXT.showFix)),
         openRef && e('button', {
           type: 'button',
           className: 'faust-btn faust-btn--quiet faust-btn--sm',

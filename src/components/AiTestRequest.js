@@ -22,6 +22,7 @@ import { modelLabel, formatCount } from '../services/format.fi.js';
 import { MESSAGES, stripTodos } from '../services/ai/contextBuilder.js';
 import { maskSpans, placeholderInstruction } from '../services/ai/maskSpans.js';
 import { ContextRow, useContextPreview } from './ContextRow.js';
+import { stopReasonLabel } from '../services/ai/usageLog.js';
 
 const { createElement: e, useState, useEffect, useRef } = React;
 
@@ -43,13 +44,16 @@ const RETRY_LINE = 'Tekoäly pohti pitkään. Yritetään uudelleen suuremmalla 
 const seconds = (ms) => (Number(ms) / 1000).toLocaleString('fi-FI', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
 
-// Valmis: end_turn · 120 → 45 tokenia · 3,2 s · malli … (the token part only when both numbers came)
+// Valmis · 120 → 45 tokenia · 3,2 s · malli … (the token part only when both numbers came). How the answer ended is in
+// the usage log's words, after a colon, only when it did not end as asked: `Valmis: vastausraja täyttyi · …` (the final
+// review, K-07; rule B.14: the line showed the stop code as it is, `Valmis: end_turn`)
 function doneLine(result) {
   const usage = result.usage || {};
   const tokens = isNumber(usage.inputTokens) && isNumber(usage.outputTokens)
     ? ` · ${formatCount(usage.inputTokens)} → ${formatCount(usage.outputTokens)} tokenia`
     : '';
-  return `Valmis: ${result.stopReason}${tokens} · ${seconds(result.ms)} s · malli ${modelLabel(result.model)}` +
+  const ended = stopReasonLabel(result.stopReason);
+  return `Valmis${ended ? `: ${ended}` : ''}${tokens} · ${seconds(result.ms)} s · malli ${modelLabel(result.model)}` +
     (result.systemAsUser ? ' · ohjeet lähetetty käyttäjäviestinä' : '');
 }
 

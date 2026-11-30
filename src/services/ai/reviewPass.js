@@ -1032,6 +1032,17 @@ const opensSentence = (text, offset) => {
 const opensClause = (text, offset) => opensSentence(text, offset)
   || /(?:[:;(\[«”"]|\s[-–—])\s*$/u.test(asText(text).slice(0, offset));
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// An id that stands alone between brackets: (K3), [K3] (the final review, S3-F13). A token after a word in the same
+// brackets, "(Talo K12)", is not alone: A13's accepted limit reads it as before
+const BRACKET_PAIRS = Object.freeze({ '(': ')', '[': ']' });
+const aloneInBrackets = (text, offset, length) => {
+  const open = offset > 0 ? text[offset - 1] : '';
+  return Object.prototype.hasOwnProperty.call(BRACKET_PAIRS, open) && text[offset + length] === BRACKET_PAIRS[open];
+};
+// A form of the word kirjaus right before the id, across a colon or an opening quotation mark (kirjaus: K3, kirjauksen
+// ”K3”): the replacement does not write the word again (the final review, S3-F13). An id alone in brackets is
+// aloneInBrackets' case
+const ENTRY_WORD_BEFORE = /(?<![\p{L}\p{N}])kirjau\p{L}*[ \t]*[:«”"'’]?[ \t]*$/iu;
 
 /**
  * The sent entry a token NOTE_ID matched in a note stands for, or null when the token is not an id of the request.
@@ -1063,7 +1074,9 @@ function noteEntry(text, list, whole, before, digits, offset, manuscript, postpo
  * A note without the short ids of the request. The ids (K12) exist only inside one request and mean nothing to
  * the author, and a model writes them into HUOMIO all the same ("… ristiriidassa K23:n kanssa"). An id that
  * was sent is replaced by the word kirjaus and the entry's name ("… ristiriidassa kirjauksen (Luku 2 · Tila ·
- * Anna) kanssa"); an id that was not sent, and a token that is part of a name (noteEntry), are left as written.
+ * Anna) kanssa"); an id alone in brackets by the name inside them ("(K3)" → "(Luku 1 · Fakta · Marketta Lind)"),
+ * and an id after a form of kirjaus by the bracketed name alone (the final review, S3-F13); an id that was not sent,
+ * and a token that is part of a name (noteEntry), are left as written.
  * @param {string} note
  * @param {Array} entries the result of ledgerSources
  * @param {string} [manuscript] the text the request was about: a name written there (Huone K1) is not an id
@@ -1076,9 +1089,15 @@ function nameEntries(note, entries, manuscript) {
   return text.replace(NOTE_ID, (whole, before, digits, ending, genitive, offset) => {
     const entry = noteEntry(text, list, whole, before, digits, offset, manuscript, genitive);
     if (!entry) return whole;
-    const name = `(${entry.name || entry.label})`;
+    const label = entry.name || entry.label;
+    const name = `(${label})`;
+    // An id alone in its brackets: the label takes its place inside them, without the word kirjaus (the final review,
+    // S3-F13: "Ks. kirjauksen (K3) mukaan" read "Ks. kirjauksen (kirjaus (Luku 1 · …)) mukaan")
+    if (!before && aloneInBrackets(text, offset, whole.length)) return label;
     // "Kirjauksen K12 mukaan": the word is there already
     if (before && /^kirjau/iu.test(before)) return `${before}${name}`;
+    // "kirjaus: K12", "kirjauksen ”K12”": the word stands before the id across a colon or an opening mark (S3-F13)
+    if (!before && ENTRY_WORD_BEFORE.test(text.slice(0, offset))) return name;
     // K1:ssä and K10:ssa are the same case: the vowel follows the number as it is read aloud
     const known = ending ? ENTRY_WORD[ending.toLowerCase().replace(/ä/g, 'a')] : null;
     const form = known || (genitive !== undefined ? ENTRY_WORD.n : ENTRY_WORD['']);

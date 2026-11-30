@@ -37,6 +37,10 @@ const BEATS_TEXT = Object.freeze({
   editLabel: 'Askeleen teksti',
   up: 'Siirrä askelta ylemmäs',
   down: 'Siirrä askelta alemmas',
+  // The reason of the disabled move on the first and the last step (menu spec B.8; the final review, S2-09: the title
+  // was the action's name), as the sidebar's chapter buttons say it (`Luku on jo ensimmäinen`)
+  upFirst: 'Askel on jo ensimmäinen.',
+  downLast: 'Askel on jo viimeinen.',
   remove: 'Poista askel',
   markDone: 'Merkitse kirjoitetuksi',
   markOpen: 'Merkitse kirjoittamattomaksi',

@@ -975,7 +975,7 @@ describe('edit result', () => {
     const h = harness();
     h.quick.open();
     h.send({ type: 'submit', instruction: 'Tiivistä tämä' });
-    const reasonText = 'Ei ehdotusta: vastauksesta puuttuu sulkeva </teksti>-tagi. Vastaus katkesi tai malli vastasi muulla kuin muokatulla tekstillä.';
+    const reasonText = 'Ei ehdotusta: vastaus katkesi tai ei ollut pyydetyssä muodossa.';
     const raw = `Valitettavasti en voi auttaa tässä. ${'ö'.repeat(600)}`;
     h.lastCall.fail('missing_tag', reasonText, { text: raw });
     await flush();
@@ -1031,6 +1031,58 @@ describe('edit result', () => {
       message: 'Teksti muuttui pyynnön aikana. Ehdotuksia ei tehty. Lähetä ohje uudelleen.',
       detail: ''
     });
+  });
+
+  // The lead's nit round (found in the final review's fix round): an edit's answer that arrived after its chapter was
+  // marked Ei tekoälylle became an attempt that Hyväksy would put into the marked chapter
+  test('marked Ei tekoälylle while the request runs: the answer is not used, its row and the prompt say why', async () => {
+    const ANSWER_PROTECTED = 'Luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty. Tekstiin ei tehty ehdotuksia.';
+    const h = harness();
+    h.ai.markUnusable = jest.fn(() => true);
+    h.quick.open();
+    h.send({ type: 'submit', instruction: 'Tiivistä' });
+    h.state.blockedChapters.add('chapter-1');
+    h.lastCall.accept(SHORTER);
+    await flush();
+    expect(h.prompt.error).toEqual({ code: 'noAI', message: ANSWER_PROTECTED, detail: '' });
+    expect(h.prompt.attempts).toHaveLength(0);
+    expect(h.editor.proposeChanges).not.toHaveBeenCalled();
+    expect(h.ai.markUnusable).toHaveBeenCalledTimes(1);
+    expect(h.ai.markUnusable.mock.calls[0][1]).toBe('marked_protected');
+
+    // An attempt shown before the mark stays; the next answer, after the mark, is dropped
+    const before = harness();
+    before.ai.markUnusable = jest.fn(() => true);
+    await withResult(before, SHORTER);
+    expect(before.prompt.attempts).toHaveLength(1);
+    before.send({ type: 'refine', instruction: 'vielä lyhyemmin' });
+    before.state.blockedChapters.add('chapter-1');
+    before.lastCall.accept('Åke käveli rantaa.');
+    await flush();
+    expect(before.prompt.error.code).toBe('noAI');
+    expect(before.prompt.attempts).toHaveLength(1);
+    expect(before.ai.markUnusable.mock.calls.map(c => c[1])).toEqual(['marked_protected']);
+
+    // Marked while an attempt is on screen: Tarkenna would send the request built before the mark again. Nothing is
+    // sent, the prompt says why, and the attempt stays
+    const refine = harness();
+    await withResult(refine, SHORTER);
+    refine.state.blockedChapters.add('chapter-1');
+    refine.send({ type: 'refine', instruction: 'vielä lyhyemmin' });
+    expect(refine.ai.requestEdit).toHaveBeenCalledTimes(1);
+    expect(refine.prompt.error).toEqual({ code: 'noAI', message: refine.context.noAIMessage, detail: '' });
+    expect(refine.prompt.attempts).toHaveLength(1);
+
+    // A failed answer keeps its own reason; nothing is marked unusable for it here
+    const failed = harness();
+    failed.ai.markUnusable = jest.fn(() => true);
+    failed.quick.open();
+    failed.send({ type: 'submit', instruction: 'Tiivistä' });
+    failed.state.blockedChapters.add('chapter-1');
+    failed.lastCall.fail('empty', 'Ei ehdotusta: malli palautti tyhjän tekstin.');
+    await flush();
+    expect(failed.prompt.error).toMatchObject({ code: 'empty', message: 'Ei ehdotusta: malli palautti tyhjän tekstin.' });
+    expect(failed.ai.markUnusable).not.toHaveBeenCalled();
   });
 
   test('a proposal the suggestion layer refuses is reported as a conflict or as changed text', async () => {
@@ -1585,6 +1637,31 @@ describe('deciding and closing', () => {
     expect(h.ui.closePrompt).toHaveBeenCalledWith(h.view, { restore: 'none' });
   });
 
+  // The check of the lead's fixes (P-2 / LC-02): the Kielenhuolto chip's answer that arrived after its chapter was
+  // marked Ei tekoälylle became suggestions in the marked chapter
+  test('the Kielenhuolto chip: marked Ei tekoälylle during the run, the answer is not used and its rows say why', async () => {
+    const baseText = 'Alku. Åke käveli hyvin hitaasti pitkin öistä rantaa. Loppu.';
+    const changes = [
+      { from: 6, to: 9, insert: 'Åge', original: 'Åke', meta: { requestLogId: 'log-7', runId: 'run-1', line: { key: 'l1' } } },
+      { from: 17, to: 22, insert: 'tosi', original: 'hyvin', meta: { requestLogId: 'log-7', runId: 'run-1', line: { key: 'l1' } } },
+      { from: 39, to: 44, insert: 'öisää', original: 'öistä', meta: { requestLogId: 'log-8', runId: 'run-1', line: { key: 'l2' } } }
+    ];
+    let release;
+    const proofreadSelection = jest.fn(() => new Promise((resolve) => { release = () => resolve({ ok: true, changes, baseText, note: null, reasonText: null, logMeta: { source: 'faust', action: 'proofread', requestLogId: 'log-7' } }); }));
+    const h = harness({ deps: { proofreadSelection } });
+    h.ai.markUnusable = jest.fn(() => true);
+    h.quick.open();
+    h.send({ type: 'action', actionId: 'proofread', extra: '' });
+    await flush();
+    h.state.blockedChapters.add('chapter-1');
+    release();
+    await flush();
+    expect(h.prompt.error).toEqual({ code: 'noAI', message: 'Luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty. Tekstiin ei tehty ehdotuksia.', detail: '' });
+    expect(h.editor.pending).toHaveLength(0);
+    expect(h.prompt.attempts).toHaveLength(0);
+    expect(h.ai.markUnusable.mock.calls.map(c => [c[0].requestLogId, c[1]])).toEqual([['log-7', 'marked_protected'], ['log-8', 'marked_protected']]);
+  });
+
   test('close leaves pending suggestions alone', async () => {
     const h = harness();
     await withResult(h, SHORTER);
@@ -1940,9 +2017,10 @@ describe('proofread chip', () => {
     await flush();
 
     expect(h.editor.proposeChanges.mock.results[0].value.skipped).toEqual([{ index: 1, reason: 'target-changed' }]);
+    // One correction in the singular (the final check of the lead's fixes, O-3)
     expect(h.prompt.attempts[0]).toMatchObject({
       changeCount: 1,
-      note: '1 korjausta jäi pois, koska teksti niiden kohdalla muuttui.'
+      note: '1 korjaus jäi pois, koska teksti sen kohdalla muuttui.'
     });
   });
 
@@ -1955,9 +2033,10 @@ describe('proofread chip', () => {
     await flush();
 
     expect(h.editor.proposeChanges.mock.results[0].value.ids).toEqual([]);
+    // The model did suggest them: not "Malli ei ehdottanut muutoksia." (the final check of the lead's fixes, LF-2 / FN-3)
     expect(h.prompt.attempts[0]).toMatchObject({
       changeCount: 0,
-      note: 'Malli ei ehdottanut muutoksia. 2 korjausta jäi pois, koska teksti niiden kohdalla muuttui.'
+      note: '2 korjausta jäi pois, koska teksti niiden kohdalla muuttui.'
     });
   });
 

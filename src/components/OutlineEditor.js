@@ -52,6 +52,8 @@ function StepRow({ beat, index, total, editing, onEdit, onSave, onCancel, onTogg
   }, [editing]);
 
   const number = `${formatCount(index + 1)}.`;
+  const first = index === 0;
+  const last = index === total - 1;
   const save = () => onSave(draft);
   return e('li', { className: 'faust-outline__step', 'data-done': beat.done ? 'true' : undefined },
     e('label', { className: 'faust-outline__box', title: beat.done ? BEATS_TEXT.markOpen : BEATS_TEXT.markDone },
@@ -84,14 +86,15 @@ function StepRow({ beat, index, total, editing, onEdit, onSave, onCancel, onTogg
           onClick: onEdit
         }, beat.text),
     e('span', { className: 'faust-outline__actions' },
-      e('button', {
-        type: 'button', className: 'faust-btn faust-btn--icon faust-btn--sm', 'aria-label': BEATS_TEXT.up, title: BEATS_TEXT.up,
-        disabled: index === 0, onClick: () => onMove(-1)
-      }, icons.chevronUp({ size: 14 })),
-      e('button', {
-        type: 'button', className: 'faust-btn faust-btn--icon faust-btn--sm', 'aria-label': BEATS_TEXT.down, title: BEATS_TEXT.down,
-        disabled: index === total - 1, onClick: () => onMove(1)
-      }, icons.chevronDown({ size: 14 })),
+      // A disabled move gives its reason, on the button and on its span (menu spec B.8; the final review, S2-09)
+      withReason(first ? BEATS_TEXT.upFirst : null, e('button', {
+        type: 'button', className: 'faust-btn faust-btn--icon faust-btn--sm', 'aria-label': BEATS_TEXT.up, title: first ? BEATS_TEXT.upFirst : BEATS_TEXT.up,
+        disabled: first, onClick: () => onMove(-1)
+      }, icons.chevronUp({ size: 14 }))),
+      withReason(last ? BEATS_TEXT.downLast : null, e('button', {
+        type: 'button', className: 'faust-btn faust-btn--icon faust-btn--sm', 'aria-label': BEATS_TEXT.down, title: last ? BEATS_TEXT.downLast : BEATS_TEXT.down,
+        disabled: last, onClick: () => onMove(1)
+      }, icons.chevronDown({ size: 14 }))),
       e('button', {
         type: 'button', className: 'faust-btn faust-btn--icon faust-btn--sm faust-btn--danger', 'aria-label': BEATS_TEXT.remove, title: BEATS_TEXT.remove,
         onClick: onRemove

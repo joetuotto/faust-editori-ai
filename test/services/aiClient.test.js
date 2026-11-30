@@ -298,7 +298,7 @@ describe('judgeEdit', () => {
     const verdict = judge({ text: 'En valitettavasti voi auttaa tässä.' });
     expect(verdict.accepted).toBe(false);
     expect(verdict.reason).toBe('missing_tag');
-    expect(verdict.reasonText).toBe('Ei ehdotusta: vastauksesta puuttuu sulkeva </teksti>-tagi. Vastaus katkesi tai malli vastasi muulla kuin muokatulla tekstillä.');
+    expect(verdict.reasonText).toBe('Ei ehdotusta: vastaus katkesi tai ei ollut pyydetyssä muodossa.');
     expect(verdict.inner).toBeNull();
     // What clean made of the answer is still there for a display
     expect(verdict.cleaned.text).toBe('En valitettavasti voi auttaa tässä.');
@@ -409,7 +409,7 @@ describe('judgeEdit', () => {
     expect(clean).toHaveBeenLastCalledWith('<teksti>Äiti tuli kotiin.</teksti>', { tag: 'teksti', original: undefined });
 
     expect(judge({ text: 'ei tagia' }, { tag: 'korjattu' }).reasonText)
-      .toBe('Ei ehdotusta: vastauksesta puuttuu sulkeva </korjattu>-tagi. Vastaus katkesi tai malli vastasi muulla kuin muokatulla tekstillä.');
+      .toBe('Ei ehdotusta: vastaus katkesi tai ei ollut pyydetyssä muodossa.');
   });
 
   test('without a clean function the real cleanModelOutput module is required when it is first needed', () => {
@@ -447,8 +447,9 @@ describe('judgeEdit', () => {
     expect(reasonText('error', 'Palvelin rajoittaa pyyntöjä juuri nyt. Yritä hetken kuluttua uudelleen.'))
       .toBe('Ei ehdotusta: Palvelin rajoittaa pyyntöjä juuri nyt. Yritä hetken kuluttua uudelleen.');
     expect(reasonText('refusal', '')).toBe('Ei ehdotusta: malli kieltäytyi tehtävästä.');
-    expect(reasonText('missing_tag')).toContain('</teksti>-tagi');
-    expect(reasonText('missing_tag', undefined, 'korjattu')).toContain('</korjattu>-tagi');
+    // The tag reason names no tag and no edited text: true for an edit and for a step draft, whatever the tag (N-1)
+    expect(reasonText('missing_tag')).toBe('Ei ehdotusta: vastaus katkesi tai ei ollut pyydetyssä muodossa.');
+    expect(reasonText('missing_tag', undefined, 'korjattu')).toBe(reasonText('missing_tag'));
     // A code this table does not know still says the one thing that is true
     expect(reasonText('jotain-uutta')).toBe('Ei ehdotusta.');
   });
@@ -1489,7 +1490,7 @@ describe('createAIClient', () => {
     const refusal = await roundTrip(context, { role: 'edit' }, { text: 'En valitettavasti voi auttaa tässä.' }, 'requestEdit');
     expect(refusal.accepted).toBe(false);
     expect(refusal.reason).toBe('missing_tag');
-    expect(refusal.reasonText).toBe('Ei ehdotusta: vastauksesta puuttuu sulkeva </teksti>-tagi. Vastaus katkesi tai malli vastasi muulla kuin muokatulla tekstillä.');
+    expect(refusal.reasonText).toBe('Ei ehdotusta: vastaus katkesi tai ei ollut pyydetyssä muodossa.');
     expect(refusal.inner).toBeNull();
     expect(context.rows[0]).toMatchObject({ outcome: 'no_suggestion', reason: 'missing_tag', stopReason: 'end_turn' });
 

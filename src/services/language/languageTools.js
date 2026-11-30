@@ -20,6 +20,7 @@ const { wordDiff, changeRatio } = require('../../editor/wordDiff.js');
 const { trimToSentence, splitSentences } = require('../../editor/sentences.js');
 const { TODO_PATTERN_SOURCE } = require('../../editor/textTools.js');
 const { updateChapter } = require('../project/chapterTimes.js');
+const { withoutLeadIns } = require('../ai/failureNotice.js');
 
 /** The text functions Kielenhuolto and Miksi? work with, as one object (proofreadPass.js `deps`). */
 const TEXT_DEPS = Object.freeze({ splitBlocks, batchParagraphs, maskSpans, unmaskSpans, placeholderInstruction, wordDiff, changeRatio, trimToSentence, splitSentences });
@@ -38,7 +39,9 @@ const SET_ASIDE_REASONS = {
   duplicate: 'Rivi tuli vastauksessa kahdesti',
   split: 'Malli jakoi rivin useaksi',
   multiline: 'Malli jakoi rivin useaksi',
-  truncated: 'Vastaus katkesi tämän rivin kohdalla',
+  // A cut answer, an answer not in the asked form and a failed request all end here: the sentence is true for each
+  // (the lead's nit round, NP-2; it said the answer was cut also when it was not)
+  truncated: 'Tälle riville ei saatu käyttökelpoista vastausta',
   moved: 'Rivi muuttui ajon aikana',
   protected: 'Muutos olisi koskenut muistutusta tai alleviivausta',
   suspect: 'Malli vaihtoi tunnetun sanan tuntemattomaan',
@@ -76,12 +79,123 @@ function setAsideReason(entry) {
  */
 function runSummary(totals) {
   const value = totals || {};
-  const answered = (value.linesUnchanged || 0) + (value.linesChanged || 0) + (Array.isArray(value.setAside) ? value.setAside.length : 0);
+  const aside = Array.isArray(value.setAside) ? value.setAside.length : 0;
+  const answered = (value.linesUnchanged || 0) + (value.linesChanged || 0) + aside;
+  // Stopped because the chapter was marked Ei tekoälylle and its answer dropped: an answer came, so not "ennen
+  // ensimmäistä vastausta"; the result's warning says why (the check of the lead's fixes, RC-2)
+  // This run's answer dropped ('dropped'), or an earlier one's carried across Jatka when this run was stopped too; a
+  // later run that failed reads as failed (the check of the FR fix, FN2-1)
+  if (answered === 0 && !(value.corrections > 0)
+    && (value.protectedStop === 'dropped' || (value.status === 'stopped' && value.droppedAnswer === true))) return 'Pysäytetty.';
   if (answered === 0 && !(value.corrections > 0)) {
-    if (value.status === 'stopped') return 'Pysäytetty ennen ensimmäistä vastausta.';
-    if (value.status === 'failed') return 'Keskeytyi virheeseen ennen ensimmäistä vastausta.';
+    // An answer that came and could not be used, its batch then asked again in halves: the run did not end before the
+    // first answer (the final review, PR-2)
+    if (value.status === 'stopped') return value.unusedAnswer === true ? UNUSED_ANSWER.stopped : 'Pysäytetty ennen ensimmäistä vastausta.';
+    if (value.status === 'failed') return value.unusedAnswer === true ? UNUSED_ANSWER.failed : 'Keskeytyi virheeseen ennen ensimmäistä vastausta.';
   }
-  return summaryLine(value);
+  // Every answered line set aside reads `3 riviä ohitettu`, not `Ei korjattavaa, …` (summaryLine; the lead's nit
+  // round, NP-2): the counts are given as numbers so that summaryLine knows how many lines were checked
+  return summaryLine({ ...value, linesUnchanged: value.linesUnchanged || 0, linesChanged: value.linesChanged || 0 });
+}
+
+/**
+ * The callout lines of a run's failed batches, `Erä 2 epäonnistui: <syy>.` (menu spec B.12): the request layer's
+ * lead-ins ('Ei ehdotusta:') left out, and one line for a batch whose halves failed for the same reason (the lead's nit
+ * round, NP-2: the line came twice, and as 'epäonnistui: Ei ehdotusta: …').
+ * @param {Array<{index: number, message?: string}>} failedBatches
+ * @param {(n: number) => string} [formatNumber]
+ * @returns {string[]}
+ */
+function batchFailureLines(failedBatches, formatNumber = String) {
+  const lines = [];
+  for (const failure of Array.isArray(failedBatches) ? failedBatches : []) {
+    if (!failure || !Number.isFinite(failure.index)) continue;
+    const reason = withoutLeadIns(failure.message).replace(/\.+$/, '').trim() || 'tuntematon virhe';
+    const line = `Erä ${formatNumber(failure.index + 1)} epäonnistui: ${reason}.`;
+    if (!lines.includes(line)) lines.push(line);
+  }
+  return lines;
+}
+
+/**
+ * The callout of a failed run's own reason, or null when a batch line already says it (the check of the lead's fixes,
+ * LC-06 / P-3: a failure from the first request showed `Ei ehdotusta: Yhteyttä tekoälypalveluun ei saatu.` above
+ * `Erä 1 epäonnistui: Yhteyttä tekoälypalveluun ei saatu.`). Without the request layer's lead-in.
+ * @param {{status: string, error?: string}} result @param {string[]} failureLines batchFailureLines(...)
+ * @returns {string|null}
+ */
+function runErrorLine(result, failureLines) {
+  if (!result || result.status !== 'failed' || !result.error) return null;
+  const reason = withoutLeadIns(result.error).replace(/\.+$/, '').trim();
+  if (!reason) return null;
+  if ((Array.isArray(failureLines) ? failureLines : []).some(line => line.endsWith(`epäonnistui: ${reason}.`))) return null;
+  return `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`;
+}
+
+// Kielenhuolto's run, the chapter marked "Ei tekoälylle" while it ran (the check of the lead's fixes, P-2 / LC-02): an
+// answer came after the mark and was dropped, or a later request was refused for the mark and no answer came (FN1-1)
+const PROOFREAD_PROTECTED_TEXT = 'Luku merkittiin ”Ei tekoälylle”, joten Kielenhuolto pysäytettiin. Sen jälkeen tullutta vastausta ei käytetty.';
+const PROOFREAD_REFUSED_TEXT = 'Luku merkittiin ”Ei tekoälylle”, joten Kielenhuolto pysäytettiin.';
+
+/**
+ * The usage rows the changes of an answer came from, once each, as aiClient.markUnusable reads them (`requestLogId`):
+ * an answer dropped because its chapter was marked says so on its row (P-2 / LC-02).
+ * @param {Array<{meta?: {requestLogId?: string, runId?: string}}>} changes
+ * @returns {Array<{requestLogId: string, runId: string|null}>}
+ */
+function changeRows(changes) {
+  const rows = [];
+  const seen = new Set();
+  for (const change of Array.isArray(changes) ? changes : []) {
+    const meta = change && change.meta;
+    const id = meta && typeof meta.requestLogId === 'string' ? meta.requestLogId : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    rows.push({ requestLogId: id, runId: typeof meta.runId === 'string' ? meta.runId : null });
+  }
+  return rows;
+}
+
+const UNUSED_ANSWER = Object.freeze({
+  failed: 'Vastausta ei voitu käyttää, ja uusi yritys keskeytyi virheeseen.',
+  stopped: 'Vastausta ei voitu käyttää, ja uusi yritys pysäytettiin.'
+});
+
+/** The counts of a Kielenhuolto run before its first batch (the panel's totals). */
+function emptyTotals() {
+  return { corrections: 0, linesSent: 0, linesUnchanged: 0, linesChanged: 0, setAside: [], linesToResend: 0, unusedAnswer: false, droppedAnswer: false };
+}
+
+/**
+ * The panel's totals after a run: the counts so far (an earlier run that Jatka continued, or emptyTotals()) and the
+ * run's result. Each line of the chapter is counted as sent once: the lines the earlier run sent and that Jatka sent
+ * again are not added a second time (the final review, PR-1: `Lähetetty 6 riviä` for a chapter of three lines).
+ * @param {object} before the totals so far
+ * @param {object} result runProofread's result
+ * @param {Array} [setAside] the result's set-aside lines as the panel keeps them (tagged with the run)
+ * @returns {object} totals: corrections, linesSent, linesUnchanged, linesChanged, setAside, linesToResend, unusedAnswer
+ */
+function runTotals(before, result, setAside) {
+  const prev = { ...emptyTotals(), ...(before && typeof before === 'object' ? before : {}) };
+  const done = result && typeof result === 'object' ? result : {};
+  const number = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
+  const sent = number(done.linesSent);
+  // This run starts where the earlier one may resume: its first lines are the ones the earlier run sent there
+  const waiting = number(prev.linesToResend);
+  const again = Math.min(waiting, sent);
+  return {
+    corrections: prev.corrections + number(done.corrections),
+    linesSent: prev.linesSent + sent - again,
+    linesUnchanged: prev.linesUnchanged + number(done.linesUnchanged),
+    linesChanged: prev.linesChanged + number(done.linesChanged),
+    setAside: [...(Array.isArray(prev.setAside) ? prev.setAside : []), ...(Array.isArray(setAside) ? setAside : [])],
+    // What a further Jatka would send again: this run's own, and the earlier run's that this run did not reach
+    linesToResend: number(done.linesToResend) + (waiting - again),
+    unusedAnswer: prev.unusedAnswer === true || done.unusedAnswer === true,
+    // An answer dropped because the chapter was marked Ei tekoälylle: an answer came, also when Jatka then stopped
+    // before its first (the final check of the lead's fixes, FN-2)
+    droppedAnswer: prev.droppedAnswer === true || done.droppedAnswer === true
+  };
 }
 
 const LANGUAGE_NAMES = { fi: 'suomi', en: 'englanti', sv: 'ruotsi' };
@@ -316,6 +430,14 @@ module.exports = {
   SET_ASIDE_REASONS,
   setAsideReason,
   runSummary,
+  batchFailureLines,
+  runErrorLine,
+  PROOFREAD_PROTECTED_TEXT,
+  PROOFREAD_REFUSED_TEXT,
+  changeRows,
+  UNUSED_ANSWER,
+  emptyTotals,
+  runTotals,
   languageName,
   typographyView,
   excerptAround,

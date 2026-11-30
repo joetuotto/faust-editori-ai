@@ -656,7 +656,7 @@ describe('error and blocked', () => {
   test('error shows the reason text and can show the raw answer', () => {
     const prompt = mount();
     prompt.type('Tiivistä tämä');
-    const message = 'Ei ehdotusta: vastauksesta puuttuu sulkeva </teksti>-tagi. Vastaus katkesi tai malli vastasi muulla kuin muokatulla tekstillä.';
+    const message = 'Ei ehdotusta: vastaus katkesi tai ei ollut pyydetyssä muodossa.';
     const detail = `Valitettavasti en voi auttaa tässä. ${'ö'.repeat(500)}`;
     prompt.apply({ type: 'send', instruction: 'Tiivistä tämä' }, { type: 'fail', error: { code: 'missing_tag', message, detail } });
 

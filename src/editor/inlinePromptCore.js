@@ -53,6 +53,37 @@ const LIST_MIN = 96;
 // in the next frame; until then this margin holds the prompt where CodeMirror will put it.
 const BRIDGE_PROPERTY = '--cm-faust-prompt-bridge';
 
+// The prompt's width as the theme below sets it (min(520px, 90vw)): what promptSpace makes room for
+const PROMPT_WIDTH = 520;
+const PROMPT_WIDTH_VW = 0.9;
+
+/**
+ * The room CodeMirror places the prompt in (FaustEditor.js's tooltipSpace). Pure; px.
+ *
+ * The window less a gutter of ROOM_GAP at every edge (lead, final pass: I-05 live-14), and from side to side the
+ * editor pane that holds the text: opened at a caret near a line's end at 1400 × 900 the write prompt lay over the
+ * Liminal Engine panel beside the pane (the final review, S2-12). The rule of ui.js Popover's withinRef: the pane is
+ * the prompt's room when it holds the prompt with its gutters. A narrower pane: the room starts at the pane's left
+ * gutter (CodeMirror puts a tooltip wider than its room at the room's left), so the prompt reaches past the pane on its
+ * right side only, by what the pane lacks, and never past the window's gutter. Up and down the window stays the room
+ * (the prompt's own height is fitted in it, positioned() below). The caret is always inside the pane's gutter: the
+ * text column keeps --page-gutter (40 px at least) from the pane's edges, so CodeMirror never hides the prompt as
+ * outside its room.
+ * @param {{ width: number, height: number, column?: {left: number, right: number}|null, promptWidth?: number, gutter?: number }} m
+ *   width, height: the window's client size; column: the editor pane's rectangle, or null (the window is the room)
+ * @returns {{ top: number, left: number, right: number, bottom: number }}
+ */
+function promptSpace({ width, height, column = null, promptWidth, gutter = ROOM_GAP } = {}) {
+  const space = { top: gutter, left: gutter, right: width - gutter, bottom: height - gutter };
+  const pane = column && Number.isFinite(column.left) && Number.isFinite(column.right) && column.right > column.left ? column : null;
+  if (!pane) return space;
+  const wide = Number.isFinite(promptWidth) && promptWidth > 0 ? promptWidth : Math.min(PROMPT_WIDTH, PROMPT_WIDTH_VW * width);
+  const left = Math.max(space.left, pane.left + gutter);
+  const right = Math.min(space.right, pane.right - gutter);
+  if (right - left >= wide) return { ...space, left, right };
+  return { ...space, left: Math.max(space.left, Math.min(left, space.right - wide)), right: Math.max(right, left) };
+}
+
 /**
  * The layout of the prompt in the room it has (lead decision F3). Pure; px.
  *
@@ -721,4 +752,4 @@ function createInlinePromptKit(cm, options = {}) {
   return { inlinePrompt, openPrompt, updatePrompt, closePrompt, getPrompt, focusPrompt };
 }
 
-module.exports = { createInlinePromptKit, scrollForRoom, promptLayoutFor };
+module.exports = { createInlinePromptKit, scrollForRoom, promptLayoutFor, promptSpace };

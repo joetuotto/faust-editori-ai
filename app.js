@@ -21,13 +21,13 @@ import { modelLabel, formatCount, AI_OFF_SENTENCE } from './src/services/format.
 import { failureReason, asIsNotice } from './src/services/ai/failureNotice.js';
 // Suunnittele hahmot and Uusi hahmo, and Muokkaa valintaa puhumalla, on the request layer (long-manuscript stage P11):
 // the three character requests with their prompts and answers, and the voice edit's words (its request is quickEdit's)
-import { sendCharacterRequest, stopCharacterRequest, characterNotice, builderResult, castPlanDraft, acceptCastPlan } from './src/services/ai/characterPass.js';
+import { sendCharacterRequest, stopCharacterRequest, characterNotice, characterOverBudget, builderResult, castPlanDraft, acceptCastPlan } from './src/services/ai/characterPass.js';
 import { PROFILE_LABELS } from './src/services/ai/characterAnswer.js';
 import { CharacterContextRow } from './src/components/CharacterContextRow.js';
 import { VOICE_EDIT, voiceEditNotice } from './src/services/ai/voiceEdit.js';
 // When a chapter's text and its summary last changed (stampEdits, in the project setter) and the chapter
 // tree: a chapter is found by its id also under another chapter (long-manuscript stage P1)
-import { stampEdits, summaryState, flatChapters, chapterNumbers, itemNumbers, itemLabel, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
+import { stampEdits, summaryState, flatChapters, chapterNumbers, itemNumbers, itemLabel, storedChapterNumber, storedChapterList, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
 // The chapter's summary: the text in use, whose it is, the AI's proposal; Tee tiivistelmä on the request
 // layer; the summary field of the Luku tab and the proposal with Ota käyttöön and Hylkää (stage P2)
 import {
@@ -432,8 +432,6 @@ const createDefaultProject = () => ({
   },
 });
 
-// ComplexityAnalyzer is now loaded from src/services/story/ComplexityAnalyzer.js as IIFE module
-
 function FAUSTApp() {
   // Project state
   const [project, setProjectState] = useState(createDefaultProject);
@@ -452,9 +450,6 @@ function FAUSTApp() {
   const [activeChapterId, setActiveChapterId] = useState('chapter-1');
   const [unsavedChanges, setUnsavedChanges] = useState(false);
   const [savingState, setSavingState] = useState('idle'); // 'idle', 'saving', 'saved', 'error'
-
-  // Complexity analysis state
-  const [complexity, setComplexity] = useState(null);
 
   // UI state
   const [isDarkMode, setIsDarkMode] = useState(() => {
@@ -874,6 +869,10 @@ function FAUSTApp() {
   // What each dialog's Mitä malli näkee row switched off and added (CharacterContextRow's holder): the request sends that
   const castContextRef = useRef(null);
   const builderContextRef = useRef(null);
+  // Whether that row's request is over the model's room (CharacterContextRow's onBudget): the dialog's send button is
+  // then disabled with the reason, instead of failing when pressed (the final review, S3-F14)
+  const [castOverBudget, setCastOverBudget] = useState(false);
+  const [builderOverBudget, setBuilderOverBudget] = useState(false);
 
   // The undo history exists from the first keystroke; the suggestion controller keeps the chapters'
   // suggestions; the project epoch ties both, the editor and the usage log to the open project (contracts 4.4)
@@ -1092,13 +1091,6 @@ function FAUSTApp() {
 
     return cleanup;
   }, []);
-
-  // Update complexity analysis when project changes
-  useEffect(() => {
-    const analysis = window.ComplexityAnalyzer.analyze(project);
-    setComplexity(analysis);
-    console.log('[Complexity] Score:', analysis.score, 'Phase:', analysis.phase);
-  }, [project.structure, project.characters]);
 
   // Esc closes the topmost layer only (R-70). The layers that are components close themselves
   // first and stop the key: dialogs and questions through the layer stack (capture phase on
@@ -4843,17 +4835,17 @@ function FAUSTApp() {
       e('div', { className: 'faust-sidebar', 'data-state': sidebarCollapsed ? 'closed' : 'open' },
         e('div', { className: 'faust-panel' },
           // Head: the manuscript's word count and goal; the project title is shown in the header only.
-          // The row wraps: a long readout pushes the close button to the next line instead of under it.
+          // Count, goal and the close button share one line for counts up to six digits (.faust-sidebar__head; the final
+          // review, S3-F16). The row wraps: a longer readout pushes the close button to the next line instead of under it.
           (() => {
             const target = Number(project.targets && project.targets.totalWords) || 0;
             const [wordNum, wordNoun] = countParts(totalWords, 'sana');
             // The bar's fill is the exact share (0,4 % of a goal still shows, as a sliver: .faust-progress--goal)
             const percent = target > 0 ? Math.min(100, (totalWords / target) * 100) : 0;
-            return e('div', { className: 'faust-panel__head', style: { flexWrap: 'wrap', rowGap: 'var(--sp-1)', paddingTop: 'var(--sp-2)', paddingBottom: 'var(--sp-2)' } },
+            return e('div', { className: 'faust-panel__head faust-sidebar__head', style: { flexWrap: 'wrap', rowGap: 'var(--sp-1)', paddingTop: 'var(--sp-2)', paddingBottom: 'var(--sp-2)' } },
               target > 0
                 ? e('button', {
-                    className: 'faust-btn faust-btn--quiet',
-                    style: { marginLeft: 'calc(-1 * var(--sp-3))' },
+                    className: 'faust-btn faust-btn--quiet faust-sidebar__goal',
                     title: 'Käsikirjoituksen tavoite. Muuta tavoitetta projektin asetuksissa.',
                     onClick: () => setShowProjectSettings(true)
                   },
@@ -6820,11 +6812,13 @@ function FAUSTApp() {
                   e('summary', null, icons.chevronRight({ size: 14 }), e('span', null, icons.sol({ size: 14 })), `Hahmot luvuittain (${characters.length})`),
                   e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)', marginTop: 'var(--sp-1)' } },
                     characters.slice(0, 20).map(char => {
-                      const chapters = char.appearances || [];
+                      // The stored indices of project.structure read as chapterNumbers numbers them (the final review, K-13),
+                      // counted and listed from one list (the lead's nit round, NR1-03)
+                      const seen = storedChapterList(project.structure, char.appearances || []);
                       return e('div', { key: char.name, className: 'faust-card faust-card--compact' },
                         e('div', { className: 'faust-card__title' }, char.name),
-                        chapters.length > 0 && e('div', { className: 'faust-meta' },
-                          `Esiintyy ${chapters.length} luvussa: ${chapters.slice(0, 5).map(i => i + 1).join(', ')}${chapters.length > 5 ? '…' : ''}`)
+                        seen.count > 0 && e('div', { className: 'faust-meta' },
+                          `Esiintyy ${formatCount(seen.count)} luvussa: ${seen.shown.join(', ')}${seen.more ? '…' : ''}`)
                       );
                     }),
                     characters.length > 20 && e('div', { className: 'faust-meta' }, `… ja ${count(characters.length - 20, 'muu')}`)
@@ -6836,13 +6830,18 @@ function FAUSTApp() {
                   e('summary', null, icons.chevronRight({ size: 14 }), e('span', null, icons.terra({ size: 14 })), `Paikat luvuittain (${locations.length})`),
                   e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)', marginTop: 'var(--sp-1)' } },
                     locations.slice(0, 15).map(loc => {
-                      const chapters = loc.appearances || [];
+                      // Counted as the characters are: the numbered stored indices only, and the line hidden when it
+                      // has none and no first mention, as a character's and a Paikat card's (the lead's nit round, NR1-03).
+                      // A first mention without a counted appearance says only that, as the card does (NP-3)
+                      const seen = storedChapterList(project.structure, loc.appearances || []);
+                      const first = storedChapterNumber(project.structure, loc.firstMentioned);
+                      const parts = [
+                        first !== null && `Ensimmäinen maininta: luku ${first}`,
+                        seen.count > 0 && (first !== null ? 'esiintyy' : 'Esiintyy') + ` ${formatCount(seen.count)} luvussa`
+                      ].filter(Boolean);
                       return e('div', { key: loc.name, className: 'faust-card faust-card--compact' },
                         e('div', { className: 'faust-card__title' }, loc.name),
-                        e('div', { className: 'faust-meta' },
-                          Number.isInteger(loc.firstMentioned)
-                            ? `Ensimmäinen maininta: luku ${loc.firstMentioned + 1} · esiintyy ${chapters.length} luvussa`
-                            : `Esiintyy ${chapters.length} luvussa`)
+                        parts.length > 0 && e('div', { className: 'faust-meta' }, parts.join(' · '))
                       );
                     }),
                     locations.length > 15 && e('div', { className: 'faust-meta' }, `… ja ${count(locations.length - 15, 'muu')}`)
@@ -7331,7 +7330,7 @@ function FAUSTApp() {
           setCastDraft(castPlanDraft(types, analysis));
           setCastPlanStep(3); // Move to review step
         } else {
-          // 'Hahmotyyppien analyysi epäonnistui: <syy>.', or a stop, Tekoäly pois and the wire guard as they are
+          // 'Hahmojen suunnittelu epäonnistui: <syy>.', or a stop, Tekoäly pois and the wire guard as they are
           const notice = characterNotice('cast', outcome);
           notify(notice.kind, notice.text);
           setCastPlanStep(1); // Back to input; the field keeps its text
@@ -7353,8 +7352,8 @@ function FAUSTApp() {
           e('button', { className: 'faust-btn faust-btn--lg', onClick: closeCastPlan }, 'Peruuta'),
           castPlanStep === 1 ? e('button', {
             className: 'faust-btn faust-btn--lg faust-btn--primary',
-            disabled: !castTypesDraft.trim(),
-            title: castTypesDraft.trim() ? undefined : 'Kirjoita ensin vähintään yksi hahmotyyppi',
+            disabled: !castTypesDraft.trim() || castOverBudget,
+            title: !castTypesDraft.trim() ? 'Kirjoita ensin vähintään yksi hahmotyyppi' : castOverBudget ? characterOverBudget('cast').reason : undefined,
             onClick: requestCastSuggestions
           }, 'Pyydä ehdotukset', icons.arrowRight({ size: 14 })) : null,
           castPlanStep === 3 ? e('button', {
@@ -7385,7 +7384,7 @@ function FAUSTApp() {
             ) : null,
             // What the request carries, built from the field as it is typed (the P11 follow-up 3)
             castPlanStep === 1 && castDraftTypes.length > 0
-              ? e(CharacterContextRow, { kind: 'cast', input: { types: castDraftTypes, genre: project.genre }, project, holder: castContextRef })
+              ? e(CharacterContextRow, { kind: 'cast', input: { types: castDraftTypes, genre: project.genre }, project, holder: castContextRef, onBudget: setCastOverBudget })
               : null,
 
             // Step 2: waiting for the analysis
@@ -7504,9 +7503,10 @@ function FAUSTApp() {
           e('button', { className: 'faust-btn faust-btn--lg', onClick: () => cancelCharacterBuilder() }, 'Peruuta'),
           characterBuilderStep === 2 ? e('button', {
             className: 'faust-btn faust-btn--lg faust-btn--primary',
-            disabled: !characterRealPeople.trim(),
-            // M B.8: a disabled control's tooltip gives the reason of its condition (lead decision 3)
-            title: characterRealPeople.trim() ? undefined : 'Kirjoita ensin vähintään yksi esikuva',
+            disabled: !characterRealPeople.trim() || builderOverBudget,
+            // M B.8: a disabled control's tooltip gives the reason of its condition (lead decision 3; over the model's
+            // room, the final review S3-F14)
+            title: !characterRealPeople.trim() ? 'Kirjoita ensin vähintään yksi esikuva' : builderOverBudget ? characterOverBudget('questions').reason : undefined,
             onClick: () => handleCharacterPeopleSubmit()
           }, 'Jatka kysymyksiin', icons.arrowRight({ size: 14 })) : null,
           characterBuilderStep === 4 && characterProfile ? e('button', {
@@ -7515,6 +7515,8 @@ function FAUSTApp() {
           }, 'Näytä profiili', icons.arrowRight({ size: 14 })) : null,
           characterBuilderStep === 4 ? e('button', {
             className: 'faust-btn faust-btn--lg faust-btn--primary',
+            disabled: builderOverBudget,
+            title: builderOverBudget ? characterOverBudget('profile').reason : undefined,
             onClick: () => handleCharacterAnswersSubmit()
           }, characterProfile ? 'Luo profiili uudelleen' : 'Luo hahmon profiili', icons.arrowRight({ size: 14 })) : null,
           showProfile ? e('button', {
@@ -7581,7 +7583,8 @@ function FAUSTApp() {
                 kind: 'questions',
                 input: { characterType: selectedCharacterType.type, realPeople: characterRealPeople, archetype: selectedCharacterType.archetype, genre: project.genre },
                 project,
-                holder: builderContextRef
+                holder: builderContextRef,
+                onBudget: setBuilderOverBudget
               }) : null
             ) : null,
 
@@ -7626,7 +7629,8 @@ function FAUSTApp() {
                   genre: project.genre, questions: characterQuestions, answers: characterAnswers
                 },
                 project,
-                holder: builderContextRef
+                holder: builderContextRef,
+                onBudget: setBuilderOverBudget
               }) : null
             ) : null,
 
@@ -8329,11 +8333,14 @@ function FAUSTApp() {
                       loc.description && e('span', { className: 'faust-card__body faust-clamp-2' }, String(loc.description)),
                       // M C.12 row 13's lines, each hidden when its data is missing, in the card's foot
                       (() => {
-                        const first = typeof loc.firstMentioned === 'number' && Number.isFinite(loc.firstMentioned);
-                        const seen = Array.isArray(loc.appearances) && loc.appearances.length > 0;
-                        return (first || seen) && e('span', { className: 'faust-card__foot faust-card__foot--lines' },
-                          first && e('span', null, `Ensimmäinen maininta: luku ${loc.firstMentioned + 1}`),
-                          seen && e('span', null, `Esiintyy ${loc.appearances.length} luvussa`));
+                        // The stored index of project.structure as chapterNumbers numbers it; none for an index without a
+                        // chapter (the final review, K-13)
+                        const first = storedChapterNumber(project.structure, loc.firstMentioned);
+                        // The numbered stored indices only, as Tarinan tiedot counts them (the lead's nit round, NR1-03)
+                        const seen = storedChapterList(project.structure, Array.isArray(loc.appearances) ? loc.appearances : []).count;
+                        return (first !== null || seen > 0) && e('span', { className: 'faust-card__foot faust-card__foot--lines' },
+                          first !== null && e('span', null, `Ensimmäinen maininta: luku ${first}`),
+                          seen > 0 && e('span', null, `Esiintyy ${formatCount(seen)} luvussa`));
                       })()
                     )
                   )

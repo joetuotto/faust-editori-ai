@@ -546,7 +546,7 @@ describe('judgeCharacterAnswer: the labelled lines, or why not', () => {
 
   test('characterNotice: one notice in the dialog\'s words (menu spec C.10 rows 37 and 40)', () => {
     expect(characterNotice('cast', { ok: false, reason: 'Cherry Studioon ei saada yhteyttä' }))
-      .toEqual({ kind: 'error', text: 'Hahmotyyppien analyysi epäonnistui: Cherry Studioon ei saada yhteyttä.' });
+      .toEqual({ kind: 'error', text: 'Hahmojen suunnittelu epäonnistui: Cherry Studioon ei saada yhteyttä.' });
     expect(characterNotice('questions', { ok: false, reason: CHARACTER_TEXT.unreadable }))
       .toEqual({ kind: 'error', text: 'Kysymysten laatiminen epäonnistui: tekoälyn vastausta ei voitu lukea.' });
     expect(characterNotice('profile', { ok: false, reason: CHARACTER_TEXT.unreadable }))
@@ -559,8 +559,8 @@ describe('judgeCharacterAnswer: the labelled lines, or why not', () => {
       .toEqual({ kind: 'error', text: 'Hahmon profiilin luonti epäonnistui: vastaus katkesi kesken, koska vastausraja täyttyi.' });
     expect(characterNotice('questions', { ok: false, reason: CHARACTER_TEXT.empty }))
       .toEqual({ kind: 'error', text: 'Kysymysten laatiminen epäonnistui: tekoäly ei antanut vastausta.' });
-    expect(characterNotice('cast', { ok: false, reason: CHARACTER_TEXT.overBudget }).text).toBe('Hahmotyyppien analyysi epäonnistui: pyyntö on liian pitkä valitulle mallille.');
-    expect(characterNotice('cast', { reason: '' }).text).toBe('Hahmotyyppien analyysi epäonnistui: tekoälyn vastausta ei voitu lukea.');
+    expect(characterNotice('cast', { ok: false, reason: CHARACTER_TEXT.overBudget }).text).toBe('Hahmojen suunnittelu epäonnistui: pyyntö on liian pitkä valitulle mallille.');
+    expect(characterNotice('cast', { reason: '' }).text).toBe('Hahmojen suunnittelu epäonnistui: tekoälyn vastausta ei voitu lukea.');
     expect(characterNotice('questions', { ok: false, asIs: { kind: 'error', text: WIRE } })).toEqual({ kind: 'error', text: WIRE });
   });
 });
@@ -777,7 +777,7 @@ describe('app.js sends the three through characterPass, the context builder and 
 
   test('each sending step shows Mitä malli näkee for the request it sends', () => {
     expect(APP).toContain("import { CharacterContextRow } from './src/components/CharacterContextRow.js';");
-    expect(APP).toMatch(/castPlanStep === 1 && castDraftTypes\.length > 0\s*\? e\(CharacterContextRow, \{ kind: 'cast', input: \{ types: castDraftTypes, genre: project\.genre \}, project, holder: castContextRef \}\)/);
+    expect(APP).toMatch(/castPlanStep === 1 && castDraftTypes\.length > 0\s*\? e\(CharacterContextRow, \{ kind: 'cast', input: \{ types: castDraftTypes, genre: project\.genre \}, project, holder: castContextRef, onBudget: setCastOverBudget \}\)/);
     expect(APP).toMatch(/e\(CharacterContextRow, \{\s*kind: 'questions',\s*input: \{ characterType: selectedCharacterType\.type, realPeople: characterRealPeople, archetype: selectedCharacterType\.archetype, genre: project\.genre \},\s*project,\s*holder: builderContextRef/);
     expect(APP).toMatch(/e\(CharacterContextRow, \{\s*kind: 'profile',\s*input: \{\s*characterType: selectedCharacterType\.type, realPeople: characterRealPeople, archetype: selectedCharacterType\.archetype,\s*genre: project\.genre, questions: characterQuestions, answers: characterAnswers\s*\},\s*project,\s*holder: builderContextRef/);
     // The field's types are one list for the row and the request

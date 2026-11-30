@@ -137,14 +137,14 @@ describe('the tooltip host of the editor in the layer host (stage I-05)', () => 
     expect(editor).toMatch(/tooltips\(\{\s*parent: document\.querySelector\('\.faust-layer'\),\s*tooltipSpace:/);
   });
 
+  // Changed by the final review's nit round (S2-12): the space is promptSpace's, which also keeps the prompt inside the
+  // editor pane from side to side; without a pane it is the window less the gutters, as T-003 made it
   test('the prompt keeps a 16px gutter at every window edge: the tooltip space of the editor (T-003)', () => {
+    const { promptSpace } = require('../../src/editor/inlinePromptCore');
     const editor = fs.readFileSync(path.join(__dirname, '../../src/components/FaustEditor.js'), 'utf8');
-    const source = /tooltipSpace: (\(view\) => \{[^}]*\{[^}]*\};\s*\})/.exec(editor);
-    expect(source).not.toBeNull();
-    // The function as written in FaustEditor.js, called as CodeMirror calls it: with the view
-    const tooltipSpace = new Function(`return ${source[1]};`)();
-    const viewIn = (clientWidth, clientHeight) => ({ dom: { ownerDocument: { documentElement: { clientWidth, clientHeight } } } });
-    expect(tooltipSpace(viewIn(1024, 640))).toEqual({ top: 16, left: 16, right: 1008, bottom: 624 });
-    expect(tooltipSpace(viewIn(1400, 900))).toEqual({ top: 16, left: 16, right: 1384, bottom: 884 });
+    expect(editor).toContain("import { promptSpace } from '../editor/inlinePromptCore.js';");
+    expect(editor).toMatch(/tooltipSpace: \(view\) => \{[\s\S]*?const pane = view\.dom\.closest\('\.faust-editor'\);[\s\S]*?return promptSpace\(\{\s*width: root\.clientWidth,\s*height: root\.clientHeight,\s*column: pane \? pane\.getBoundingClientRect\(\) : null,/);
+    expect(promptSpace({ width: 1024, height: 640 })).toEqual({ top: 16, left: 16, right: 1008, bottom: 624 });
+    expect(promptSpace({ width: 1400, height: 900, column: null })).toEqual({ top: 16, left: 16, right: 1384, bottom: 884 });
   });
 });

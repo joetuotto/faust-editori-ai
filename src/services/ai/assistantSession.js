@@ -151,11 +151,17 @@ const ASSISTANT_TEXT = Object.freeze({
 
 // Why an answer's action cannot be used now (menu spec B.8: a disabled control carries its reason)
 const ACTION_REASONS = Object.freeze({
+  // Unreachable today, like the panel's NO_CHAPTER (the final review, S2-08; kept as a guard): the app always has an
+  // open chapter, so the panel's view is never 'none'. It guards an answer's actions from aiming at no chapter.
   noChapter: 'Avaa ensin luku.',
   cards: 'Kätke ensin korttinäkymä.',
   blocked: 'Luku on merkitty ”Ei tekoälylle”: siihen ei lisätä tekoälyn tekstiä.',
   draftWaits: 'Luvussa odottaa jo luonnos. Hyväksy tai hylkää se ensin.',
   otherChapter: (title) => (title ? `Valinta on luvussa ”${title}”. Avaa ensin se luku.` : 'Valinta on toisessa luvussa. Avaa ensin se luku.'),
+  // Unreachable today (the final review, S2-08; kept as a guard by the lead's ruling): app.js mounts the panel with
+  // `key: projectEpoch`, so another project's opening throws the conversation away and no question's target ever meets
+  // a newer epoch. It guards a selection of one book from being offered into another, should the conversation ever
+  // outlive a project switch.
   otherProject: 'Valinta on toisessa projektissa.',
   changed: 'Valittu kohta on muuttunut kysymyksen jälkeen.',
   cut: 'Vastaus katkesi kesken, joten sitä ei ehdoteta valinnan tilalle.',
@@ -254,7 +260,10 @@ function recapLine(questions) {
   const kept = list.slice();
   // One earlier question is "1 aiempi kysymys", more are "N aiempaa kysymystä" (P9 review C-11)
   const earlier = (n) => (n === 1 ? '(1 aiempi kysymys) ' : `(${formatCount(n)} aiempaa kysymystä) `);
-  const line = (items, left) => `${head}${left > 0 ? earlier(left) : ''}${items.map(q => `”${q}”`).join('; ')}.`;
+  // A last question that already ends its sentence takes no full stop after its closing mark (the final review, S2-13:
+  // not `…tapahtuu?”.`)
+  const stop = (items) => (/[?!.…]$/.test(items[items.length - 1]) ? '' : '.');
+  const line = (items, left) => `${head}${left > 0 ? earlier(left) : ''}${items.map(q => `”${q}”`).join('; ')}${stop(items)}`;
   while (kept.length > 1 && line(kept, list.length - kept.length).length > ASSISTANT.RECAP_MAX_CHARS) kept.shift();
   return cutAt(line(kept, list.length - kept.length), ASSISTANT.RECAP_MAX_CHARS);
 }

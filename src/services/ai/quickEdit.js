@@ -82,6 +82,8 @@ const PASSAGE_NO_CHAPTER_TEXT = 'Valinnan luku ei ole enää auki. Mitään ei l
 // request had gone, so 'Mitään ei lähetetä.' is not true; what came is dropped and nothing of it enters the text
 const DRAFT_PROTECTED_TEXT = 'Luku merkittiin ”Ei tekoälylle”, joten luonnos hylättiin. Tekstiin ei lisätty mitään.';
 const ANSWER_PROTECTED_TEXT = 'Luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty. Tekstiin ei tehty ehdotuksia.';
+// Kielenhuolto's changes came and none could be placed in the text (another suggestion in the way, a mismatch)
+const UNPLACED_TEXT = 'Ehdotuksia ei voitu sijoittaa tekstiin.';
 
 // Why Lähetä, Kirjoita and the quick actions are disabled while no model is chosen (menu spec B.8)
 const NO_MODEL_REASON = 'Valitse ensin malli';
@@ -769,6 +771,15 @@ function createQuickEdit(deps) {
       return;
     }
 
+    // The chapter was marked "Ei tekoälylle" while the request ran (the lead's nit round, found in the final review's
+    // fix round): the answer is not used, as the voice edit and a draft drop theirs. Its usage row says why, and the
+    // prompt says what happened. Attempts shown before the mark were made before it and stay, as a draft's do
+    if (context.isBlocked(project(), p.chapterId)) {
+      if (typeof ai.markUnusable === 'function') ai.markUnusable(result, 'marked_protected');
+      dispatchState(p, { type: 'fail', error: { code: 'noAI', message: ANSWER_PROTECTED_TEXT, detail: '' } });
+      return;
+    }
+
     const un = text.unmaskSpans(result.inner, mask);
     const core = normalizeTypography ? normalizeTypography(un.text, original) : un.text;
 
@@ -825,6 +836,21 @@ function createQuickEdit(deps) {
       if (!outcome || !outcome.ok) {
         const message = outcome && outcome.reasonText ? outcome.reasonText : '';
         dispatchState(p, { type: 'fail', error: { code: 'proofread', message, detail: '' } });
+        return;
+      }
+      // The chapter was marked "Ei tekoälylle" while the run went on (the check of the lead's fixes, P-2 / LC-02): the
+      // answer is not used, as an edit's is not (onEditResult); the rows of its requests say why
+      if (context.isBlocked(project(), p.chapterId)) {
+        if (typeof ai.markUnusable === 'function') {
+          const seen = new Set();
+          for (const change of outcome.changes || []) {
+            const id = change && change.meta && change.meta.requestLogId;
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            ai.markUnusable(change.meta, 'marked_protected');
+          }
+        }
+        dispatchState(p, { type: 'fail', error: { code: 'noAI', message: ANSWER_PROTECTED_TEXT, detail: '' } });
         return;
       }
       const logMeta = outcome.logMeta || null;
@@ -940,15 +966,24 @@ function createQuickEdit(deps) {
       const ids = Array.isArray(res.ids) ? res.ids : [];
       const moved = (res.skipped || []).filter((item) => item && item.reason === 'target-changed').length;
       changeCount = ids.length;
-      if (attempt.runNote) notes.push(attempt.runNote);
+      // The run's note as a sentence (it ran on into the next one: `1 rivi ohitettu Malli ei …`; the check of the lead's
+      // fixes, R-5)
+      if (attempt.runNote) notes.push(/[.!?…]$/.test(attempt.runNote) ? attempt.runNote : `${attempt.runNote}.`);
       if (ids.length === 0) {
         withdraw(editor, previous);
         session.groupId = null;
-        notes.push(promptMessage('no-changes'));
+        // The run's note already says what came of its lines (`Ei korjattavaa.`, `1 rivi ohitettu.`): `Malli ei
+        // ehdottanut muutoksia.` only when the run said nothing (R-5). Changes that came and could not be placed are
+        // said as such, and a moved one by the line below (the final check of the lead's fixes, LF-2 / FN-3)
+        if (attempt.proofread.changes.length > 0) {
+          // Unless the moved line below explains every one of them (R-5f)
+          if (moved < attempt.proofread.changes.length) notes.push(UNPLACED_TEXT);
+        } else if (!attempt.runNote) notes.push(promptMessage('no-changes'));
       } else {
         session.groupId = res.groupId;
       }
-      if (moved > 0) notes.push(`${moved} korjausta jäi pois, koska teksti niiden kohdalla muuttui.`);
+      if (moved === 1) notes.push('1 korjaus jäi pois, koska teksti sen kohdalla muuttui.');
+      else if (moved > 1) notes.push(`${moved} korjausta jäi pois, koska teksti niiden kohdalla muuttui.`);
     } else {
       let range = editor.getRange(p.rangeId);
       if (!range) {
@@ -1042,6 +1077,15 @@ function createQuickEdit(deps) {
       return;
     }
     const title = titleOf(instruction);
+
+    // Marked "Ei tekoälylle" since the attempt: Tarkenna would send the request the attempt came from again, built
+    // before the mark (the lead's nit round). Nothing is sent; the attempts on screen stay, as a draft's do
+    if (context.isBlocked(project(), p.chapterId)) {
+      dispatchState(p, { type: 'send', instruction, title });
+      dispatchState(p, { type: 'fail', error: { code: 'noAI', message: context.noAIMessage, detail: '' } });
+      p.last = { kind: 'refine', instruction };
+      return;
+    }
 
     // A Kielenhuolto attempt has no rewrite to refine: an ordinary edit with the typed instruction
     if (shown && shown.proofread) {

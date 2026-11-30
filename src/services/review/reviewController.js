@@ -46,7 +46,9 @@ const NOTICES = Object.freeze({
   'text-changed': 'Teksti on muuttunut tarkistuksen jälkeen. Aja tarkistus uudelleen.',
   protected: 'Ehdotusta ei voi näyttää muutoksena, koska se osuisi muistutukseen tai alleviivaukseen. Tee muutos käsin.',
   same: 'Ehdotus ei muuta tekstiä.',
-  proposeFailed: 'Ehdotusta ei voitu avata. Kohdassa on jo käsittelemätön ehdotus tai teksti on muuttunut.'
+  proposeFailed: 'Ehdotusta ei voitu avata. Kohdassa on jo käsittelemätön ehdotus tai teksti on muuttunut.',
+  // The chapter was marked Ei tekoälylle while its check ran (the check of the lead's fixes, RC-3)
+  markedDuringRun: 'Luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty.'
 });
 
 const CLEAR_TEXT = Object.freeze({
@@ -689,7 +691,9 @@ function createReviewController(deps) {
       // which chapters (review of stage P6–P7, A-08)
       ...(result && Number.isFinite(result.unasked) && result.unasked > 0 ? { unasked: result.unasked } : null),
       // The run was cut by Tekoäly pois (finishRun): the set's line says so, not `pysäytettiin` (review A-06 of P3)
-      ...(result && result.cutByAiOff ? { cutBy: 'ai_off' } : null)
+      ...(result && result.cutByAiOff ? { cutBy: 'ai_off' } : null),
+      // The chapter was marked Ei tekoälylle during the run and its answer was not used (finishRun; FR-3)
+      ...(result && result.markedDuringRun === true ? { reason: 'marked_protected' } : null)
     };
   };
 
@@ -712,6 +716,26 @@ function createReviewController(deps) {
       result = { ...result, outcome: 'stopped', message: AI_OFF_SENTENCE, cutByAiOff: true };
     }
 
+    // The chapter was marked "Ei tekoälylle" while the check ran (the check of the lead's fixes, RC-3): its answers are
+    // not used, as an edit's or a draft's are not. Nothing of them is stored or shown: no finding (a finding may carry
+    // the model's text as a suggestion), no row the model took back, no answer sample (FR-2); the run's usage row is
+    // marked. A run that read an answer ends 'blocked' with the reason `marked_protected`, which a set and a book read
+    // as cut short (FR-3); a stop (Pysäytä, Tekoäly pois) stays a stop, so a set or a book run ends as asked (FR-1)
+    const markedNow = result.outcome !== 'blocked' && isBlocked(latestProject(), run.chapterId, null);
+    if (markedNow && result.outcome !== 'failed') {
+      const answered = result.outcome === 'ok' || result.outcome === 'partial' || (Array.isArray(result.drafts) && result.drafts.length > 0);
+      if (answered && result.logId && given.ai && typeof given.ai.markUnusable === 'function') given.ai.markUnusable({ logId: result.logId }, 'marked_protected');
+      const cleared = { drafts: [], failed: [], denied: 0, deniedRows: [], withdrawn: [], unasked: 0, basis: null, keepsNothing: true };
+      // The reason `marked_protected` only for a run whose answer was dropped: a stop before any answer reads as a stop,
+      // or as cut by Tekoäly pois (the check of the FR fix, FRn-1)
+      result = result.outcome === 'stopped'
+        ? { ...result, ...cleared }
+        : { ...result, ...cleared, outcome: 'blocked', message: NOTICES.markedDuringRun, markedDuringRun: true };
+    } else if (markedNow && Array.isArray(result.failed)) {
+      // A failed run stays failed, but no sample of an answer that came is kept or shown (the check of the FR fix, FR2-1)
+      result = { ...result, failed: result.failed.map(({ answer, ...rest }) => rest) };
+    }
+
     const { chapterId, check, text: runText } = run;
     const failed = Array.isArray(result.failed) ? result.failed.slice() : [];
     if (failed.length > 0) details.set(detailKey(chapterId, check.id), failed);
@@ -719,8 +743,9 @@ function createReviewController(deps) {
 
     const at = nowIso();
     const model = modelLabelOf(result.model) || null;
-    // A failed or blocked run changes no findings: only its record is written
-    const writesFindings = result.outcome !== 'failed' && result.outcome !== 'blocked';
+    // A failed or blocked run changes no findings: only its record is written. Nor does a run whose chapter was marked
+    // during it (a stop with nothing of it kept would otherwise clear the parts it read)
+    const writesFindings = result.outcome !== 'failed' && result.outcome !== 'blocked' && result.keepsNothing !== true;
     // Made here, not in the update function: that one may be called more than once
     const base = writesFindings
       ? (result.drafts || []).map(draft => createFinding(draft, {
@@ -971,8 +996,11 @@ function createReviewController(deps) {
     }
     const ran = rows.filter(row => row.outcome !== 'skipped');
     const sent = ran.filter(row => row.outcome !== 'blocked');
+    // A check whose answer was not used because the chapter was marked during it was run: the set was cut short (FR-3)
+    const marked = rows.some(row => row.reason === 'marked_protected');
     let outcome = 'ok';
     if (rows.some(row => row.outcome === 'stopped')) outcome = 'stopped';
+    else if (marked) outcome = 'partial';
     else if (sent.length === 0) outcome = 'blocked';
     else if (sent.every(row => row.outcome === 'failed')) outcome = 'failed';
     else if (rows.some(row => row.outcome === 'failed' || row.outcome === 'partial' || row.outcome === 'skipped')) outcome = 'partial';
@@ -995,7 +1023,8 @@ function createReviewController(deps) {
     const set = run.set;
     set.rows.push({
       checkId: summary.checkId, label: summary.checkLabel, outcome: summary.outcome, found: summary.found, message: summary.message,
-      ...(summary.cutBy ? { cutBy: summary.cutBy } : null)
+      ...(summary.cutBy ? { cutBy: summary.cutBy } : null),
+      ...(summary.reason ? { reason: summary.reason } : null)
     });
 
     const ends = summary.outcome === 'stopped' || summary.reasons.some(reason => SET_ENDING_REASONS.includes(reason));
@@ -1061,8 +1090,12 @@ function createReviewController(deps) {
   function endBook(book) {
     const rows = book.rows.slice();
     const read = rows.filter(row => row.outcome === 'ok' || row.outcome === 'partial');
+    // A chapter whose answer was not used because it was marked while it was read was read: the run was cut short there
+    // (FR-3; it said `vertailtavaa ei ollut yhdessäkään luvussa`)
+    const marked = rows.some(row => row.reason === 'marked_protected');
     let outcome = 'ok';
     if (rows.some(row => row.outcome === 'stopped')) outcome = 'stopped';
+    else if (marked) outcome = 'partial';
     else if (rows.length > 0 && rows.every(row => row.outcome === 'blocked')) outcome = 'blocked';
     else if (read.length === 0) outcome = 'failed';
     else if (rows.length < book.queue.length || rows.some(row => row.outcome === 'failed' || row.outcome === 'partial')) outcome = 'partial';
@@ -1098,7 +1131,9 @@ function createReviewController(deps) {
       // Its listed rows could not be asked again and are shown as first listed: the book's result names the chapter
       ...(!gone && summary.unasked > 0 ? { unasked: summary.unasked } : null),
       // Cut by Tekoäly pois, not stopped by the author: the book's result says so (the final review, S3-F04; A3's A-06)
-      ...(!gone && summary.cutBy === 'ai_off' ? { cutBy: 'ai_off' } : null)
+      ...(!gone && summary.cutBy === 'ai_off' ? { cutBy: 'ai_off' } : null),
+      // Marked Ei tekoälylle while it was read: its answer was not used (FR-3)
+      ...(!gone && summary.reason ? { reason: summary.reason } : null)
     });
 
     const ends = (!gone && summary.outcome === 'stopped') || summary.reasons.some(reason => BOOK_ENDING_REASONS.includes(reason));
@@ -1341,6 +1376,9 @@ function createReviewController(deps) {
       }
       return false;
     };
+    // A model's suggestion is never proposed into a chapter marked "Ei tekoälylle", whenever it was made (the check of
+    // the lead's fixes, RC-3). A local conversion (typography) needs no model and stays
+    if (finding.kind !== 'local' && isBlocked(latestProject(), chapter.id, chapter)) return refuse(noAIMessage());
 
     let changes;
     let meta;

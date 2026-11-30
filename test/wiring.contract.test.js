@@ -28,6 +28,8 @@ const MODULES = {
   'src/services/ai/batchParagraphs.js': ['batchParagraphs'],
   'scripts/score-step0.js': ['scoreParagraph', 'scoreModel', 'loadTrials', 'report', 'maskSheet', 'REWRITTEN_RATIO'],
   'scripts/step0/score.js': ['parseResponse', 'isFixed', 'scoreModel'],
+  // The MCP server's Ei tekoälylle filter (the final review, K-01): outside src/ and utils/, listed so its names are checked
+  'mcp-server/noAI.cjs': ['NOAI_TEXT', 'protectionOf', 'adoptMarks', 'isProtected', 'filterItems', 'chapterRows', 'chapterRefusal', 'resourceDescription', 'projectForModel', 'withoutProtectedText', 'withoutProtectedAppearances', 'wordTotal', 'guardText'],
   'src/services/format.fi.js': ['formatCount', 'fiDate', 'fiDateTime', 'modelLabel', 'plural', 'pendingSuggestions', 'pendingWords', 'exportScopeHint', 'AI_OFF_SENTENCE'],
   // TOOL_LIMITS: stage P10 (its row added in the P10 follow-up)
   'utils/aiRequest.js': ['AI_CONSTANTS', 'AI_OFF_MESSAGE', 'CANCELLED_MESSAGE', 'TOOL_LIMITS', 'codedError', 'validateRequest', 'resolveModel', 'modelSettingsFor', 'buildParams', 'normalizeStopReason', 'normalizeUsage', 'createThinkFilter', 'classifyAIError', 'createRequestTable'],
@@ -36,7 +38,7 @@ const MODULES = {
   'src/services/ai/aiClient.js': ['CLIENT_CONSTANTS', 'ROLES', 'ROLE_LABELS', 'CONNECTION_TEST', 'judgeEdit', 'reasonText', 'stopNote', 'answerIssue', 'connectionTestStatus', 'createAIClient', 'getAIClient'],
   'src/services/ai/tokenStats.js': ['DEFAULT_CHARS_PER_TOKEN', 'MIN_CALIBRATION_CHARS', 'MAX_PLAUSIBLE_CHARS_PER_TOKEN', 'MIN_PLAUSIBLE_CHARS_PER_TOKEN', 'estimateTokens', 'updateCalibration', 'looksTruncated'],
   // MAX_READS, runEndRow: stage P10; REASON_LABELS, reasonLabel, recentRequests: the P10 follow-up
-  'src/services/ai/usageLog.js': ['MAX_ROWS', 'MAX_TEXT', 'MAX_READS', 'SOURCES', 'SOURCE_LABELS', 'REASON_LABELS', 'ISSUES', 'ISSUE_LABELS', 'createLog', 'normalizeLog', 'appendRow', 'requestRow', 'decisionRow', 'runEndRow', 'answerIssueRow', 'summarize', 'exportText', 'reasonLabel', 'recentRequests', 'outcomeText'],
+  'src/services/ai/usageLog.js': ['MAX_ROWS', 'MAX_TEXT', 'MAX_READS', 'SOURCES', 'SOURCE_LABELS', 'REASON_LABELS', 'ISSUES', 'ISSUE_LABELS', 'createLog', 'normalizeLog', 'appendRow', 'requestRow', 'decisionRow', 'runEndRow', 'answerIssueRow', 'summarize', 'exportText', 'reasonLabel', 'recentRequests', 'outcomeText', 'stopReasonLabel'],
   'src/services/settingsStore.js': ['createSettingsStore', 'getSettingsStore'],
   'src/editor/suggestionModel.js': ['nextId', 'resetIds', 'makeMapper', 'mapRange', 'planRebase', 'mapSuggestions', 'singleChange', 'firstDifference', 'stillMatches', 'rebaseSuggestions', 'normalizeChanges', 'createSuggestions', 'createState', 'reduce', 'pendingItems', 'rejectedItems', 'hasReviewable', 'acceptChanges', 'blockInsertText', 'blockChange', 'decorationSpecs', 'snapshot', 'bulkAcceptIds', 'relocateTarget', 'CONTEXT_CHARS', 'REBASE_DIFF_LIMIT'],
   'src/editor/suggestionsCore.js': ['createSuggestionKit'],
@@ -52,7 +54,7 @@ const MODULES = {
   'src/editor/promptTarget.js': ['resolveEditTarget'],
   'src/editor/inlinePromptState.js': ['createState', 'reduce', 'attemptLabel', 'changeCountLabel'],
   'src/editor/inlinePromptView.js': ['createPromptView'],
-  'src/editor/inlinePromptCore.js': ['createInlinePromptKit', 'scrollForRoom', 'promptLayoutFor'],
+  'src/editor/inlinePromptCore.js': ['createInlinePromptKit', 'scrollForRoom', 'promptLayoutFor', 'promptSpace'],
   'src/services/ai/quickEdit.js': ['createQuickEdit'],
   'utils/aiContextMenu.js': ['sanitizeContext', 'takeContext', 'buildAiSubmenu'],
   'src/editor/termMatch.js': ['parseTerm', 'parseTermList', 'formatTermList', 'compileTerms', 'findTermMatches', 'todoRanges', 'countTerms'],
@@ -68,7 +70,7 @@ const MODULES = {
   'src/services/ai/proofreadModelNotes.js': ['testedAt', 'ownText', 'scope', 'typography', 'models'],
   'src/services/language/wordCheck.js': ['createWordCheck'],
   // Stage I-06: the decisions of Kielen työkalut that need no React (src/components/LanguagePanel.js)
-  'src/services/language/languageTools.js': ['confirmDashLines', 'TEXT_DEPS', 'TYPOGRAPHY_META', 'VOIKKO_META', 'PROOFREAD_META', 'SET_ASIDE_REASONS', 'setAsideReason', 'runSummary', 'languageName', 'typographyView', 'excerptAround', 'proofPlan', 'batchNumberOf', 'notRunText', 'resumePlace', 'locatePassage', 'setAsideChanges', 'voikkoWordRows', 'voikkoChange'],
+  'src/services/language/languageTools.js': ['confirmDashLines', 'TEXT_DEPS', 'TYPOGRAPHY_META', 'VOIKKO_META', 'PROOFREAD_META', 'SET_ASIDE_REASONS', 'setAsideReason', 'runSummary', 'batchFailureLines', 'runErrorLine', 'PROOFREAD_PROTECTED_TEXT', 'PROOFREAD_REFUSED_TEXT', 'changeRows', 'UNUSED_ANSWER', 'emptyTotals', 'runTotals', 'languageName', 'typographyView', 'excerptAround', 'proofPlan', 'batchNumberOf', 'notRunText', 'resumePlace', 'locatePassage', 'setAsideChanges', 'voikkoWordRows', 'voikkoChange'],
   'src/editor/smartTypingCore.js': ['createSmartTypingKit'],
   'utils/voikko.js': ['createVoikko', 'parseSpellOutput', 'parseGrammarOutput', 'parseSuggestions', 'codePointToUtf16', 'sanitizeLine', 'CANDIDATE_DIRS', 'GC_ARG_SETS', 'baseFormsOf'],
   'src/services/language/voikkoCheck.js': ['tokenizeWords', 'buildVoikkoInput', 'voikkoFindings', 'nameHits'],
@@ -81,7 +83,7 @@ const MODULES = {
   // The P11 follow-up 2 adds answerRowsEnd (the quick Jatkuvuus run stops reading after its twelfth row: ruling 4.4)
   'src/services/ai/reviewPass.js': ['REVIEW', 'LABELS', 'NONE_MARKERS', 'SEVERITY_WORDS', 'buildReviewTask', 'renderReviewRequest', 'selectReviewLines', 'planBatches', 'planReview', 'parseFindings', 'answerRowsEnd', 'countsAsCard', 'judgeBatch', 'anchorQuote', 'anchorFindings', 'contextSources', 'ledgerSources', 'ledgerReference', 'hasBackground', 'deniesItself', 'confirmTask', 'confirmRules', 'confirms', 'parseVerdicts', 'nameEntries', 'resolveSource', 'anchorReference', 'fixChanges', 'pickAcrossBatches', 'runReview', 'nothingToCompare'],
   'src/services/review/localChecks.js': ['LOCAL', 'PERSON_TYPES', 'avoidWordFindings', 'longSentenceFindings', 'typographyQuestionFindings', 'nameVariationFindings', 'runLocalCheck', 'sentenceWordCount', 'clampLimit'],
-  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'REF_KINDS', 'SUMMARY_ONLY', 'ledgerRefs', 'onSummaryOnly', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'findingSeverity', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'deniedLine', 'unaskedLine', 'deniedRowsOf', 'DENIED_ROWS', 'textFingerprint', 'modelStats', 'feedbackGroups'],
+  'src/services/review/findings.js': ['STATUSES', 'STATUS_LABELS', 'STATUS_HINTS', 'FINDINGS', 'createFinding', 'normalizeFindings', 'REF_KINDS', 'SUMMARY_ONLY', 'cardQuote', 'ledgerRefs', 'onSummaryOnly', 'statusesFor', 'reanchorOne', 'reanchorAll', 'mergeRun', 'shiftRanges', 'applyStatus', 'removeByCheck', 'storable', 'capStored', 'filterForList', 'countByStatus', 'highlightItems', 'findingSeverity', 'runRecord', 'normalizeRuns', 'READ_OUTCOMES', 'normalizeRead', 'markRead', 'describeRun', 'deniedLine', 'unaskedLine', 'deniedRowsOf', 'DENIED_ROWS', 'textFingerprint', 'modelStats', 'feedbackGroups'],
   'src/services/review/reviewController.js': ['createReviewController', 'createDefaultReviewController'],
   'src/editor/reviewHighlightsCore.js': ['createReviewHighlightsKit'],
   'utils/importFolder.js': ['CHAPTER_EXTENSIONS', 'naturalCompare', 'fileStem', 'cleanImportTitle', 'pairSynopsisFiles', 'classifyEntries', 'readImportFolder', 'resolveSubfolder'],
@@ -99,7 +101,7 @@ const MODULES = {
   // Its fix round 1: the English instructions of an English project, the reason that names an incomplete profile's lines,
   // and the cast plan's draft that waits for Hyväksy hahmosuunnitelma (castPlanDraft, acceptCastPlan); the profile's
   // rule of a whole answer (profileNeeds) replaced its four layers (PROFILE_GROUPS)
-  'src/services/ai/characterPass.js': ['CHARACTER', 'CHARACTER_TEXT', 'GENRE_WORDS', 'INSTRUCTIONS', 'INSTRUCTIONS_EN', 'characterTask', 'usageInstruction', 'characterRequest', 'prepareCharacterRequest', 'readCharacterAnswer', 'incompleteReason', 'judgeCharacterAnswer', 'runCharacterRequest', 'sendCharacterRequest', 'stopCharacterRequest', 'characterNotice', 'builderResult', 'profileFromAnswer', 'markUnusableAnswer', 'castPlanDraft', 'acceptCastPlan'],
+  'src/services/ai/characterPass.js': ['CHARACTER', 'CHARACTER_TEXT', 'GENRE_WORDS', 'INSTRUCTIONS', 'INSTRUCTIONS_EN', 'characterTask', 'usageInstruction', 'characterRequest', 'prepareCharacterRequest', 'readCharacterAnswer', 'incompleteReason', 'judgeCharacterAnswer', 'runCharacterRequest', 'sendCharacterRequest', 'stopCharacterRequest', 'characterNotice', 'characterOverBudget', 'builderResult', 'profileFromAnswer', 'markUnusableAnswer', 'castPlanDraft', 'acceptCastPlan'],
   'src/services/ai/characterAnswer.js': ['PROFILE_LABELS', 'CODES', 'CAST_FIELDS', 'CAST_WHOLE_FIELDS', 'QUESTION_FIELDS', 'QUESTION_TOPICS', 'PROFILE_FIELDS', 'MAX_QUESTIONS', 'profileNeeds', 'parseCastAnswer', 'parseQuestionsAnswer', 'parseProfileAnswer', 'formatLine'],
   'src/services/ai/voiceEdit.js': ['VOICE_EDIT', 'voiceEditNotice'],
   // contracts.md 2.2: existing files that a stage extended (I-01, I-03)
@@ -118,7 +120,7 @@ const MODULES = {
   'src/editor/wrapGapsCore.js': ['createWrapGapKit', 'GAP_CLASS'],
   // Long-manuscript program (28 Nov 2026), stage P1: when a chapter's text and summary changed, and the chapter tree
   // The P11 follow-up 2 (ruling 4.1 of amendment A13): one chapter numbering (2.1 for a chapter under another)
-  'src/services/project/chapterTimes.js': ['touchText', 'touchSynopsis', 'touchSynopsisAI', 'summaryState', 'flatChapters', 'outlineNumbers', 'isChapterItem', 'chapterNumbers', 'itemNumbers', 'itemLabel', 'isChapterNumber', 'readChapterNumber', 'sameChapterNumber', 'compareChapterNumbers', 'hasNestedChapters', 'findChapter', 'updateChapter', 'stampEdits', 'stampImported'],
+  'src/services/project/chapterTimes.js': ['touchText', 'touchSynopsis', 'touchSynopsisAI', 'summaryState', 'flatChapters', 'outlineNumbers', 'isChapterItem', 'chapterNumbers', 'itemNumbers', 'itemLabel', 'storedChapterNumber', 'storedChapterNumbers', 'storedChapterList', 'isChapterNumber', 'readChapterNumber', 'sameChapterNumber', 'compareChapterNumbers', 'hasNestedChapters', 'findChapter', 'updateChapter', 'stampEdits', 'stampImported'],
   // Stage P2: the summary in use, whose it is and the AI's proposal; Tee tiivistelmä on the request layer
   // The review fixes of P1-P2 add sameSummary and replacedOwnNote (Kumoa after Ota käyttöön), the rule of the
   // typed batch of the Luku tab's field (summaryDraft.js) and the notices kept by chapter (chapterNotices.js)

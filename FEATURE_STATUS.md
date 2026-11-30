@@ -7,16 +7,20 @@
 
 > **Status in November 2026.** This document was written for version 2.2.0 (January 2026). The long-manuscript
 > program of November 2026 (plan: `docs/TEKOALYSUUNNITELMA_2026-11_PITKAT_TEKSTIT.md`) replaced or removed many of the AI
-> modules listed below. Sections 9, 11, 13 and 15–19 and the voice chat of section 21 describe modules that no longer
-> exist; each now says so at its head and names what took its place. Everything from "📊 SUMMARY" on is the work log of
+> modules listed below. Sections 9, 11, 12, 13 and 15–19 and the voice chat of section 21 describe modules that no longer
+> exist; each now says so at its head and names what took its place, if anything did. Everything from "📊 SUMMARY" on is the work log of
 > 2025 and early 2026 and describes the app as it was then.
 
 ## Current AI features (November 2026)
 
 - **One request layer.** Every AI feature sends through `src/services/ai/aiClient.js` to the Cherry Studio gateway
   (`utils/cherryStudio.js`), with a role (`prose`, `edit`, `analysis`) whose model is chosen in Tietopaneeli ▸ Tekoäly ▸
-  Malli tehtävittäin. Prompts are built by `src/services/ai/contextBuilder.js`; the row *Mitä malli näkee* and
-  *Näytä kehote* show what is sent. Model answers are plain labelled lines, never JSON.
+  Malli tehtävittäin. Prompts are built by `src/services/ai/contextBuilder.js`, with one exception: *Miksi?* on a
+  Kielenhuolto suggestion (the suggestion bar's menu: one sentence on why the correction was made) builds its small
+  request itself (`buildExplainRequest` in `src/services/ai/proofreadPass.js`, older than the November 2026 program).
+  It sends only the line as it was, the line as corrected and the change, and it is not offered in a chapter marked
+  *Ei tekoälylle*, whose text the main process also refuses to send. The row *Mitä malli näkee* and *Näytä kehote*
+  show what is sent. Model answers are plain labelled lines, never JSON.
 - **The author decides.** AI text reaches the manuscript only as suggestions (Hyväksy / Hylkää) or as a pending
   *Tekoälyn luonnos*. A chapter marked *Ei tekoälylle* sends nothing to any request.
 - **Features:** Pikamuokkaus, Kielen työkalut (kielenhuolto), Tarkistus (Pika-arvio, Analysoi luku, Jatkuvuus,
@@ -28,7 +32,7 @@
   (its profile logic is `src/services/ai/characterPass.js`), the main-process handlers `claude-api` and
   `claude-api-stream`, the chat memory channels (`chat:load-memory`, `chat:save-memory`), `oldPaths.js`, the
   Keskustelu chat, `ConsistencyChecker`, `BatchProcessor`, `RefinementManager`, `StoryContinuityTracker`,
-  `HybridWritingFlow`, the numeric quality score and the old chapter analyses.
+  `HybridWritingFlow`, `ComplexityAnalyzer`, the numeric quality score and the old chapter analyses.
 
 ---
 
@@ -277,8 +281,10 @@ is used only after *Ota käyttöön*. The text below describes the old feature.
 
 ---
 
-### 12. Story Complexity Analyzer ✅
-**Status:** COMPLETE
+### 12. Story Complexity Analyzer — REMOVED (November 2026, the final review's nit round)
+**Status:** REMOVED. Its badge left the Inspector earlier; the analysis still ran on every change of the manuscript and
+its result was read nowhere, so `src/services/story/ComplexityAnalyzer.js` went and nothing took its place. The text
+below describes the old module.
 **Location:** [app.js:600-726](app.js#L600-L726)
 
 **Features:**

@@ -173,7 +173,8 @@ describe('Kielenhuolto runs', () => {
     expect(runSummary({ ...none, status: 'done' })).toBe('Ei korjattavaa');
     expect(runSummary({ ...none, status: 'stopped', linesUnchanged: 10 })).toBe('Pysäytetty: Ei korjattavaa');
     expect(runSummary({ ...none, status: 'stopped', corrections: 4, linesChanged: 3, setAside: [{}] })).toBe('Pysäytetty: 4 korjausta, 1 rivi ohitettu');
-    expect(runSummary({ ...none, status: 'failed', setAside: [{}, {}] })).toBe('Keskeytyi virheeseen: Ei korjattavaa, 2 riviä ohitettu');
+    // Every answered line set aside: nothing was checked, so no "Ei korjattavaa" (the lead's nit round, NP-2)
+    expect(runSummary({ ...none, status: 'failed', setAside: [{}, {}] })).toBe('Keskeytyi virheeseen: 2 riviä ohitettu');
   });
 });
 

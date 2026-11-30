@@ -374,6 +374,9 @@ function quickDoneNotice(result, chapterTitle) {
   };
 }
 
+// A check run, but its answer not used: the chapter was marked Ei tekoälylle during it (reviewController
+// NOTICES.markedDuringRun, as a part of a line; the check of the lead's fixes, FR-3)
+const MARKED_DURING_RUN = 'luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty';
 const ROW_FAILED = ['failed'];
 const ROW_NOT_RUN = ['skipped', 'blocked'];
 
@@ -394,6 +397,8 @@ function describeSet(summary) {
   const lines = rows.map((row) => {
     const name = asText(row.label);
     const count = Number.isFinite(row.found) ? row.found : 0;
+    // Run, but its answer not used: the chapter was marked Ei tekoälylle during it (the check of the lead's fixes, FR-3)
+    if (row.reason === 'marked_protected') return `${name}: ${MARKED_DURING_RUN}`;
     if (row.outcome === 'ok') return `${name}: ${count === 0 ? 'ei havaintoja' : findingCount(count)}`;
     if (row.outcome === 'partial') return `${name}: ${count === 0 ? 'ei havaintoja' : findingCount(count)}, osa luvusta jäi tarkistamatta`;
     // Cut by Tekoäly pois while it ran: said as cut, with the reason (review A-06 of stage P3)
@@ -459,7 +464,8 @@ function analysisReport(summary, chapterTitle) {
     const notRun = rows.filter(row => ROW_NOT_RUN.includes(row.outcome)).length;
     const total = formatCount(rows.length);
     let what = 'osa luvusta jäi tarkistamatta';
-    if (failed > 0 && notRun > 0) what = `${checkCount(failed)} ${total}:stä epäonnistui ja ${formatCount(notRun)} jäi ajamatta`;
+    if (rows.some(row => row.reason === 'marked_protected')) what = MARKED_DURING_RUN;
+    else if (failed > 0 && notRun > 0) what = `${checkCount(failed)} ${total}:stä epäonnistui ja ${formatCount(notRun)} jäi ajamatta`;
     else if (failed > 0) what = `${checkCount(failed)} ${total}:stä epäonnistui`;
     else if (notRun > 0) what = `${checkCount(notRun)} ${total}:stä jäi ajamatta`;
     return {
@@ -606,6 +612,8 @@ function describeBook(summary) {
     const name = rowName(row);
     const count = Number.isFinite(row.found) ? row.found : 0;
     const again = notAskedAgain(row) ? `, ${NOT_ASKED_AGAIN}` : '';
+    // Read, but its answer not used: the chapter was marked Ei tekoälylle while it was read (FR-3)
+    if (row.reason === 'marked_protected') return `${name} – ${MARKED_DURING_RUN}`;
     if (row.outcome === 'ok') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}${again}`;
     if (row.outcome === 'partial') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}, osa luvusta jäi tarkistamatta${again}`;
     // Cut by Tekoäly pois while it ran: said as cut, with the reason, as Analysoi luku says it (the final review, S3-F04)

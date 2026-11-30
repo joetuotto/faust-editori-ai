@@ -95,8 +95,12 @@ function contentChars(content) {
 // How an answer ended
 // ---------------------------------------------------------------------------
 
-/** The one table of reasons a request gave no suggestion. */
-function reasonText(code, detail, tag = CLIENT_CONSTANTS.EDIT_TAG) {
+/**
+ * The one table of reasons a request gave no suggestion. The tag reason names no tag and no edited text: it is shown for
+ * a step draft of Kirjoita rungosta too, whose answer is new text, and a stored code is never shown (menu spec B.14;
+ * the lead's nit round, N-1, the twin of usageLog's label `vastaus ei ollut pyydetyssä muodossa`, S1-F07).
+ */
+function reasonText(code, detail) {
   switch (code) {
     case 'max_tokens':
       return 'Ei ehdotusta: vastaus katkesi kesken, koska vastausraja täyttyi.';
@@ -105,7 +109,7 @@ function reasonText(code, detail, tag = CLIENT_CONSTANTS.EDIT_TAG) {
     case 'refusal':
       return 'Ei ehdotusta: malli kieltäytyi tehtävästä.' + (detail ? ` ${detail}` : '');
     case 'missing_tag':
-      return `Ei ehdotusta: vastauksesta puuttuu sulkeva </${tag}>-tagi. Vastaus katkesi tai malli vastasi muulla kuin muokatulla tekstillä.`;
+      return 'Ei ehdotusta: vastaus katkesi tai ei ollut pyydetyssä muodossa.';
     case 'empty':
       return 'Ei ehdotusta: malli palautti tyhjän tekstin.';
     case 'cancelled':
@@ -145,7 +149,7 @@ function judgeEdit(result, options = {}) {
   const reject = (reason, detail, cleaned = null) => ({
     accepted: false,
     reason,
-    reasonText: reasonText(reason, detail, tag),
+    reasonText: reasonText(reason, detail),
     inner: null,
     cleaned
   });

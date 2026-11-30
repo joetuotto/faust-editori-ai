@@ -628,7 +628,7 @@ describe('exportText', () => {
       '    ennen: ”meni”',
       '    jälkeen: ”lähti”',
       '16.11.2026 klo 19.05 · Hyväksytty · Toinen luku · FAUSTin pyyntö · Tiivistä · malli glm-5.3-flash · 3 ehdotusta · +40 / −12 merkkiä · tilannekuva snapshot-17',
-      '16.11.2026 klo 19.06 · Pyyntö · proofread · malli glm-5.3-flash · ei ehdotusta (vastaus ei ollut muokattu teksti)',
+      '16.11.2026 klo 19.06 · Pyyntö · proofread · malli glm-5.3-flash · ei ehdotusta (vastaus ei ollut pyydetyssä muodossa)',
       '16.11.2026 klo 19.07 · Pyyntö · tekoälypyyntö · malli glm-5.3-flash · pysäytetty',
       '16.11.2026 klo 19.08 · Pyyntö · Koepyyntö · malli claude-test-model · virhe (ei yhteyttä)',
       '16.11.2026 klo 19.09 · Hylätty · Ensimmäinen luku · kustannustoimittaja · Liitä muokkauksina · 2 ehdotusta · +9 / −3 merkkiä',

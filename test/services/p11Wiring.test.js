@@ -54,7 +54,9 @@ describe('the files and their wiring are gone', () => {
     // Neither loaded as a script, nor copied into the build, nor declared as a global, nor counted as token debt
     const html = read('index.html');
     expect(html).not.toMatch(/AIProviderRouter|CharacterGenerator|CostOptimizer/);
-    expect(html).toContain('<script src="./src/services/story/ComplexityAnalyzer.js"></script>');
+    // ComplexityAnalyzer went in the final review's nit round (K-08): the other plain scripts are loaded as before
+    expect(html).not.toMatch(/ComplexityAnalyzer/);
+    expect(html).toContain('<script src="./src/utils/annotationTypes.js"></script>');
     const { CRITICAL_FILES } = require('../../scripts/post-build.js');
     expect(CRITICAL_FILES.map(row => row.src).filter(src => /AIProviderRouter|CharacterGenerator|CostOptimizer|oldPaths/.test(src))).toEqual([]);
     expect(read('eslint.config.js')).not.toMatch(/callAIProvider|CharacterGenerator/);

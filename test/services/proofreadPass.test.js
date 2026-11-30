@@ -775,8 +775,8 @@ describe('runProofread', () => {
     // The result has the contract's fields and no others
     expect(Object.keys(result).sort()).toEqual([
       'baseText', 'batchCount', 'batchesDone', 'corrections', 'dashListLines', 'dialogueCorrections', 'error',
-      'failedBatches', 'linesChanged', 'linesSent', 'linesUnchanged', 'model', 'resumeLine', 'runId', 'setAside',
-      'skipped', 'status', 'summary'
+      'failedBatches', 'linesChanged', 'linesSent', 'linesToResend', 'linesUnchanged', 'model', 'resumeLine', 'runId',
+      'setAside', 'skipped', 'status', 'summary', 'unusedAnswer'
     ]);
     expect(Object.keys(batches[0]).sort()).toEqual(['baseText', 'batchCount', 'batchIndex', 'changes', 'setAside']);
     // Progress before and after each batch
@@ -976,7 +976,8 @@ describe('runProofread', () => {
     expect(result.setAside.map(aside => [aside.key, aside.reason, aside.revised])).toEqual([
       ['L0', 'truncated', null], ['L1', 'truncated', null], ['L2', 'truncated', null], ['L3', 'truncated', null]
     ]);
-    expect(result).toMatchObject({ status: 'done', corrections: 0, linesChanged: 0, summary: 'Ei korjattavaa, 4 riviä ohitettu' });
+    // Nothing was checked, so not "Ei korjattavaa" (the lead's nit round, NP-2 and LC-05)
+    expect(result).toMatchObject({ status: 'done', corrections: 0, linesChanged: 0, summary: '4 riviä ohitettu' });
 
     // One half comes through: its lines are used, the other half is set aside
     const half = await run(FOUR, (lines, index) => (index === 2 ? fixing(addComma)(lines) : rejected('missing_tag', 'Ei ehdotusta.')));
@@ -1954,7 +1955,8 @@ describe('createProofreadSelection', () => {
     expect(voikkoAnalyze).toHaveBeenCalledTimes(1);
     expect(voikkoAnalyze.mock.calls[0][0].words.sort()).toEqual(['Isoisän', 'Isäisän'].sort());
     expect(second.changes).toEqual([]);
-    expect(second.note).toBe('Ei korjattavaa, 1 rivi ohitettu');
+    // The one line was set aside and none was checked (the lead's nit round, LC-05)
+    expect(second.note).toBe('1 rivi ohitettu');
     expect(second.ok).toBe(true);
   });
 
@@ -2002,5 +2004,56 @@ describe('prepare: awaited before anything is built (stage P6)', () => {
       expect(calls).toHaveLength(1);
       expect(ended.corrections).toBe(1);
     }
+  });
+});
+
+// The check of the lead's fixes (RC-1, RC-2): the Kielenhuolto panel drops an answer that came after its chapter was
+// marked Ei tekoälylle. The dropped batch must count as not run, leave nothing set aside, and be sent again by Jatka
+describe('runProofread: an answer the caller drops (onBatch returns dropped)', () => {
+  const THREE = 'Hän sanoi että tulee.\nMinä tiesin että sataa.\nSinä luulit että ehdit.';
+
+  test('the batch counts as not run: the run stops there, nothing of it is counted, Jatka resends it', async () => {
+    let calls = 0;
+    const proposed = [];
+    const { result } = await run(THREE, fixing(addComma), {
+      budget: ONE_PER_BATCH,
+      onBatch: (batch) => {
+        calls += 1;
+        // The chapter is marked while the second batch is on its way
+        if (calls === 2) return { dropped: true, skipped: [] };
+        proposed.push(...batch.changes);
+        return { skipped: [] };
+      }
+    });
+    expect(calls).toBe(2);
+    expect(proposed).toHaveLength(1);
+    expect(result).toMatchObject({ status: 'stopped', droppedAnswer: true, corrections: 1, linesChanged: 1, linesUnchanged: 0, linesSent: 2 });
+    expect(result.setAside).toEqual([]);
+    expect(result.failedBatches).toEqual([]);
+    // Jatka starts at the dropped batch's first line and sends it again
+    expect(result.resumeLine).toMatchObject({ text: 'Minä tiesin että sataa.' });
+    expect(result.linesToResend).toBe(1);
+  });
+
+  test('a dropped answer with no change and lines set aside leaves no set-aside line (no Ehdota silti for it)', async () => {
+    const rewrite = fixing(() => 'Kokonaan toinen rivi, jonka malli kirjoitti uudelleen alusta loppuun.');
+    const { result } = await run(THREE, rewrite, { budget: ONE_PER_BATCH, onBatch: () => ({ dropped: true, skipped: [] }) });
+    expect(result).toMatchObject({ status: 'stopped', droppedAnswer: true, corrections: 0, linesUnchanged: 0 });
+    expect(result.setAside).toEqual([]);
+    expect(result.resumeLine).toMatchObject({ text: 'Hän sanoi että tulee.' });
+    expect(result.linesToResend).toBe(1);
+  });
+
+  test('the last batch dropped: stopped, not done', async () => {
+    let calls = 0;
+    const { result } = await run(THREE, fixing(addComma), {
+      budget: ONE_PER_BATCH,
+      onBatch: () => {
+        calls += 1;
+        return calls === 3 ? { dropped: true, skipped: [] } : { skipped: [] };
+      }
+    });
+    expect(result).toMatchObject({ status: 'stopped', droppedAnswer: true, corrections: 2 });
+    expect(result.resumeLine).toMatchObject({ text: 'Sinä luulit että ehdit.' });
   });
 });
