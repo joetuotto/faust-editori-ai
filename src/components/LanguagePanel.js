@@ -45,9 +45,10 @@ import { lemmasReady, getLemmaCache } from '../services/language/lemmaCache.js';
 import {
   TYPOGRAPHY_META, VOIKKO_META, PROOFREAD_META, setAsideReason, runSummary, languageName, typographyView,
   excerptAround, proofPlan, batchNumberOf, notRunText, resumePlace, locatePassage, setAsideChanges,
-  voikkoWordRows, voikkoChange
+  voikkoWordRows, voikkoChange, confirmDashLines
 } from '../services/language/languageTools.js';
 import { formatCount, pendingSuggestions } from '../services/format.fi.js';
+import { flatChapters } from '../services/project/chapterTimes.js';
 
 const { createElement: e, useState, useEffect, useMemo, useRef } = React;
 
@@ -190,12 +191,13 @@ export function LanguagePanel(props) {
     return { ...typographyView(findings), fixes: fixesFor(findings) };
   }, [shown, text, language, dashSetting]);
 
-  // Muut luvut: the other chapters with findings, each counted again only when its text changed
+  // Muut luvut: the other chapters with findings, each counted again only when its text changed. A chapter under
+  // another one is counted too (fix round 1 of the P11 follow-up 1, review C-07)
   const otherCache = useRef(new Map());
   const others = useMemo(() => {
     if (shown !== 'typography' || !finnish || !project) return [];
     const rows = [];
-    for (const item of project.structure || []) {
+    for (const item of flatChapters(project.structure)) {
       if (!item || item.id === chapterId || item.type === 'folder') continue;
       const content = item.content || '';
       let cached = otherCache.current.get(item.id);
@@ -478,10 +480,7 @@ export function LanguagePanel(props) {
       title: 'Luettelo vai vuorosana?',
       actions: e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)', width: '100%' } },
         blockButton('Muunna kaikki vuorosanaviivoiksi', () => propose(withMeta(dashLineChanges(text), TYPOGRAPHY_META), text, TYPOGRAPHY_META)),
-        blockButton('Ne ovat luetteloita', () => updateProject(prev => ({
-          ...prev,
-          structure: (prev.structure || []).map(item => (item.id === chapterId ? { ...item, dashLinesConfirmed: dashLines } : item))
-        }))))
+        blockButton('Ne ovat luetteloita', () => updateProject(prev => confirmDashLines(prev, chapterId, dashLines))))
     },
       e('div', null, dashLines === 1
         ? 'Tässä luvussa on 1 rivi, joka alkaa yhdysmerkillä (- ). FAUST käsittelee sen luettelona, ja se myös viedään luettelona.'

@@ -61,6 +61,12 @@ const freezeCheck = (check) => Object.freeze({ ...check, types: Object.freeze(ch
 // suggest: EHDOTUS is asked only where the fix is mechanical (a filler word, a
 // dialogue tag, the earlier term). A replacement image for a cliché would be
 // prose generation; there the model reports and the author writes.
+// Reasoning on or off (the P11 follow-up 1 measured Analysoi luku's checks both ways on two chapters of the test book,
+// one with planted problems: stages/P11-jatko-1/measurement.md). Täytesanat, Kliseet and Dialogi keep reasoning:
+// without it Täytesanat listed ten words of a clean chapter that carry meaning (one with it) and missed a planted
+// filler, and Dialogi gave twelve cards of which about seven were plainly wrong (four and one with it). Lukupalaute
+// is sent without reasoning: it was no worse (every quote located, no plainly wrong remark against one with
+// reasoning) in a fifth of the time. The nonfiction checks were not measured and keep reasoning.
 const BUILTIN_CHECKS = Object.freeze([
   {
     id: 'avoid-words',
@@ -195,11 +201,13 @@ const BUILTIN_CHECKS = Object.freeze([
     instruction: 'Vertaa tekstiä taustatietoihin ja raportoi ristiriidat.'
   },
   // The reading feedback reads the whole chapter and reports what works and
-  // what worries a reader. It has a severity word per finding and no score.
+  // what worries a reader. It has a severity word per finding and no score. It is sent without reasoning
+  // (thinking 'off', temperature 0: the P11 follow-up 1's measurement, see above).
   {
     id: 'reading-feedback',
     kind: 'model',
     types: BOTH,
+    thinking: 'off',
     suggest: false,
     feedback: true,
     builtin: true,

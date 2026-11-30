@@ -329,3 +329,16 @@ describe('what the two requests tell when they end', () => {
     expect(OUTLINE_TEXT.writeTip).toContain('avaa palkin');
   });
 });
+
+// The P11 follow-up 1: an answer that came but held no steps it could read says so on its usage row
+describe('an unreadable answer is marked on its usage row (markUnusable)', () => {
+  test('runOutline tells of an unparsed answer, never of a readable one', async () => {
+    const marks = [];
+    const markUnusable = (given, reason) => marks.push([given.logId, reason]);
+    const failed = await runOutline({ build: builderFor(book()), request: fakeRequests([answerOf('Tässä ei ole yhtään askelta vaan vapaata pohdintaa.')]).request, beats: BEATS, chapterId: 'c2', markUnusable }).done;
+    expect(failed).toMatchObject({ outcome: 'failed', reason: 'unparsed' });
+    expect(marks).toEqual([['log-7', 'unreadable']]);
+    await runOutline({ build: builderFor(book()), request: fakeRequests([answerOf('ASKEL: Åke avaa kirjeen.\nASKEL: Hän soittaa Pekalle.')]).request, beats: BEATS, chapterId: 'c2', markUnusable }).done;
+    expect(marks).toHaveLength(1);
+  });
+});

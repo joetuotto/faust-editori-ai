@@ -81,6 +81,16 @@ const UNEXPECTED_MESSAGE = 'Kirjausten poiminta epäonnistui odottamatta.';
 const asText = (value) => (value == null ? '' : String(value));
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+// A feature that could not use an answer tells the request layer, so that its usage row says so (the P11 follow-up 1:
+// aiClient.markUnusable). The log is a record: a mark that fails must not end the run
+const tellUnusable = (mark, answer, reason) => {
+  if (typeof mark !== 'function' || !answer) return;
+  try {
+    mark(answer, reason);
+  } catch (error) {
+    // The run goes on without the mark
+  }
+};
 
 // ---------------------------------------------------------------------------
 // The request
@@ -515,6 +525,8 @@ function runLedger(params) {
     const judged = judgeBatch(answer, parsed);
     if (judged.status === 'stopped') return 'stopped';
     if (judged.status === 'failed') {
+      // An answer that came but was not in the asked format: its usage row says so (the P11 follow-up 1)
+      if (judged.reason === 'unparsed') tellUnusable(params && params.markUnusable, answer, 'unreadable');
       const extra = judged.reason === 'unparsed' ? { answer: asText(answer.text).slice(0, LEDGER_PASS.ANSWER_SAMPLE_CHARS) } : {};
       fail(judged.reason, judged.message, extra);
       return judged.fatal ? 'fatal' : 'failed';
@@ -645,6 +657,7 @@ function runChapterLedger({ getProject, chapterId, text, onProgress } = {}) {
       task, project: getProject(), chapterId, text, role: 'analysis', answerTokens: task.answerTokens, measure
     }),
     request: (options) => getAIClient().request({ role: 'analysis', ...options, retryOnEmpty: true }),
+    markUnusable: (answer, reason) => getAIClient().markUnusable(answer, reason),
     meta: { chapterId },
     deps: { locateQuote, splitBlocks, proseLines, batchParagraphs },
     noAIMessage: MESSAGES.noAI,

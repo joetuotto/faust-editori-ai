@@ -102,9 +102,6 @@ function readChapter(chapter) {
   return read;
 }
 
-// A chapter's name as the app shows it
-const titleOf = (chapter) => asText(chapter && chapter.title).trim() || 'Nimetön luku';
-
 // The chapters that have text, in reading order; a chapter under another chapter is one of them
 function chaptersOf(project) {
   return flatChapters(project && project.structure)
@@ -304,53 +301,10 @@ function knownNames(project) {
   return knownFor;
 }
 
-function nameFindings(project) {
-  const { prepared: known, targets: names } = knownNames(project);
-  if (names.length === 0) return [];
-  const targets = names.map(target => ({ ...target, variants: new Map() }));
-  const byWord = new Map(targets.map(target => [fold(target.word), target]));
-
-  for (const { chapter } of chaptersOf(project)) {
-    const read = readChapter(chapter);
-    for (const hit of chapterVariants(project, chapter, names, known)) {
-      const target = byWord.get(fold(hit.word));
-      if (!target || target.variants.has(hit.variant)) continue;
-      target.variants.set(hit.variant, {
-        chapterId: chapter.id,
-        chapterTitle: titleOf(chapter),
-        content: hit.variant,
-        ...read.toReal(hit.start, hit.end)
-      });
-    }
-  }
-
-  const findings = [];
-  for (const target of targets) {
-    if (target.variants.size === 0) continue;
-    const variants = Array.from(target.variants.keys());
-    const finding = {
-      id: `name-${target.character.id}${target.order > 0 ? `-${target.order}` : ''}`,
-      type: 'name_variation',
-      severity: 'medium',
-      category: 'naming',
-      characterId: target.character.id,
-      characterName: target.word,
-      message: `Possible name variations: ${variants.join(', ')}`,
-      variations: [target.word, ...variants],
-      occurrences: Array.from(target.variants.values()),
-      suggestedFix: `Standardize to "${target.word}"`,
-      autoFixable: false
-    };
-    finding.autoFixable = planNameFix(project, finding).safe;
-    findings.push(finding);
-  }
-  return findings;
-}
-
 /**
  * Nimen kirjoitusasu, the check of Tarkistus that works without a model: every place of one text where a
  * name is written in a spelling that differs from a person's name by one doubled letter. Which spellings are
- * variations is decided over the whole book (nameFindings: a variation counts when some chapter writes it
+ * variations is decided over the whole book (a variation counts when some chapter writes it
  * in its base form in the middle of a sentence); here each of them is listed where it stands in this text,
  * with any ending (Katarina, Katarinan, Katarinalle), in the middle of a sentence only: at the start of a
  * sentence the same letters are as often an ordinary word (Oli for Olli, Tuli for Tuuli).
@@ -403,96 +357,11 @@ function nameVariationHits(project, content, chapterId, options) {
   return hits.filter((hit, index) => index === 0 || hit.from >= hits[index - 1].to);
 }
 
-// A word as the form rule reads one: letters, digits, an apostrophe, a colon ending (EU:n)
-const WORD = /[\p{L}\p{N}][\p{L}\p{N}'’]*(?::\p{L}+)?/gu;
-
-// Every word of the manuscript, folded, notes left out
-function manuscriptWords(project) {
-  const words = new Set();
-  for (const { chapter } of chaptersOf(project)) {
-    for (const word of readChapter(chapter).text.match(WORD) || []) words.add(fold(word));
-  }
-  return words;
-}
-
-const isUpperCase = (text) => text.length > 1 && text === text.toLocaleUpperCase('fi') && text !== text.toLocaleLowerCase('fi');
-
-/**
- * The plan of the auto-fix of a name variation: where each variation is written, and what the
- * place becomes. Only the variation's stem is replaced; the ending stays as written.
- *
- * A place is found by the form rule (the variation at the start of a word, any ending; its
- * word boundaries know ä and ö; the name is escaped), outside notes, and never where a known
- * name starts. A place is trusted only where the name rule itself reads a name: capitalised in
- * the middle of a sentence. At the start of a sentence or of a line, after a colon, a dash or a
- * quotation mark the same letters are as often an ordinary word (Oli for Olli, Tuli for Tuuli,
- * Lasi for Lassi, Hana for Hanna), and nothing here can tell the two apart. An ending is trusted
- * only when the manuscript itself writes the kept spelling with that ending (Katarinan →
- * Katariinan needs a Katariinan somewhere): nothing here knows which letters are an ending, and
- * the kept name may inflect differently (Peka for Pekka: Pekan is right as it stands). One place
- * that cannot be trusted makes the whole plan unsafe, and an unsafe plan changes nothing: the
- * finding is then not auto-fixable, and the author corrects the places by hand.
- *
- * @returns {{ safe: boolean, count: number, correctName: string,
- *   chapters: Array<{ id: *, content: string, changes: Array<{ from: number, to: number, insert: string }> }> }}
- */
-function planNameFix(project, finding) {
-  const variations = stringsOf(finding && finding.variations);
-  const correct = asText(finding && finding.characterName) || variations[0] || '';
-  const variants = variations.filter(variant => variant && fold(variant) !== fold(correct));
-  const unsafe = { safe: false, count: 0, correctName: correct, chapters: [] };
-  if (!correct || variants.length === 0) return unsafe;
-
-  const knownTerms = knownEntries(project).flatMap(entry => [entry.name, ...entry.aliases]);
-  const known = compileTerms(knownTerms);
-  const compiled = variants.map(variant => ({ variant, terms: compileTerms([variant]) }));
-  let written = null;
-
-  const chapters = [];
-  let count = 0;
-  for (const { chapter } of chaptersOf(project)) {
-    const content = chapter.content;
-    const skip = todoRanges(content);
-    const changes = [];
-
-    for (const { variant, terms } of compiled) {
-      for (const hit of findTermMatches(content, terms, { exclude: known, skip })) {
-        const stem = hit.text.slice(0, variant.length);
-        const ending = hit.text.slice(variant.length);
-        if (fold(stem) !== fold(variant)) return unsafe; // letters encoded another way: not ours to cut
-        if (!standsMidSentence(content, hit.start)) return unsafe; // may be a word, not the name
-        if (ending) {
-          if (!written) written = manuscriptWords(project);
-          if (!written.has(fold(correct + ending))) return unsafe;
-        }
-        changes.push({
-          from: hit.start,
-          to: hit.end,
-          insert: (isUpperCase(stem) ? correct.toLocaleUpperCase('fi') : correct) + ending
-        });
-      }
-    }
-    if (changes.length === 0) continue;
-
-    changes.sort((a, b) => a.from - b.from);
-    let text = '';
-    let last = 0;
-    for (const change of changes) {
-      if (change.from < last) return unsafe; // two variations claim the same letters
-      text += content.slice(last, change.from) + change.insert;
-      last = change.to;
-    }
-    chapters.push({ id: chapter.id, content: text + content.slice(last), changes });
-    count += changes.length;
-  }
-
-  return count > 0 ? { safe: true, count, correctName: correct, chapters } : unsafe;
-}
-
+// nameFindings and planNameFix (the old consistency check's list of variations over the book and its auto-fix plan)
+// had no caller after stage P5 and were removed in the P11 follow-up 1: Nimen kirjoitusasu lists the places of one
+// text (nameVariationHits) and has no automatic fix
 module.exports = {
   readable,
   differsByDoubledLetter,
-  nameFindings,
-  nameVariationHits,
-  planNameFix
+  nameVariationHits
 };

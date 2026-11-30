@@ -15,7 +15,7 @@ import { useSetting } from './src/components/useSetting.js';
 import { AiModelBadge } from './src/components/AiModelSettings.js';
 import { BookBriefFields, ChapterNoAIField, useNoAIGuard } from './src/components/ContextFields.js';
 import { normalizeContextFields, MESSAGES, isChapterBlocked } from './src/services/ai/contextBuilder.js';
-import { modelLabel, AI_OFF_SENTENCE } from './src/services/format.fi.js';
+import { modelLabel, formatCount, AI_OFF_SENTENCE } from './src/services/format.fi.js';
 // failureReason: the reason in '<Toiminto> epäonnistui: <syy>.'; asIsNotice: a stop, the switch and
 // the wire guard shown as they are (R-21)
 import { failureReason, asIsNotice } from './src/services/ai/failureNotice.js';
@@ -25,7 +25,7 @@ import { castPlanPrompt, questionsPrompt, profilePrompt, runCharacterRequest, st
 import { VOICE_EDIT, voiceEditNotice } from './src/services/ai/voiceEdit.js';
 // When a chapter's text and its summary last changed (stampEdits, in the project setter) and the chapter
 // tree: a chapter is found by its id also under another chapter (long-manuscript stage P1)
-import { stampEdits, summaryState, flatChapters, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
+import { stampEdits, summaryState, flatChapters, outlineNumbers, findChapter, updateChapter } from './src/services/project/chapterTimes.js';
 // The chapter's summary: the text in use, whose it is, the AI's proposal; Tee tiivistelmä on the request
 // layer; the summary field of the Luku tab and the proposal with Ota käyttöön and Hylkää (stage P2)
 import {
@@ -33,6 +33,7 @@ import {
   summaryFieldsOf, restoreSummary, sameSummary, replacedOwnNote, SUMMARY_TEXT
 } from './src/services/project/chapterSummary.js';
 import { createChapterNotices } from './src/services/project/chapterNotices.js';
+import { leftBy, writeAfterStop, changedFrom } from './src/services/project/leaveProject.js';
 import { runChapterSummary } from './src/services/ai/summaryPass.js';
 import { ChapterSummaryField, SummaryProposal } from './src/components/ChapterSummaryField.js';
 // The suggestion layer, the undo history from the first keystroke and the usage log (stage I-03)
@@ -71,13 +72,13 @@ import { createDefaultReviewController } from './src/services/review/reviewContr
 // chapter's score used to (an old score as Vanha arvio, else the number of open findings as a link)
 import { analysisChecks, findCheck, QUICK_CHECK_ID, CONTINUITY_CHECK_ID, BOOK_TEXT } from './src/services/review/reviewChecks.js';
 import {
-  REVIEW_TEXT, analysisTip, quickTip, sigilTip, waitReason, waitNotice, quickReport, quickDoneNotice, analysisReport, preferredCheckId,
+  REVIEW_TEXT, analysisTip, quickTip, summaryTip, sigilTip, waitReason, waitNotice, quickReport, quickDoneNotice, analysisReport, preferredCheckId,
   thoroughReport, bookReport
 } from './src/services/review/chapterReview.js';
 // Stage P5: the Jatkuvuus check over the whole book and with reasoning are started here (they wait for and hold
 // the other AI commands); Tunnista juonilangat on the request layer proposes threads the author confirms
 // chapterWords as chapterNumberWords: the component has a chapterWords of its own (the open chapter's word count)
-import { runBookThreads, threadsReport, threadFromProposal, alreadyThread, threadChapters, chapterWords as chapterNumberWords, withoutRejected, THREAD_TEXT } from './src/services/ai/threadPass.js';
+import { runBookThreads, threadsReport, confirmProposals, keepWaiting, alreadyThread, threadChapters, chapterWords as chapterNumberWords, withoutRejected, THREAD_TEXT } from './src/services/ai/threadPass.js';
 import { ThreadProposals } from './src/components/ThreadProposals.js';
 // Jatkuvuuskirja (long-manuscript stage P4): the panel of the right column, the extraction on the request layer,
 // what its run tells, and the chapter's list taking the run's proposals. A quote is found in a text by locateQuote.
@@ -673,6 +674,9 @@ function FAUSTApp() {
   // What Tunnista juonilangat proposed and the author has not decided yet (stage P5): { items, model, leftOut }.
   // A proposal is not a plot thread: it is added to project.plotThreads only when the author confirms it.
   const [threadProposals, setThreadProposals] = useState(null);
+  // The proposals that wait, as a run that ends reads them (keepWaiting)
+  const threadProposalsRef = useRef(null);
+  threadProposalsRef.current = threadProposals;
 
   // Runko (stage P8): the Luku tab's outline takes the focus, with the hint when Kirjoita rungosta found no outline
   // ({ tick, chapterId, hint }); the chapter whose Ehdota runko runs; the model each chapter's proposals came from;
@@ -844,6 +848,7 @@ function FAUSTApp() {
   const editorRef = useRef(null);
   const liveContentRef = useRef({ chapterId: null, content: '' }); // see updateChapterContent
   const projectRef = useRef(null);            // the project of the latest render, for timers and async saves
+  const filePathRef = useRef(null);           // the open project's file, also right after a save (leaveProject)
   // Tarinakansio's form writes typed text 300 ms after the last key: a save writes that batch first
   // ({ flush, pending }, set by CodexPanel), so the file and the "saved" state never miss it
   // The Tiivistelmä field of the Luku tab does the same after its own pause (ChapterSummaryField, stage P2)
@@ -892,7 +897,8 @@ function FAUSTApp() {
   // Tarkistus (stage I-08): the review controller keeps the running check, the selected check, the filter and
   // the selected finding while the tab is hidden; a change in it renders the app again (the tick)
   const reviewRef = useRef(null);
-  if (!reviewRef.current) reviewRef.current = createDefaultReviewController();
+  // Tekoäly pois is read from the settings store, which hears of it before main stops the requests (review A-06 of P3)
+  if (!reviewRef.current) reviewRef.current = createDefaultReviewController({ aiOffNow: () => getSettingsStore().get('aiOff', false) === true });
   const [, setReviewTick] = useState(0);
   const [reviewCheckRequest, setReviewCheckRequest] = useState(null);    // Oma tarkistus: { check } or null
   const [reviewCustomChecks] = useSetting('review.customChecks', []);
@@ -2212,25 +2218,26 @@ function FAUSTApp() {
     setUnsavedChanges(true);
   };
 
-  // Get chapters that belong to a collection (supports both manual and dynamic)
+  // Get chapters that belong to a collection (supports both manual and dynamic). A chapter under another one
+  // belongs to it too (fix round 1 of the P11 follow-up 1, review C-07: only the top level was read)
   const getCollectionChapters = (collection) => {
     if (!collection) return [];
 
     if (collection.type === 'manual') {
-      return project.structure.filter(ch => collection.chapterIds.includes(ch.id));
+      return flatChapters(project.structure).filter(ch => collection.chapterIds.includes(ch.id));
     }
 
     // Dynamic collections based on filter. Status values are compared normalised: an old
     // filter 'revised' means 'revision', a chapter without a status is 'plan'. Nothing stored changes.
     if (collection.type === 'status' && collection.filter) {
       const wanted = normStatus(collection.filter);
-      return project.structure.filter(ch => normStatus(ch.status) === wanted);
+      return flatChapters(project.structure).filter(ch => normStatus(ch.status) === wanted);
     }
 
     if (collection.type === 'character' && collection.filter) {
       // Find chapters mentioning this character
       const charName = collection.filter.toLowerCase();
-      return project.structure.filter(ch =>
+      return flatChapters(project.structure).filter(ch =>
         (ch.content || '').toLowerCase().includes(charName) ||
         (ch.notesAI?.characterMentions || []).some(m => m.toLowerCase().includes(charName))
       );
@@ -2238,7 +2245,7 @@ function FAUSTApp() {
 
     if (collection.type === 'search' && collection.filter) {
       const searchTerm = collection.filter.toLowerCase();
-      return project.structure.filter(ch =>
+      return flatChapters(project.structure).filter(ch =>
         (ch.content || '').toLowerCase().includes(searchTerm) ||
         (ch.title || '').toLowerCase().includes(searchTerm)
       );
@@ -2515,6 +2522,7 @@ function FAUSTApp() {
     // Another project: its chapters are not this one's with a changed text, so no time is written (stampEdits)
     setProject(data, { opened: true });
     setCurrentFilePath(filePath || null);
+    filePathRef.current = filePath || null;
     setActiveChapterId(data.structure[0]?.id || 'chapter-1');
     // The sidebar shows the opened project's chapter list from its top: the scroll position was the
     // previous project's (scrolled to its Tarinakansio, the new project's first chapters stood out of view)
@@ -2547,6 +2555,7 @@ function FAUSTApp() {
 
       if (result.success) {
         setCurrentFilePath(result.path);
+        filePathRef.current = result.path;
         // Typing during the save keeps the project marked as changed
         if (projectRef.current === saving && !codexDraftsPending()) {
           setUnsavedChanges(false);
@@ -2584,18 +2593,46 @@ function FAUSTApp() {
   };
 
   // Something is about to replace the open project: offer to save first.
-  // Returns true if it is fine to go on.
+  // Returns how the author left it ('clean', 'save', 'discard'; leaveProject.js), or null to stay. A running AI
+  // request is not stopped here: Peruuta, in this question or in the file dialog after it, leaves it running
+  // (fix round 1 of P11-jatko-1, C-01 / A-02); leaveProject stops it once the switch is certain.
   const confirmLeavingProject = async () => {
-    if (!(await suggestionsRef.current.confirmDiscard())) return false;
-    if (!unsavedChanges) return true;
+    if (!(await suggestionsRef.current.confirmDiscard())) return null;
+    if (!unsavedChanges) return { left: leftBy(false), at: projectRef.current };
 
     const choice = await window.electronAPI.confirmUnsavedChanges();
-    if (choice === 'save') return saveProject();
-    if (choice === 'discard') {
-      window.electronAPI.clearBackup();
-      return true;
+    const saved = choice === 'save' ? await saveProject() : false;
+    const left = leftBy(true, choice, saved);
+    if (left === 'discard') window.electronAPI.clearBackup();
+    // `at`: the project as the author's answer left it (as saved, after Tallenna)
+    return left ? { left, at: projectRef.current } : null;
+  };
+
+  // The switch is certain (the author answered and the new project is about to open): this project's AI requests
+  // are stopped, and the app waits (3 s at most) until their usage rows are in its log, so that a request cut off
+  // by the switch is in its own project's log (review A-06 of stages P1–P2). What came after the author's answer
+  // (those rows, or a request that ended while the file dialog was open) then goes into its file when the author
+  // saved it or it had nothing unsaved, as the autosave would write it; never after Älä tallenna.
+  const leaveProject = async (leaving) => {
+    const before = projectRef.current;
+    const settled = await getAIClient().stopAndSettle();
+    const projectData = settled.rows > 0 ? await changedFrom(() => projectRef.current, before) : projectRef.current;
+    const changed = projectData !== leaving.at;
+    if (!changed) return;
+    const filePath = filePathRef.current;
+    if (writeAfterStop({ left: leaving.left, changed, filePath })) {
+      try {
+        const result = await window.electronAPI.autosaveProject({ projectData, filePath });
+        if (!result.success) throw new Error(result.error || 'tuntematon virhe');
+      } catch (error) {
+        // The recovery copy keeps what came; the new project opens all the same
+        console.error('[Leave] Save error:', error);
+        notify('error', 'Tallennus epäonnistui: ' + saveFailureReason(error) + '.');
+        return;
+      }
     }
-    return false;
+    // Nothing the author typed is in what came after the answer: no recovery copy is offered for it
+    window.electronAPI.clearBackup();
   };
 
   // The window is closing and the user chose Save
@@ -2605,12 +2642,14 @@ function FAUSTApp() {
     else window.electronAPI.cancelClose();
   };
 
-  const showLoadedProject = (rawData, filePath) => {
+  // `leaving`: what confirmLeavingProject gave; a file that cannot be opened leaves the open project's requests running
+  const showLoadedProject = async (rawData, filePath, leaving) => {
     const data = normalizeProject(rawData);
     if (!data) {
       notify('error', 'Avaaminen epäonnistui: tiedosto on vioittunut tai se ei ole FAUST-projekti.');
       return false;
     }
+    await leaveProject(leaving);
     openProject(data, filePath);
     addToRecentFiles(filePath, data.title);
     console.log('[Load] Project loaded:', filePath);
@@ -2623,11 +2662,12 @@ function FAUSTApp() {
       console.error('[Load] Electron API not available');
       return;
     }
-    if (!(await confirmLeavingProject())) return;
+    const leaving = await confirmLeavingProject();
+    if (!leaving) return;
 
     const result = await window.electronAPI.loadProject();
     if (result.success) {
-      showLoadedProject(result.data, result.filePath);
+      await showLoadedProject(result.data, result.filePath, leaving);
     } else if (result.error) {
       console.error('[Load] Error:', result.error);
       notify('error', 'Avaaminen epäonnistui: tiedosto on vioittunut tai se ei ole FAUST-projekti.');
@@ -2637,10 +2677,11 @@ function FAUSTApp() {
   // Load recent file
   const loadRecentFile = async (filePath) => {
     if (!window.electronAPI) return;
-    if (!(await confirmLeavingProject())) return;
+    const leaving = await confirmLeavingProject();
+    if (!leaving) return;
 
     const result = await window.electronAPI.loadProjectFromPath(filePath);
-    if (result.success && showLoadedProject(result.data, filePath)) return;
+    if (result.success && await showLoadedProject(result.data, filePath, leaving)) return;
 
     // The file is gone or unreadable: say so and drop it from the list
     if (!result.success) notify('error', `Tiedostoa ei löytynyt: ${filePath}. Se poistettiin Viimeisimmät-valikosta.`);
@@ -2653,7 +2694,9 @@ function FAUSTApp() {
 
   // New project
   const newProject = async () => {
-    if (!(await confirmLeavingProject())) return;
+    const leaving = await confirmLeavingProject();
+    if (!leaving) return;
+    await leaveProject(leaving);
     openProject(createDefaultProject(), null);
     console.log('[New] New project created');
   };
@@ -3172,6 +3215,9 @@ function FAUSTApp() {
         place = hit;
       }
       editor.setSelectionRange(place.from, place.to);
+      // In the middle of the view, not on its last line (fix round 1 of the P11 follow-up 1, review A-03: the passage
+      // an earlier chapter opened on stood on the editor's bottom edge)
+      if (typeof editor.scrollToPos === 'function') editor.scrollToPos(place.from);
       editor.focus();
     };
     if (!activeChapter || activeChapter.id !== chapterId || corkboardEnabled) {
@@ -3461,13 +3507,15 @@ function FAUSTApp() {
       // many were left out
       const fresh = withoutRejected(result.proposals, rejectedThreadsRef.current);
       // What was read is offered also when the run was stopped or failed midway; a run that read nothing leaves
-      // the earlier proposals as they are
-      if (fresh.proposals.length > 0) {
-        setThreadProposals({ items: fresh.proposals, model: modelLabel(result.model) || null, leftOut: result.leftOut });
-      } else if (result.outcome === 'ok') {
-        setThreadProposals(null);
-      }
-      const report = threadsReport({ ...result, proposals: fresh.proposals, rejected: fresh.rejected }, { failureReason, asIsNotice });
+      // the earlier proposals as they are. Proposals of an earlier run that still wait are kept beside the new ones,
+      // and the notice says so (keepWaiting: the verifier of stage P5 saw a second run replace them without a word)
+      const model = modelLabel(result.model) || null;
+      const earlier = threadProposalsRef.current ? threadProposalsRef.current.items : [];
+      const waiting = keepWaiting(earlier, fresh.proposals.map(item => ({ ...item, model })));
+      if (fresh.proposals.length > 0) setThreadProposals({ items: waiting.items, model, leftOut: result.leftOut });
+      // The notice names the earlier proposals that still wait also when this run proposed nothing new (fix round 1
+      // of the P11 follow-up 1, C-03): the list on the Projekti tab is as it was
+      const report = threadsReport({ ...result, proposals: fresh.proposals, rejected: fresh.rejected, waiting: waiting.kept }, { failureReason, asIsNotice });
       if (report.show !== 'notice') return;
       const onScreen = threadsShownRef.current;
       const stays = report.keep || (report.open && !onScreen);
@@ -3499,32 +3547,18 @@ function FAUSTApp() {
     if (item && item.name) rejectedThreadsRef.current.add(item.name);
     dropThreadProposal(index);
   };
-  const confirmThreadProposal = (index) => {
-    const item = threadProposals && threadProposals.items[index];
-    if (!item) return;
-    const thread = threadFromProposal(item, projectRef.current, { model: threadProposals.model });
-    setProject(prev => (alreadyThread(item, prev.plotThreads) ? prev : { ...prev, plotThreads: [...(prev.plotThreads || []), thread] }));
-    setUnsavedChanges(true);
-    dropThreadProposal(index);
-  };
-  const confirmAllThreadProposals = () => {
+  // Which proposals become threads and which stay is confirmProposals's (threadPass.js, review C-07 of stage P5)
+  const confirmThreadProposals = (index) => {
     if (!threadProposals) return;
-    const now = new Date().toISOString();
-    // A proposal whose name is in the list already stays as a proposal: the author decides about it by hand
-    const fresh = [];
-    const kept = [];
-    for (const item of threadProposals.items) {
-      if (alreadyThread(item, (projectRef.current.plotThreads || []).concat(fresh))) kept.push(item);
-      else fresh.push(threadFromProposal(item, projectRef.current, { model: threadProposals.model, now }));
+    const done = confirmProposals(threadProposals, projectRef.current.plotThreads, { index, project: projectRef.current });
+    if (done.add.length > 0) {
+      setProject(prev => ({ ...prev, plotThreads: [...(prev.plotThreads || []), ...done.add.filter(thread => !alreadyThread(thread, prev.plotThreads))] }));
+      setUnsavedChanges(true);
     }
-    if (fresh.length === 0) return;
-    setProject(prev => ({
-      ...prev,
-      plotThreads: [...(prev.plotThreads || []), ...fresh.filter(thread => !alreadyThread(thread, prev.plotThreads))]
-    }));
-    setUnsavedChanges(true);
-    setThreadProposals(kept.length > 0 ? { ...threadProposals, items: kept } : null);
+    if (done.proposals !== threadProposals) setThreadProposals(done.proposals);
   };
+  const confirmThreadProposal = (index) => confirmThreadProposals(index);
+  const confirmAllThreadProposals = () => confirmThreadProposals();
 
   // Uusi hahmo, step 3: the clarifying questions for one planned type. Step 5: the profile in four layers. Each is one
   // request of the request layer (role analysis, its usage row, main's wire guard; long-manuscript stage P11: until then
@@ -3632,7 +3666,7 @@ function FAUSTApp() {
     // nothing is said about it
     if (run !== builderRunRef.current || !builderOpenRef.current) return;
 
-    const got = builderResult('questions', outcome);
+    const got = builderResult('questions', outcome, {}, getAIClient());
     if (got.ok) {
       setCharacterQuestions(got.value.questions);
       // Answers belong to the questions they were given for; the generated profile stays (BUG-12)
@@ -3675,7 +3709,7 @@ function FAUSTApp() {
       characterType: selectedCharacterType.type,
       realPeople: characterRealPeople,
       archetype: selectedCharacterType.archetype || {}
-    });
+    }, getAIClient());
     if (got.ok) {
       setCharacterProfile(got.value);
       setCharacterBuilderStep(6); // Move to review step
@@ -5274,7 +5308,7 @@ function FAUSTApp() {
               label: 'Tee tiivistelmä',
               disabled: toolsOff,
               busy: analysisBusy === 'summary',
-              tooltip: sigilTip('summary', 'Tee tiivistelmä: tekoäly lukee koko luvun ja ehdottaa sille tiivistelmää. Ehdotus tulee luvun tiivistelmäksi vasta, kun otat sen käyttöön. Luvun teksti ei muutu.', held),
+              tooltip: summaryTip(held),
               latin: 'Epitome brevis',
               tooltipOff: resultPop.open && !!sigilResult && sigilResult.kind === 'summary',
               onClick: () => runSummary()
@@ -5919,7 +5953,8 @@ function FAUSTApp() {
         // Split View Secondary Pane (shown when split view is enabled, only in editor mode not corkboard)
         !corkboardEnabled && splitViewEnabled && (() => {
           // One selection per type (BUG-4). Places are stored by name in project.continuity.locations.
-          const refChapter = project.structure.find(ch => ch.id === splitViewChapterId) || null;
+          // A chapter under another chapter is found and listed too (review C-08 of stages P1–P2), numbered as 2.1
+          const refChapter = findChapter(project.structure, splitViewChapterId);
           const characters = project.characters || [];
           const refCharacter = characters.find(c => c.id === splitViewCharacterId) || null;
           const placeEntries = Object.entries((project.continuity && project.continuity.locations) || {});
@@ -5970,9 +6005,9 @@ function FAUSTApp() {
                 style: { flex: '1 1 auto', minWidth: 0, maxWidth: '280px' }
               },
                 e('option', { value: '', disabled: true }, 'Valitse luku'),
-                project.structure.map((ch, idx) =>
+                outlineNumbers(project.structure).map(({ chapter: ch, number, depth }) =>
                   e('option', { key: ch.id, value: ch.id },
-                    `${idx + 1}. ${ch.title || 'Nimetön luku'}${ch.id === activeChapterId ? ' (auki vasemmalla)' : ''}`)
+                    `${depth === 0 ? `${number}.` : number} ${ch.title || 'Nimetön luku'}${ch.id === activeChapterId ? ' (auki vasemmalla)' : ''}`)
                 )
               ),
 
@@ -6111,18 +6146,19 @@ function FAUSTApp() {
                 );
               })(),
 
-              // Summaries of all chapters
+              // Summaries of all chapters, a chapter under another one included and numbered as the chapter list
+              // numbers it (2.1; fix round 1 of the P11 follow-up 1, review C-07)
               splitViewType === 'outline' && e('div', { style: { padding: '0 var(--sp-5)' } },
                 viewTitle('Lukujen tiivistelmät'),
                 e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' } },
-                  project.structure.map((ch, idx) => {
+                  outlineNumbers(project.structure).map(({ chapter: ch, number, depth }) => {
                     const summary = readSummary(ch);
                     return e('div', {
                       key: ch.id,
                       className: ch.id === activeChapterId ? 'faust-card faust-card--compact is-selected' : 'faust-card faust-card--compact',
                       'aria-current': ch.id === activeChapterId ? 'true' : undefined
                     },
-                      e('h3', { className: 'faust-card__title', style: { margin: 0 } }, `${idx + 1}. ${ch.title || 'Nimetön luku'}`),
+                      e('h3', { className: 'faust-card__title', style: { margin: 0 } }, `${depth === 0 ? `${number}.` : number} ${ch.title || 'Nimetön luku'}`),
                       summary
                         ? e('p', { className: 'faust-card__body', style: { margin: 0 } }, summary)
                         : e('p', { className: 'faust-meta', style: { margin: 0 } }, 'Ei tiivistelmää')
@@ -6956,7 +6992,7 @@ function FAUSTApp() {
               e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' } },
                 e('div', { className: 'faust-meta' },
                   'Ristiriidat etsitään Tarkistus-välilehden Jatkuvuus-tarkistuksella. Se vertaa lukua Jatkuvuuskirjan vahvistettuihin kirjauksiin ja näyttää molemmat kohdat.'),
-                markCount > 0 && e('div', { className: 'faust-meta' }, `Vanhan tarkistuksen merkintöjä tämän luvun marginaalissa: ${markCount}`),
+                markCount > 0 && e('div', { className: 'faust-meta' }, `Vanhan tarkistuksen merkintöjä tämän luvun marginaalissa: ${formatCount(markCount)}`),
                 e('button', {
                   type: 'button',
                   className: 'faust-btn faust-btn--block',

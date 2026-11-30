@@ -70,6 +70,9 @@ const TEXT = Object.freeze({
   resolved: 'Ratkaistu',
   show: 'Näytä',
   untitled: 'Nimetön juonilanka',
+  // The line under the proposals (proposalModels)
+  modelOne: 'Malli',
+  modelMany: 'Mallit',
   stopped: 'Pyyntö pysäytettiin.',
   nothingToRead: 'Kirjassa ei ole lukuja, joista juonilangat voisi tunnistaa.',
   allProtected: 'Kaikki luvut on merkitty ”Ei tekoälylle”. Mitään ei lähetetä.'
@@ -105,6 +108,16 @@ const TYPE_LABELS = Object.freeze({
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const asText = (value) => (value == null ? '' : String(value));
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+// A feature that could not use an answer tells the request layer, so that its usage row says so (the P11 follow-up 1:
+// aiClient.markUnusable). The log is a record: a mark that fails must not end the run
+const tellUnusable = (mark, answer, reason) => {
+  if (typeof mark !== 'function' || !answer) return;
+  try {
+    mark(answer, reason);
+  } catch (error) {
+    // The run goes on without the mark
+  }
+};
 const oneLine = (value, max) => asText(value).replace(/\s+/g, ' ').trim().slice(0, max);
 const fold = (value) => asText(value).replace(/\s+/g, ' ').trim().toLocaleLowerCase('fi');
 
@@ -556,6 +569,8 @@ function runThreads(params) {
         if (answer && !result.model && answer.model) result.model = answer.model;
         if (answer && !result.logId && answer.logId) result.logId = answer.logId;
         judged = judgeAnswer(answer);
+        // An answer that came but named no thread it could read: its usage row says so (the P11 follow-up 1)
+        if (judged.status === 'failed' && judged.reason === 'unparsed') tellUnusable(params && params.markUnusable, answer, 'unreadable');
       }
 
       if (judged.status === 'stopped') {
@@ -613,6 +628,7 @@ function runBookThreads({ getProject, onProgress } = {}) {
       task, project: getProject(), chapterId: material.anchorId, text: '', role: 'analysis', answerTokens: task.answerTokens, measure
     }),
     request: (options) => getAIClient().request({ role: 'analysis', ...options, retryOnEmpty: true }),
+    markUnusable: (answer, reason) => getAIClient().markUnusable(answer, reason),
     onProgress
   });
 }
@@ -742,6 +758,96 @@ function withoutRejected(proposals, rejected) {
   return { proposals: kept, rejected: list.length - kept.length };
 }
 
+/**
+ * Vahvista and Vahvista kaikki of the proposed plot threads (review C-07 of stage P5: the split was app.js's and
+ * tested by reading its source). Vahvista (`index`): that proposal becomes a thread unless a thread of its name is
+ * there already, and it leaves the list either way. Vahvista kaikki (no index): every proposal whose name is not a
+ * thread yet, nor one confirmed before it in the same press, becomes a thread; the rest stay as proposals, for the
+ * author to decide by hand. Pure: the caller appends `add` to project.plotThreads and keeps `proposals`.
+ * @param {{items: Array<object>, model?: string|null}|null} waiting the proposals that wait
+ * @param {Array<object>} plotThreads the project's threads now
+ * @param {{index?: number, project?: object, now?: string, makeId?: () => string}} [options]
+ * @returns {{add: Array<object>, proposals: object|null}} proposals: what waits after the press (null when none);
+ *   unchanged (the same object) when nothing could be confirmed
+ */
+function confirmProposals(waiting, plotThreads, options) {
+  const opts = isRecord(options) ? options : {};
+  const items = isRecord(waiting) && Array.isArray(waiting.items) ? waiting.items : [];
+  const threads = Array.isArray(plotThreads) ? plotThreads : [];
+  const meta = { model: isRecord(waiting) ? waiting.model || null : null, now: opts.now, makeId: opts.makeId };
+  const left = (list) => (list.length > 0 ? { ...waiting, items: list } : null);
+  if (Number.isInteger(opts.index)) {
+    const item = items[opts.index];
+    if (!item) return { add: [], proposals: waiting || null };
+    const add = alreadyThread(item, threads) ? [] : [threadFromProposal(item, opts.project, { ...meta, model: item.model || meta.model })];
+    return { add, proposals: left(items.filter((_item, at) => at !== opts.index)) };
+  }
+  const now = opts.now || new Date().toISOString();
+  const add = [];
+  const kept = [];
+  for (const item of items) {
+    if (alreadyThread(item, threads.concat(add))) kept.push(item);
+    else add.push(threadFromProposal(item, opts.project, { ...meta, model: item.model || meta.model, now }));
+  }
+  if (add.length === 0) return { add: [], proposals: waiting || null };
+  return { add, proposals: left(kept) };
+}
+
+/**
+ * A second run of Tunnista juonilangat while the first run's proposals still wait: they are kept (the verifier of
+ * stage P5: the second run replaced them without a word). The new run's proposal of a name takes the place of the
+ * earlier one of that name; the earlier proposals of other names stay first, the new ones follow.
+ * @param {Array<object>} earlier the proposals that waited
+ * @param {Array<object>} fresh the new run's proposals
+ * @returns {{items: Array<object>, kept: number}} kept: how many of the earlier ones still wait
+ */
+function keepWaiting(earlier, fresh) {
+  const before = Array.isArray(earlier) ? earlier.filter(isRecord) : [];
+  const after = Array.isArray(fresh) ? fresh.filter(isRecord) : [];
+  const freshByName = new Map(after.map(item => [fold(item.name), item]));
+  const used = new Set();
+  let kept = 0;
+  const items = before.map((item) => {
+    const key = fold(item.name);
+    if (freshByName.has(key)) {
+      used.add(key);
+      return freshByName.get(key);
+    }
+    kept += 1;
+    return item;
+  });
+  for (const item of after) if (!used.has(fold(item.name))) items.push(item);
+  return { items, kept };
+}
+
+/** How many earlier proposals still wait after a new run, as a sentence; '' for none. */
+function waitingSentence(n) {
+  const count = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  if (count === 0) return '';
+  return count === 1
+    ? '1 aiempi ehdotus odottaa yhä vahvistusta.'
+    : `${formatCount(count)} aiempaa ehdotusta odottaa yhä vahvistusta.`;
+}
+
+/**
+ * The line under the proposals that names the models they came from, each once, in the list's order: a proposal
+ * kept from an earlier run carries the model of its own run (keepWaiting; fix round 1 of the P11 follow-up 1,
+ * review C-03: the list named only the newest run's model). '' when none is known.
+ * @param {{items?: Array<object>, model?: string|null}|null} proposals
+ * @returns {string}
+ */
+function proposalModels(proposals) {
+  const given = isRecord(proposals) ? proposals : {};
+  const items = Array.isArray(given.items) ? given.items.filter(isRecord) : [];
+  const models = [];
+  for (const item of items) {
+    const model = asText(item.model || given.model).trim();
+    if (model && !models.includes(model)) models.push(model);
+  }
+  if (models.length === 0) return '';
+  return `${models.length === 1 ? TEXT.modelOne : TEXT.modelMany}: ${models.join(', ')}`;
+}
+
 /** How many proposals a run left out because the author rejected them earlier, as a sentence; '' for none. */
 function rejectedSentence(n) {
   const count = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
@@ -779,6 +885,9 @@ function threadsReport(result, words) {
   const leftOut = leftOutSentence(given.leftOut);
   // Proposals the author rejected earlier in this session are not offered again (withoutRejected)
   const rejected = rejectedSentence(given.rejected);
+  // Proposals of an earlier run that still wait beside the new ones, also when the run proposed nothing new
+  // (keepWaiting; fix round 1 of the P11 follow-up 1, review C-03)
+  const waiting = waitingSentence(given.waiting);
   const failure = (message) => {
     const asIs = words && typeof words.asIsNotice === 'function' ? words.asIsNotice(message) : null;
     if (asIs) return asIs.text;
@@ -793,7 +902,7 @@ function threadsReport(result, words) {
     return {
       show: 'notice', kind: 'warning',
       text: `Juonilankojen tunnistus jäi kesken: ${proposalCount(found)}.`,
-      detail: [failure(given.message), rejected, leftOut].filter(Boolean).join(' '),
+      detail: [failure(given.message), rejected, waiting, leftOut].filter(Boolean).join(' '),
       keep: true, open: found > 0
     };
   }
@@ -802,13 +911,14 @@ function threadsReport(result, words) {
     kind: 'success',
     text: found > 0
       ? `Juonilankojen tunnistus valmis: ${proposalCount(found)}.`
-      : rejected ? 'Juonilankojen tunnistus valmis. Uusia ehdotuksia ei tullut.' : 'Juonilankojen tunnistus valmis. Juonilankoja ei tunnistettu.',
+      : rejected || waiting ? 'Juonilankojen tunnistus valmis. Uusia ehdotuksia ei tullut.' : 'Juonilankojen tunnistus valmis. Juonilankoja ei tunnistettu.',
     detail: [
       found > 0 ? 'Ehdotukset ovat tietopaneelin Projekti-välilehdellä. Ne tulevat juonilangoiksi vasta, kun vahvistat ne, eivätkä vahvistamattomat tallennu projektiin.' : '',
-      rejected, leftOut
+      rejected, waiting, leftOut
     ].filter(Boolean).join(' ') || undefined,
     keep: false,
-    open: found > 0
+    // Näytä leads to the proposals: the new ones, or the earlier ones that still wait
+    open: found > 0 || waiting !== ''
   };
 }
 
@@ -836,6 +946,10 @@ module.exports = {
   threadChapters,
   withoutRejected,
   rejectedSentence,
+  confirmProposals,
+  keepWaiting,
+  proposalModels,
+  waitingSentence,
   leftOutSentence,
   threadsReport
 };

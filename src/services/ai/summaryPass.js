@@ -60,12 +60,23 @@ const REASONS = Object.freeze({
   reasoningExhausted: 'mallin päättely käytti koko vastausrajan. Suurenna mallin päättelyvaraa tietopaneelin Tekoäly-välilehdellä',
   empty: 'malli palautti tyhjän vastauksen',
   cut: 'vastaus katkesi kesken',
+  unreadable: 'tekoälyn vastausta ei voitu lukea tiivistelmäksi',
   noAnswer: 'tekoäly ei palauttanut vastausta',
   unexpected: 'tiivistelmäpyyntö epäonnistui odottamatta'
 });
 
 const asText = (value) => (value == null ? '' : String(value));
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+// A feature that could not use an answer tells the request layer, so that its usage row says so (the P11 follow-up 1:
+// aiClient.markUnusable). The log is a record: a mark that fails must not end the run
+const tellUnusable = (mark, answer, reason) => {
+  if (typeof mark !== 'function' || !answer) return;
+  try {
+    mark(answer, reason);
+  } catch (error) {
+    // The run goes on without the mark
+  }
+};
 
 // ---------------------------------------------------------------------------
 // The request
@@ -211,16 +222,39 @@ const THINK_OPEN = /^\s*<(?:think|thinking|reasoning)>/i;
 const FENCE_LINE = /^\s*(?:```|~~~)[\w-]*\s*$/;
 const LINE_MARK = /^\s*(?:#{1,6}\s+|[-*•+]\s+)/;
 // A number and a full stop open a list item only in a list (numberedList); alone they are a date or
-// an ordinal of the text: '12. joulukuuta Aino löytää kirjeen.'
-const NUMBER_MARK = /^\s*(\d{1,2})[.)]\s+/;
+// an ordinal of the text: '12. joulukuuta Aino löytää kirjeen.' A number whose full stop is followed by a word in
+// lower case is a date or an ordinal also in a list of them: '1. joulukuuta Aino saapuu.' and '2. joulukuuta hän
+// lähtee.' are two paragraphs, not a list (verify report of stages P1–P2, 4.1). A list item opens with a capital
+// or with ')'.
+const NUMBER_MARK = /^\s*(\d{1,2})(?:\.(?!\s+\p{Ll})|\))\s+/u;
 const LABEL_WORDS = '(?:luvun\\s+osan\\s+tiivistelmä|luvun\\s+tiivistelmä|tiivistelmä|yhteenveto|summary)';
 const LABEL_LINE = new RegExp(`^[*_]{0,2}\\s*${LABEL_WORDS}\\s*[*_]{0,2}\\s*[:：]?\\s*[*_]{0,2}$`, 'iu');
 const LABEL_LEAD = new RegExp(`^[*_]{0,2}\\s*${LABEL_WORDS}\\s*[*_]{0,2}\\s*[:：]\\s*[*_]{0,2}\\s*`, 'iu');
 const QUOTE_MARKS = '"”“«»';
 const WRAPPED = new RegExp(`^[${QUOTE_MARKS}]([^${QUOTE_MARKS}]*)[${QUOTE_MARKS}]$`, 'u');
 // A sentence ends where the next word, if there is one, does not begin with a small letter: the full
-// stop of '12. joulukuuta', of 'mm. leipää' or of a line of speech ('”Minne?” hän kysyi') is not an end
+// stop of '12. joulukuuta', of 'mm. leipää' or of a line of speech ('”Minne?” hän kysyi') is not an end.
+// Nor is the full stop of a date of day and month ('12.5. Helsingissä', the fixer's note of stages P1–P2): it is
+// far more often inside a sentence than at its end, and a summary cut at an earlier end loses less than one cut
+// inside a sentence (dateStop)
 const SENTENCE_END = /[.!?…]["”»)]?(?=\s|$)(?!\s+\p{Ll})/gu;
+// Two numbers before a full stop ('12.5.', '18.45.'), and the word that says the numbers are a time of day
+const NUMBERS_BEFORE = /(?:^|[^\d.])(\d{1,2})\.(\d{1,2})$/u;
+const CLOCK_WORD = /(?:^|[^\p{L}])(?:klo|kello)\s*$/iu;
+
+// True when the full stop at `index` closes a date of day and month: the second number is a month (1–12) and the
+// numbers are not a time of day after klo or kello. 'Juna lähti klo 18.45.' and 'Kokous alkoi kello 9.30.' end their
+// sentence (review C-06 of the P11 follow-up 1: every stop after two numbers was read as a date's)
+function dateStop(text, index) {
+  if (text[index] !== '.') return false;
+  const head = text.slice(Math.max(0, index - 40), index);
+  const numbers = NUMBERS_BEFORE.exec(head);
+  if (!numbers) return false;
+  const month = Number(numbers[2]);
+  if (month < 1 || month > 12) return false;
+  const before = head.slice(0, numbers.index + numbers[0].length - (numbers[1].length + 1 + numbers[2].length));
+  return !CLOCK_WORD.test(before);
+}
 const ENDS_WHOLE = /[.!?…]["”»)]?$/u;
 
 // The request layer removes reasoning in the main process; this is the second line
@@ -245,9 +279,64 @@ function lastSentenceEnd(text, max) {
   while ((match = SENTENCE_END.exec(text)) !== null) {
     const end = match.index + match[0].length;
     if (end > max) break;
-    found = end;
+    if (!dateStop(text, match.index)) found = end;
   }
   return found;
+}
+
+// The keys under which a model puts the summary in a JSON answer; any other text is taken in its order
+const JSON_KEYS = /^(?:tiivistelm[aä]|yhteenveto|summary|teksti|text)$/iu;
+
+/**
+ * The text of an answer that is JSON (an object or a list): the string under a summary key, else the strings that are
+ * sentences, in their order. Null when the answer does not look like JSON; '' when it does and holds no such text. A
+ * JSON answer cut at its limit is read too: its last string may be unfinished (cleanSummary drops a cut sentence).
+ * @param {string} text the answer without reasoning and code fences
+ * @returns {string|null}
+ */
+function jsonSummary(text) {
+  const body = asText(text).trim();
+  if (!/^(?:\{\s*"|\[\s*[{"])/.test(body)) return null;
+  const pairs = [];
+  let value;
+  let parsed = false;
+  try {
+    value = JSON.parse(body);
+    parsed = value !== null && typeof value === 'object';
+  } catch (error) {
+    parsed = false;
+  }
+  if (parsed) {
+    const walk = (item, key) => {
+      if (typeof item === 'string') pairs.push([key, item]);
+      else if (Array.isArray(item)) item.forEach(entry => walk(entry, key));
+      else if (item && typeof item === 'object') for (const [name, entry] of Object.entries(item)) walk(entry, name);
+    };
+    walk(value, null);
+  } else {
+    // Cut or otherwise broken: the "key": "value" pairs as far as they go
+    const PAIR = /"((?:[^"\\]|\\.)*)"\s*:\s*"((?:[^"\\]|\\.)*)"?/g;
+    let match;
+    while ((match = PAIR.exec(body)) !== null) {
+      let item = match[2];
+      try {
+        item = JSON.parse(`"${item}"`);
+      } catch (error) {
+        // An escape cut in half: the text as it is
+      }
+      pairs.push([match[1], item]);
+    }
+  }
+  const keyed = pairs.find(([key, item]) => key && JSON_KEYS.test(key) && item.trim() !== '');
+  if (keyed) return keyed[1].trim();
+  // Without a summary key only sentences: '{"henkilöt": ["Aino", "Pekka"]}' is no summary
+  return pairs.map(([, item]) => item.trim()).filter(item => /\s/.test(item) && /[.!?…]["”»)]?$/u.test(item)).join(' ');
+}
+
+/** True when the answer is JSON that holds no text a summary could be made of (judgeAnswer: 'unreadable'). */
+function unreadableJson(answerText) {
+  const raw = stripReasoning(asText(answerText).replace(/\r\n?/g, '\n'));
+  return jsonSummary(raw.split('\n').filter(line => !FENCE_LINE.test(line)).join('\n')) === '';
 }
 
 /**
@@ -262,7 +351,14 @@ function lastSentenceEnd(text, max) {
  */
 function cleanSummary(answerText, maxChars = SUMMARY.MAX_CHARS, { cut = false } = {}) {
   const raw = stripReasoning(asText(answerText).replace(/\r\n?/g, '\n'));
-  const kept = raw.split('\n').filter(line => !FENCE_LINE.test(line));
+  let kept = raw.split('\n').filter(line => !FENCE_LINE.test(line));
+  // An answer in JSON (review A-05 of stages P1–P2: '{"tiivistelma": "Aino saapuu taloon."}' was shown as it came):
+  // its text is taken; JSON that holds no text is no summary
+  const json = jsonSummary(kept.join('\n'));
+  if (json !== null) {
+    if (!json) return '';
+    kept = [json];
+  }
   const listed = numberedList(kept);
   const lines = kept
     .map(line => (listed ? line.replace(NUMBER_MARK, '') : line).replace(LINE_MARK, '').trim())
@@ -273,6 +369,14 @@ function cleanSummary(answerText, maxChars = SUMMARY.MAX_CHARS, { cut = false } 
     .replace(LABEL_LEAD, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
+    // Italics and the marks a pair left alone (review A-05 of stages P1–P2: 'Markdown-tiedostossa** on …' and
+    // '*heti*' were shown as they came): a summary is plain text, so no star is kept; an underscore only around a
+    // word or a phrase, where it is a mark
+    .replace(/\*([^*\s](?:[^*]*[^*\s])?)\*/g, '$1')
+    .replace(/\*+/g, '')
+    .replace(/(^|[\s(”"«»])_([^_\s](?:[^_]*[^_\s])?)_(?=$|[\s.,;:!?)”"»])/gu, '$1$2')
+    .replace(/__+/g, '')
+    .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
   const wrapped = WRAPPED.exec(text);
@@ -315,6 +419,7 @@ function judgeAnswer(answer, maxChars) {
   if (answer.promptTruncated) return failed('prompt-truncated', REASONS.promptTruncated);
 
   const text = cleanSummary(answer.text, maxChars, { cut: answer.truncated === true });
+  if (!text && unreadableJson(answer.text)) return failed('unreadable', REASONS.unreadable);
   if (!text && answer.truncated && answer.sawThinking) return failed('reasoning-exhausted', REASONS.reasoningExhausted);
   if (!text && answer.truncated) return failed('max-tokens', REASONS.cut);
   if (!text) return failed('empty', REASONS.empty);
@@ -403,7 +508,11 @@ function runSummary(params) {
     active = null;
     if (answer && !result.model && answer.model) result.model = answer.model;
     if (answer && !result.logId && answer.logId) result.logId = answer.logId;
-    return judgeAnswer(answer, maxChars);
+    const judged = judgeAnswer(answer, maxChars);
+    // An answer that came but held no summary it could read: its usage row says so (the P11 follow-up 1). An empty
+    // or a cut answer is said by the request layer itself
+    if (judged.status === 'failed' && judged.reason === 'unreadable') tellUnusable(params && params.markUnusable, answer, 'unreadable');
+    return judged;
   }
 
   const ended = (judged) => {
@@ -500,6 +609,7 @@ function runChapterSummary({ getProject, chapterId, text, onProgress } = {}) {
       task, project: getProject(), chapterId, text, role: 'analysis', answerTokens: task.answerTokens, measure
     }),
     request: (options) => getAIClient().request({ role: 'analysis', ...options, retryOnEmpty: true }),
+    markUnusable: (answer, reason) => getAIClient().markUnusable(answer, reason),
     meta: { chapterId },
     noAIMessage: MESSAGES.noAI,
     onProgress
@@ -516,6 +626,7 @@ module.exports = {
   mergePayload,
   planSummary,
   cleanSummary,
+  jsonSummary,
   judgeAnswer,
   runSummary,
   runChapterSummary

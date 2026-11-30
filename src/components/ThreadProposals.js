@@ -16,7 +16,7 @@
  *
  * Bundled with app.js by webpack. Uses the global React like the rest of the app.
  */
-import { THREAD_TEXT, THREAD_TYPE_LABELS, alreadyThread, leftOutSentence, chapterWords } from '../services/ai/threadPass.js';
+import { THREAD_TEXT, THREAD_TYPE_LABELS, alreadyThread, leftOutSentence, chapterWords, proposalModels } from '../services/ai/threadPass.js';
 import { formatCount } from '../services/format.fi.js';
 
 const { createElement: e } = React;
@@ -27,6 +27,8 @@ export function ThreadProposals({ proposals, existing, onConfirm, onReject, onCo
   const taken = items.map(item => alreadyThread(item, existing));
   const free = taken.filter(is => !is).length;
   const leftOut = leftOutSentence(proposals.leftOut);
+  // Each proposal carries the model of its own run: one kept from an earlier run may come from another model
+  const models = proposalModels(proposals);
 
   return e('div', { style: { display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }, role: 'group', 'aria-label': THREAD_TEXT.proposals },
     e('div', { className: 'faust-label' }, `${THREAD_TEXT.proposals} (${formatCount(items.length)})`),
@@ -57,7 +59,7 @@ export function ThreadProposals({ proposals, existing, onConfirm, onReject, onCo
     }),
     free > 1 && e('button', { type: 'button', className: 'faust-btn faust-btn--block', onClick: onConfirmAll },
       `${THREAD_TEXT.confirmAll} (${formatCount(free)})`),
-    (proposals.model || leftOut) && e('div', { className: 'faust-meta', style: { overflowWrap: 'anywhere' } },
-      [proposals.model ? `Malli: ${proposals.model}` : '', leftOut].filter(Boolean).join(' · '))
+    (models || leftOut) && e('div', { className: 'faust-meta', style: { overflowWrap: 'anywhere' } },
+      [models, leftOut].filter(Boolean).join(' · '))
   );
 }

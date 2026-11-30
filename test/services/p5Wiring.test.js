@@ -24,9 +24,9 @@ describe('Tarkistus: Jatkuvuus against Jatkuvuuskirja', () => {
   test('the card reads the earlier entry as it is stored now, shows its chapter, sentence and quote, and opens both passages', () => {
     expect(panel).toContain("import { findEntry, sourceChanged, numberedChapters, KIND_LABELS, STATUS_LABELS as ENTRY_STATUS_LABELS, LEDGER_TEXT } from '../services/story/ledger.js';");
     expect(panel).toContain('const live = source.id && source.chapterId ? findEntry(project, source.chapterId, source.id, LEDGER_DEPS) : null;');
-    expect(panel).toContain('const entries = ledgerRefs(finding).map((source) => {');
+    expect(panel).toContain('const entries = !active ? [] : ledgerRefs(finding).map((source) => {');
     // The earlier quote is a button that selects the passage in its own chapter (the app's revealPassage)
-    expect(panel).toContain('onClick: () => onReveal(live.chapterId, entry.from, entry.to, entry.quote)');
+    expect(panel).toContain('onReveal(live.chapterId, entry.from, entry.to, entry.quote);');
     expect(panel).toContain("const canShow = !!entry && entry.located === true && typeof onReveal === 'function';");
     // This chapter's passage: a press on the card, as for every finding
     expect(panel).toContain('const select = () => controller.select(finding.id);');
@@ -155,7 +155,7 @@ describe('Tarkistus: what a Jatkuvuus run was compared with, what it left out, a
   test('the row of Mitä malli näkee says how many entries of Jatkuvuuskirja did not fit', () => {
     const row = read('src/components/ContextRow.js');
     expect(row).toContain("part.id === 'ledger' && part.leftOut > 0 && !off &&");
-    expect(row).toContain("e('div', { className: 'faust-field__hint' }, MESSAGES.ledgerLeftOut(part.leftOut))");
+    expect(row).toContain("e('div', { className: 'faust-field__hint faust-context-row__note' }, MESSAGES.ledgerLeftOut(part.leftOut))");
   });
 
   test('the slow run\'s progress line counts its minutes, in the chapter it runs in and in the others', () => {
@@ -181,7 +181,10 @@ describe('the thread cards of the Projekti tab', () => {
     expect(app).not.toMatch(/[^.\w]chapterWords\(/);
     expect(app).toContain("where && e('div', { className: 'faust-meta' }, where.charAt(0).toUpperCase() + where.slice(1))");
     expect(app).not.toContain('`Luvut ${firstChapter}–${lastChapter}`');
-    expect(read('src/components/ThreadProposals.js')).toContain("import { THREAD_TEXT, THREAD_TYPE_LABELS, alreadyThread, leftOutSentence, chapterWords } from '../services/ai/threadPass.js';");
+    expect(read('src/components/ThreadProposals.js')).toContain("import { THREAD_TEXT, THREAD_TYPE_LABELS, alreadyThread, leftOutSentence, chapterWords, proposalModels } from '../services/ai/threadPass.js';");
+    // Fix round 1 of the P11 follow-up 1 (C-03): the model line names each proposal's own run's model
+    expect(read('src/components/ThreadProposals.js')).toContain('const models = proposalModels(proposals);');
+    expect(read('src/components/ThreadProposals.js')).not.toContain('proposals.model');
   });
 });
 
@@ -193,10 +196,13 @@ describe('Tunnista juonilangat proposes; the author confirms', () => {
     expect(body).toContain("setAnalysisBusy('threads');");
     // A proposal the author rejected since the project was opened is not offered again (fix round 1, A-08)
     expect(body).toContain('const fresh = withoutRejected(result.proposals, rejectedThreadsRef.current);');
-    expect(body).toContain('setThreadProposals({ items: fresh.proposals, model: modelLabel(result.model) || null, leftOut: result.leftOut });');
+    // The P11 follow-up 1: the proposals that wait are kept beside the new ones (keepWaiting)
+    expect(body).toContain('if (fresh.proposals.length > 0) setThreadProposals({ items: waiting.items, model, leftOut: result.leftOut });');
     expect(body).not.toContain('plotThreads');
     expect(body).not.toContain('setProject');
-    expect(body).toContain('const report = threadsReport({ ...result, proposals: fresh.proposals, rejected: fresh.rejected }, { failureReason, asIsNotice });');
+    // Fix round 1 of the P11 follow-up 1 (C-03): the notice names the proposals that still wait also after a run
+    // that proposed nothing new
+    expect(body).toContain('const report = threadsReport({ ...result, proposals: fresh.proposals, rejected: fresh.rejected, waiting: waiting.kept }, { failureReason, asIsNotice });');
     // Näytä is read through a ref; a notice that stays is kept and closed by the next run or another project
     expect(body).toContain('action: report.open && !onScreen ? { label: THREAD_TEXT.show, onClick: () => openThreadsRef.current() } : undefined');
     expect(body).toContain("if (stays) threadNotices.put('run', BOOK_NOTICE, notice);");
@@ -205,11 +211,13 @@ describe('Tunnista juonilangat proposes; the author confirms', () => {
   });
 
   test('a thread is added only by Vahvista, beside the threads that are there; a name that is there already is not added twice', () => {
+    // The P11 follow-up 1 (review C-07): which proposals become threads is confirmProposals's (threadPass.js, unit-tested)
     const one = bodyOf('confirmThreadProposal');
-    expect(one).toContain('const thread = threadFromProposal(item, projectRef.current, { model: threadProposals.model });');
-    expect(one).toContain('setProject(prev => (alreadyThread(item, prev.plotThreads) ? prev : { ...prev, plotThreads: [...(prev.plotThreads || []), thread] }));');
-    const all = bodyOf('confirmAllThreadProposals');
-    expect(all).toContain('plotThreads: [...(prev.plotThreads || []), ...fresh.filter(thread => !alreadyThread(thread, prev.plotThreads))]');
+    expect(one).toContain('confirmThreadProposals(index)');
+    expect(bodyOf('confirmAllThreadProposals')).toContain('confirmThreadProposals()');
+    const both = bodyOf('confirmThreadProposals');
+    expect(both).toContain('confirmProposals(threadProposals, projectRef.current.plotThreads, { index, project: projectRef.current })');
+    expect(both).toContain('plotThreads: [...(prev.plotThreads || []), ...done.add.filter(thread => !alreadyThread(thread, prev.plotThreads))]');
     // Nothing else in app.js writes the list from a model's answer
     expect(app).not.toMatch(/plotThreads:\s*result\./);
     const list = read('src/components/ThreadProposals.js');

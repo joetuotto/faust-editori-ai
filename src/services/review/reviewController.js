@@ -106,7 +106,12 @@ const freshState = () => ({
   // The last finished set of checks (Analysoi luku), until the next run starts or the author closes it
   setResult: null,
   // The last finished run over the whole book (Tarkista koko kirja), until the next run starts or the author closes it
-  bookResult: null
+  bookResult: null,
+  // Näytä kohta aiemmassa luvussa opened another chapter: the card it was pressed on, so that the tab can lead back
+  // to it ({ chapterId, findingId, chapterTitle }; review A-14 of stage P5), and the card to select when its chapter
+  // is open again
+  origin: null,
+  pendingSelect: null
 });
 
 // The request layer's codes (utils/aiRequest.js classifyAIError) for a gateway that cannot be reached, a key
@@ -192,6 +197,9 @@ function createReviewController(deps) {
 
   const nowIso = () => (typeof given.now === 'function' ? given.now() : new Date()).toISOString();
   const memoryStamp = nowIso();
+  // Is Tekoäly pois on now? The env says so after the app's next render; the settings store, which main tells before
+  // it stops the requests, can say it sooner (given.aiOffNow)
+  const aiOffNow = () => (env && env.aiOff === true) || (typeof given.aiOffNow === 'function' && given.aiOffNow() === true);
   const makeId = (prefix) => {
     if (typeof given.makeId === 'function') return given.makeId(prefix);
     idCounter += 1;
@@ -303,7 +311,9 @@ function createReviewController(deps) {
       const denied = record ? deniedRowsOf(record.deniedRows) : [];
       lastRun = {
         ...describeRun(record, { stale, formatTime: given.formatTime, folderName: folderOf(project) }),
-        outcome: record ? record.outcome : null, failed, denied
+        outcome: record ? record.outcome : null, failed, denied,
+        // The last run was Tarkista perusteellisesti: Yritä uudelleen starts that again, not the quick run
+        ...(record && record.thorough === true ? { thorough: true } : null)
       };
     }
 
@@ -343,6 +353,11 @@ function createReviewController(deps) {
       // The last finished run over the whole book: it speaks of every chapter, so it shows in each
       book: state.bookResult,
       lastRun,
+      // The card Näytä kohta aiemmassa luvussa was pressed on, while the chapter it opened is open (review A-14 of
+      // P5); only there is its passage selected (fix round 1 of the P11 follow-up 1, C-04)
+      origin: state.origin && chapter && state.origin.chapterId !== chapterId && (!state.origin.target || state.origin.target === chapterId)
+        ? { chapterId: state.origin.chapterId, chapterTitle: state.origin.chapterTitle }
+        : null,
       localMessage,
       findings,
       counts,
@@ -445,6 +460,22 @@ function createReviewController(deps) {
         state.selectedId = null;
         state.selectedBy = null;
         touch(true);
+      }
+      // Back from the earlier chapter (backToOrigin): the card is selected again and its passage shown, once the
+      // chapter is bound. Back by any other way, the lead back is no longer needed, and on to a third chapter it
+      // would speak of a selection that is not there (fix round 1 of the P11 follow-up 1, C-04)
+      const pending = state.pendingSelect;
+      state.pendingSelect = null;
+      const origin = state.origin;
+      if (origin && (origin.chapterId === env.activeChapterId || (origin.target && origin.target !== env.activeChapterId))) {
+        state.origin = null;
+        touch(true);
+      }
+      if (pending && pending.chapterId === env.activeChapterId) {
+        const at = epoch;
+        Promise.resolve().then(() => {
+          if (at === epoch && env && env.activeChapterId === pending.chapterId) select(pending.findingId);
+        });
       }
     }
     // The chapter of the running check was deleted: the request would be for nothing
@@ -656,7 +687,9 @@ function createReviewController(deps) {
       ...(result && result.basis ? { basis: result.basis } : null),
       // Rows of the run that could not be asked of the model again (ruling K-2): the run over the book says in
       // which chapters (review of stage P6–P7, A-08)
-      ...(result && Number.isFinite(result.unasked) && result.unasked > 0 ? { unasked: result.unasked } : null)
+      ...(result && Number.isFinite(result.unasked) && result.unasked > 0 ? { unasked: result.unasked } : null),
+      // The run was cut by Tekoäly pois (finishRun): the set's line says so, not `pysäytettiin` (review A-06 of P3)
+      ...(result && result.cutByAiOff ? { cutBy: 'ai_off' } : null)
     };
   };
 
@@ -671,6 +704,13 @@ function createReviewController(deps) {
       return;
     }
     if (state.run === run) state.run = null;
+
+    // Tekoäly pois came on while the check ran (main stops every request then): the run was cut, whatever its
+    // answer said, and the set's line says why (review A-06 of stage P3: the cut check read `ei havaintoja`). The
+    // findings of the parts read before the switch are kept, as after Pysäytä
+    if (aiOffNow() && result.outcome !== 'failed' && result.outcome !== 'blocked') {
+      result = { ...result, outcome: 'stopped', message: AI_OFF_SENTENCE, cutByAiOff: true };
+    }
 
     const { chapterId, check, text: runText } = run;
     const failed = Array.isArray(result.failed) ? result.failed.slice() : [];
@@ -729,6 +769,8 @@ function createReviewController(deps) {
         ...normalizeRuns(chapter.reviewRuns),
         [check.id]: runRecord(recorded, {
           at,
+          // Tarkista perusteellisesti says so in its record: Yritä uudelleen repeats the slow run (review C-09 of P5)
+          thorough: check.thorough === true,
           scope: wholeChapter ? 'chapter' : 'selection',
           suppressed,
           found,
@@ -738,8 +780,9 @@ function createReviewController(deps) {
         })
       };
       // The record above is the last run's. That the check has read the chapter is kept for good: a later
-      // run that fails, or Tyhjennä, does not undo it (findings.js markRead)
-      const read = markRead(chapter.reviewRead, check.id, result.outcome, at);
+      // run that fails, or Tyhjennä, does not undo it (findings.js markRead). Only a run on the whole chapter has
+      // read it: a run on a selection read a part (verify report of stage P3, note 2)
+      const read = wholeChapter ? markRead(chapter.reviewRead, check.id, result.outcome, at) : null;
       if (read) next.reviewRead = read;
       return { next, found, unlocated, suppressed };
     };
@@ -829,6 +872,8 @@ function createReviewController(deps) {
       // its limit without an answer (model trial P0, 5.3), and a second request with twice the limit made
       // that a wait of a quarter of an hour (review of stage P5: 14 min 41 s, 40 371 output tokens)
       request: (request) => given.ai.request({ role: 'analysis', ...request, retryOnEmpty: check.thorough !== true }),
+      // An answer the pass could not read says so on its usage row (the P11 follow-up 1)
+      markUnusable: given.ai && typeof given.ai.markUnusable === 'function' ? (answer, reason) => given.ai.markUnusable(answer, reason) : undefined,
       meta: { chapterId },
       deps: textDeps,
       makeId: () => makeId('r'),
@@ -948,7 +993,10 @@ function createReviewController(deps) {
   // One check of a set has ended: the next one starts in the same chapter, or the set ends
   function advanceSet(run, summary) {
     const set = run.set;
-    set.rows.push({ checkId: summary.checkId, label: summary.checkLabel, outcome: summary.outcome, found: summary.found, message: summary.message });
+    set.rows.push({
+      checkId: summary.checkId, label: summary.checkLabel, outcome: summary.outcome, found: summary.found, message: summary.message,
+      ...(summary.cutBy ? { cutBy: summary.cutBy } : null)
+    });
 
     const ends = summary.outcome === 'stopped' || summary.reasons.some(reason => SET_ENDING_REASONS.includes(reason));
     const next = ends ? null : set.checks[set.index + 1];
@@ -1407,6 +1455,42 @@ function createReviewController(deps) {
     return { version, items, activeId: state.selectedId };
   }
 
+  /**
+   * Näytä kohta aiemmassa luvussa is about to open another chapter: the card it was pressed on is remembered, so
+   * that the tab of the earlier chapter can lead back to it (review A-14 of stage P5: the author had to find the
+   * chapter and the card again). Called before the app switches the chapter. The way back shows only in the chapter
+   * that opens (`targetId`), and goes when another chapter is opened.
+   * @param {string} findingId
+   * @param {string} [targetId] the chapter of the earlier passage
+   */
+  function showEarlier(findingId, targetId) {
+    if (!env || typeof findingId !== 'string' || !findingId) return;
+    const chapter = findChapter(env.project, env.activeChapterId);
+    state.origin = {
+      chapterId: env.activeChapterId,
+      findingId,
+      chapterTitle: chapter ? asText(chapter.title) : '',
+      target: typeof targetId === 'string' && targetId ? targetId : null
+    };
+    touch(true);
+    notify();
+  }
+
+  /**
+   * Näytä havainto: the way back to the card Näytä kohta aiemmassa luvussa was pressed on. The caller opens the
+   * chapter this returns; the card is selected when that chapter is bound. Null when there is nowhere to go back to.
+   * @returns {string|null} the chapter id
+   */
+  function backToOrigin() {
+    const origin = state.origin;
+    if (!origin) return null;
+    state.origin = null;
+    state.pendingSelect = { chapterId: origin.chapterId, findingId: origin.findingId };
+    touch(true);
+    notify();
+    return origin.chapterId;
+  }
+
   /** Another project opens: cancel the run and forget the session. */
   function reset() {
     if (state.run && state.run.handle) state.run.handle.cancel();
@@ -1444,6 +1528,8 @@ function createReviewController(deps) {
     stop,
     setStatus,
     select,
+    showEarlier,
+    backToOrigin,
     onFindingClick,
     step,
     showFix,
@@ -1459,7 +1545,13 @@ function createReviewController(deps) {
  * The app's controller over the real modules. They are required here, not at
  * module load, so that this file's tests run without the other features' code.
  */
-function createDefaultReviewController() {
+/**
+ * The controller over the app's own modules.
+ * @param {{aiOffNow?: () => boolean}} [options] aiOffNow: whether Tekoäly pois is on now (the app reads its settings
+ *   store, which main tells before it stops the requests: a check cut by the switch reads cut, review A-06 of P3)
+ */
+function createDefaultReviewController(options) {
+  const given = options && typeof options === 'object' ? options : {};
   const { locateQuote } = require('../../editor/locateQuote.js');
   const { splitBlocks, proseLines } = require('../../editor/blocks.js');
   const { splitSentences } = require('../../editor/sentences.js');
@@ -1507,10 +1599,13 @@ function createDefaultReviewController() {
     ledger: { numberedChapters, confirmedBeforeCount },
     // The client is asked for at each use: it is created on its first call
     ai: {
-      request: (options) => getAIClient().request(options),
+      request: (request) => getAIClient().request(request),
       modelFor: (role) => getAIClient().modelFor(role),
+      // An answer a check could not read says so on its usage row (the P11 follow-up 1)
+      markUnusable: (answer, reason) => getAIClient().markUnusable(answer, reason),
       modelLabel
     },
+    aiOffNow: typeof given.aiOffNow === 'function' ? given.aiOffNow : undefined,
     context: {
       build: (args) => getContextSession().build(args),
       isBlocked: isChapterBlocked,

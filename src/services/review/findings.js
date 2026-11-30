@@ -18,6 +18,8 @@
  * (test/services/findings.test.js).
  */
 
+const { formatCount } = require('../format.fi.js');
+
 const STATUSES = Object.freeze(['open', 'done', 'disagree', 'invalid']);
 
 const STATUS_LABELS = Object.freeze({ open: 'Avoin', done: 'Tehty', disagree: 'Eri mieltä', invalid: 'Virheellinen' });
@@ -607,6 +609,8 @@ function runRecord(result, extra) {
   if (deniedRows.length > 0) more.deniedRows = deniedRows;
   if (count(run.unasked) > 0) more.unasked = count(run.unasked);
   if (BASES.includes(run.basis)) more.basis = run.basis;
+  // The slower run of Jatkuvuus (Tarkista perusteellisesti): Yritä uudelleen after it repeats it (review C-09 of P5)
+  if (info.thorough === true) more.thorough = true;
   return {
     ...more,
     at: asText(info.at) || new Date().toISOString(),
@@ -691,13 +695,17 @@ function basisLine(basis, folderName) {
   return '';
 }
 
-/** How many rows a continuity run left out because the model said in them itself that nothing is wrong; '' for none. */
+/**
+ * How many rows a continuity run left out because the model itself did not hold them to be contradictions: it said so
+ * in the row, or took the row back when it was asked about it again (the second look). One wording true of both (the
+ * verifier of stage P5, note 9: `… ja totesi niistä itse` counted the rows taken back too); '' for none.
+ */
 function deniedLine(n) {
   const denied = count(n);
   if (denied === 0) return '';
   return denied === 1
-    ? 'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.'
-    : `Malli listasi ${denied} kohtaa ja totesi niistä itse, ettei ristiriitaa ole. Niitä ei näytetä havaintoina.`;
+    ? 'Malli listasi 1 kohdan, jota se ei lopulta pitänyt ristiriitana. Sitä ei näytetä havaintona.'
+    : `Malli listasi ${formatCount(denied)} kohtaa, joita se ei lopulta pitänyt ristiriitoina. Niitä ei näytetä havaintoina.`;
 }
 
 /**

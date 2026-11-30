@@ -110,6 +110,16 @@ const LANGUAGE_RULES = { fi: 'Kirjoita ja vastaa suomeksi.', en: 'Write and answ
 
 const asText = (value) => (value == null ? '' : String(value));
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+// A feature that could not use an answer tells the request layer, so that its usage row says so (the P11 follow-up 1:
+// aiClient.markUnusable). The log is a record: a mark that fails must not end the run
+const tellUnusable = (mark, answer, reason) => {
+  if (typeof mark !== 'function' || !answer) return;
+  try {
+    mark(answer, reason);
+  } catch (error) {
+    // The run goes on without the mark
+  }
+};
 
 // ---------------------------------------------------------------------------
 // The request
@@ -221,6 +231,8 @@ const perBatchOf = (check) => {
   const own = positiveInt(check && check.maxPerBatch);
   return own === null ? REVIEW.MAX_PER_BATCH : Math.min(own, REVIEW.MAX_PER_BATCH);
 };
+// How many findings the prompt of one answer asks for at most: the reading feedback's own number, else the batch's
+const askedOf = (check) => (isFeedback(check) ? REVIEW.FEEDBACK_MAX_FINDINGS : perBatchOf(check));
 
 /**
  * The task object of the context builder for one check: role and rules go to
@@ -734,7 +746,7 @@ function anchorFindings(parsed, ctx, deps) {
     // An entry of Jatkuvuuskirja named by its id is the source, as it is stored; only otherwise is the second
     // passage looked for in what was sent
     const ref = continuity
-      ? ledgerReference(finding, entries) || anchorReference({ ...finding, quote, compare }, ctx.sources, deps)
+      ? ledgerReference(finding, entries, view.text) || anchorReference({ ...finding, quote, compare }, ctx.sources, deps)
       : null;
     const draft = {
       quote,
@@ -746,7 +758,7 @@ function anchorFindings(parsed, ctx, deps) {
       before: '',
       after: '',
       // The short ids of the request mean nothing outside it: the note names the entries instead
-      note: continuity ? nameEntries(finding.note, entries) : finding.note,
+      note: continuity ? nameEntries(finding.note, entries, view.text) : finding.note,
       suggestion: finding.suggestion,
       ref,
       severity: finding.severity == null ? null : finding.severity
@@ -919,21 +931,24 @@ const LEDGER_ID = /(?<![\p{L}\p{N}])K\s?(\d{1,4})(?![\p{L}\p{N}])/giu;
  * @returns {{kind: 'ledger', id: string, chapterId: string, label: string, quote: string, located: boolean,
  *   also?: Array<{id: string, chapterId: string, label: string, quote: string, located: boolean}>}|null}
  */
-function ledgerReference(finding, entries) {
+function ledgerReference(finding, entries, manuscript) {
   const list = Array.isArray(entries) ? entries : [];
   if (list.length === 0) return null;
   const found = [];
-  // LÄHDE first; then the ids the note itself names (seen: LÄHDE named one entry and HUOMIO held the finding
-  // against two others, "K15/K16 mukaan …"): they are entries the finding rests on too, and the card shows them
-  for (const named of [asText(finding && finding.source), asText(finding && finding.note)]) {
-    LEDGER_ID.lastIndex = 0;
-    let match;
-    while ((match = LEDGER_ID.exec(named)) !== null) {
-      const key = `K${Number(match[1])}`;
-      const entry = list.find(candidate => candidate.key === key);
-      if (entry && !found.includes(entry)) found.push(entry);
-    }
-  }
+  const add = (entry) => {
+    if (entry && !found.includes(entry)) found.push(entry);
+  };
+  // LÄHDE first: a field of ids, in any of the model's spellings
+  const named = asText(finding && finding.source);
+  LEDGER_ID.lastIndex = 0;
+  let match;
+  while ((match = LEDGER_ID.exec(named)) !== null) add(list.find(candidate => candidate.key === `K${Number(match[1])}`));
+  // Then the ids the note itself names (seen: LÄHDE named one entry and HUOMIO held the finding against two others,
+  // "K15/K16 mukaan …"): they are entries the finding rests on too, and the card shows them. Only a token the note
+  // rule reads as an id: one it leaves as words (Huone K1, k12) is no source either (fix round 1 of the P11
+  // follow-up 1, review A-01)
+  const note = asText(finding && finding.note);
+  for (const hit of note.matchAll(NOTE_ID)) add(noteEntry(note, list, hit[0], hit[1], hit[2], hit.index, manuscript, hit[4]));
   if (found.length === 0) return null;
   const shaped = (entry) => ({ id: entry.id, chapterId: entry.chapterId, label: entry.label, quote: entry.quote, located: entry.located });
   const ref = { kind: 'ledger', ...shaped(found[0]) };
@@ -949,21 +964,65 @@ const ENTRY_WORD = Object.freeze({
 });
 const NOTE_ID = /(\p{L}+\s+)?(?<![\p{L}\p{N}])K\s?(\d{1,4})(?::(\p{L}{1,3}))?(?![\p{L}\p{N}])(?=((?:\s*(?:[/,]|ja|tai|sekä)\s*K\s?\d{1,4}(?::\p{L}{1,3})?)*\s+(?:mukaan|kanssa|perusteella|mukaisesti|vastaisesti|vastainen|nojalla)(?![\p{L}]))?)/giu;
 
+// Abbreviations whose full stop ends no sentence (Ks. K5:n kanssa → Ks. kirjauksen (…) kanssa; the lead's close of
+// the P11 follow-up 1)
+const ABBREVIATION_STOP = /(?<![\p{L}\p{N}])(?:ks|vrt|esim|mm|ns|nk|ts|n|klo)\.\s*$/iu;
+// The text before `offset` ends where a note or a sentence begins; a closing quote or bracket may follow the stop
+// (Anna lähti.” Vertaa K5)
+const opensSentence = (text, offset) => {
+  const head = asText(text).slice(0, offset);
+  return /(?:^|[.!?][”"’»)\]]*\s*)$/u.test(head) && !ABBREVIATION_STOP.test(head);
+};
+// A clause begins there too: after a colon, a semicolon, a dash or an opening bracket or quote. A word with a capital
+// there is the clause's own, as at a sentence's start (Ristiriita: Vertaa K5; (Vertaa K3.): the lead's close of the
+// P11 follow-up 1, verifier's N-1). Only the name test reads this; a word that replaces an id is capitalised only
+// where a sentence begins (opensSentence)
+const opensClause = (text, offset) => opensSentence(text, offset)
+  || /(?:[:;(\[«”"]|\s[-–—])\s*$/u.test(asText(text).slice(0, offset));
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The sent entry a token NOTE_ID matched in a note stands for, or null when the token is not an id of the request.
+ * Only what is written as the request wrote it is an id: a sent id with a capital K (k12 is a word of the text), and
+ * not a token that is part of a name of the manuscript (Huone K1, Talo K2: the verifier of stage P5, note 6). A
+ * token after a word with a capital that is not kirjaus is such a name when the manuscript or a sent entry holds the
+ * two together, or when that word stands inside a sentence; a word that opens the note or a sentence is the
+ * sentence's own (Ristiriidassa K2:n kanssa, Vertaa K5, Kuten K5 kertoo: fix round 1 of the P11 follow-up 1, C-02).
+ * nameEntries and ledgerReference read a note through this, so a token left as words is no source either (A-01).
+ * A word that opens a clause (after a colon, a semicolon, a bracket) is the clause's own as well, and a token that a
+ * postposition of NOTE_ID follows is an id (Pekan K3 mukaan: the entry on Pekka; the lead's close, verifier's N-1).
+ * @param {string} [postposition] NOTE_ID's fourth group: defined when mukaan, kanssa … follows the token
+ * @returns {object|null}
+ */
+function noteEntry(text, list, whole, before, digits, offset, manuscript, postposition) {
+  const entry = list.find(candidate => candidate.key === `K${Number(digits)}`);
+  if (!entry) return null;
+  const token = before ? whole.slice(before.length) : whole;
+  if (!token.startsWith('K')) return null;
+  if (!before || !/^\p{Lu}/u.test(before) || /^kirjau/iu.test(before)) return entry;
+  const pair = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(before.trim())}\\s+K\\s?${Number(digits)}(?![\\p{N}])`, 'u');
+  const written = [asText(manuscript), ...list.map(candidate => `${asText(candidate.quote)}\n${asText(candidate.text)}`)];
+  if (written.some(place => pair.test(place))) return null;
+  if (postposition !== undefined) return entry;
+  return opensClause(text, offset) ? entry : null;
+}
+
 /**
  * A note without the short ids of the request. The ids (K12) exist only inside one request and mean nothing to
  * the author, and a model writes them into HUOMIO all the same ("… ristiriidassa K23:n kanssa"). An id that
  * was sent is replaced by the word kirjaus and the entry's name ("… ristiriidassa kirjauksen (Luku 2 · Tila ·
- * Anna) kanssa"); an id that was not sent is left as the model wrote it.
+ * Anna) kanssa"); an id that was not sent, and a token that is part of a name (noteEntry), are left as written.
  * @param {string} note
  * @param {Array} entries the result of ledgerSources
+ * @param {string} [manuscript] the text the request was about: a name written there (Huone K1) is not an id
  * @returns {string}
  */
-function nameEntries(note, entries) {
+function nameEntries(note, entries, manuscript) {
   const list = Array.isArray(entries) ? entries : [];
   const text = asText(note);
   if (list.length === 0 || !text) return text;
   return text.replace(NOTE_ID, (whole, before, digits, ending, genitive, offset) => {
-    const entry = list.find(candidate => candidate.key === `K${Number(digits)}`);
+    const entry = noteEntry(text, list, whole, before, digits, offset, manuscript, genitive);
     if (!entry) return whole;
     const name = `(${entry.name || entry.label})`;
     // "Kirjauksen K12 mukaan": the word is there already
@@ -972,7 +1031,7 @@ function nameEntries(note, entries) {
     const known = ending ? ENTRY_WORD[ending.toLowerCase().replace(/ä/g, 'a')] : null;
     const form = known || (genitive !== undefined ? ENTRY_WORD.n : ENTRY_WORD['']);
     // The id opened the note or a sentence: so does the word
-    const opens = !before && /(?:^|[.!?]\s*)$/u.test(text.slice(0, offset));
+    const opens = !before && opensSentence(text, offset);
     return `${before || ''}${opens ? form.charAt(0).toUpperCase() + form.slice(1) : form} ${name}`;
   });
 }
@@ -1247,6 +1306,17 @@ function deniesItself(finding) {
 // "… ristiriidassa K23:n kanssa (toistettu havainto).")
 const REPEATS_ITSELF = /(?<![\p{L}])toistettu\s+havainto/iu;
 const repeatsItself = (finding) => REPEATS_ITSELF.test(asText(finding && finding.note));
+// A row that opens by calling itself the same as one before it (the verifier of stage P5, note 7: the next line of a
+// dialogue was a second card `Sama ristiriita: …` against the same entry). Read only when a row before it names the
+// same source
+const SAME_AS_BEFORE = /^\s*sama\s+(?:ristiriita|havainto|asia)(?![\p{L}])|^\s*sama\s+kuin\s+(?:edellä|yllä|edellinen|edellisessä)(?![\p{L}])/iu;
+const sameAsBefore = (finding) => SAME_AS_BEFORE.test(asText(finding && finding.note));
+// Two rows that name the same source under LÄHDE (K3 and K3): a row that calls itself the same as an earlier one
+// against another source says something new and stays
+const sourceKey = (finding) => asText(finding && finding.source).replace(/\s+/g, ' ').trim().toLowerCase();
+const sameSource = (a, b) => sourceKey(a) !== '' && sourceKey(a) === sourceKey(b);
+// The paragraph a position of a text is in: a run of line breaks ends one (a blank line between them or not)
+const paragraphAt = (text, position) => (asText(text).slice(0, Math.max(0, position)).match(/\n\s*/g) || []).length;
 
 // ---------------------------------------------------------------------------
 // The second look of the quick continuity run (fix round 2 of stage P5, A-01 and A-02)
@@ -1612,6 +1682,8 @@ function runReview(params) {
     const judged = judgeBatch(answer, parsed);
     if (judged.status === 'stopped') return 'stopped';
     if (judged.status === 'failed') {
+      // An answer that came but was not in the asked format: its usage row says so (the P11 follow-up)
+      if (judged.reason === 'unparsed') tellUnusable(params.markUnusable, answer, 'unreadable');
       const extra = judged.reason === 'unparsed' ? { answer: asText(answer.text).slice(0, REVIEW.ANSWER_SAMPLE_CHARS) } : {};
       // The slower run is known to end this way on a chapter without contradictions (model trial P0, 5.3): it
       // says so, and does not send the author to raise a limit
@@ -1625,7 +1697,11 @@ function runReview(params) {
     if (judged.status === 'truncated') {
       // The last finding of a cut answer was cut mid-way
       if (findings.length > 0 && !findings[findings.length - 1].complete) findings = findings.slice(0, -1);
-      fail(judged.reason, judged.message);
+      // An answer that was cut only after it had listed as many rows as the prompt asks for gave what was asked: the
+      // part was read, and the rows past that number are not shown anyway (the verifier of stage P5: a clean
+      // chapter's quick run listed at least 25 rows of the twelve asked, ran to its limit and read as cut). The usage
+      // row still says that the answer was cut (aiClient answerIssue)
+      if (findings.length < askedOf(check)) fail(judged.reason, judged.message);
     }
 
     let repeats = 0;
@@ -1633,13 +1709,33 @@ function runReview(params) {
       // A row that says of itself that nothing is wrong is not a finding. It is counted, and kept for the run's
       // line: the author can read what the model listed and talked itself out of
       const kept = [];
+      // The paragraph of the working text a row's passage is in, or null when it is not found in this part
+      const placeOf = (finding) => {
+        const hit = anchorQuote(plan.view.text, finding.quote, { from: batch.from, to: batch.to }, deps);
+        return hit ? paragraphAt(plan.view.text, hit.from) : null;
+      };
+      // `Sama ristiriita: …` repeats a row before it against the same source only next to that row's passage (the
+      // next line of a dialogue, the verifier of stage P5, note 7). The same contradiction in a distant place of the
+      // chapter is a card of its own (fix round 1 of the P11 follow-up 1, review C-05). A passage that is nowhere
+      // in the text has no place of its own: as a card it would only say that it is the same as another
+      const repeatsBefore = (finding) => {
+        if (!sameAsBefore(finding)) return false;
+        const earlier = kept.filter(other => sameSource(other, finding));
+        if (earlier.length === 0) return false;
+        const here = placeOf(finding);
+        if (here === null) return true;
+        return earlier.some((other) => {
+          const there = placeOf(other);
+          return there !== null && Math.abs(there - here) <= 1;
+        });
+      };
       for (const finding of findings) {
         if (deniesItself(finding)) {
           result.denied += 1;
           if (result.deniedRows.length < REVIEW.DENIED_SHOWN) {
-            result.deniedRows.push({ quote: finding.quote, note: nameEntries(finding.note, ledger) });
+            result.deniedRows.push({ quote: finding.quote, note: nameEntries(finding.note, ledger, plan.view.text) });
           }
-        } else if (repeatsItself(finding)) {
+        } else if (repeatsItself(finding) || repeatsBefore(finding)) {
           // Nor is a row that says it only repeats another one
           repeats += 1;
         } else {
@@ -1663,6 +1759,12 @@ function runReview(params) {
       }
       anchored.unlocated = kept.filter(draft => !draft.located).length;
       anchored.drafts = kept;
+    }
+    // No more cards from one answer than its prompt asks for (review A-13 of stage P5: fourteen cards from a prompt
+    // that says twelve): the first ones, in the answer's order, after the filters and the second look
+    if (anchored.drafts.length > askedOf(check)) {
+      anchored.drafts = anchored.drafts.slice(0, askedOf(check));
+      anchored.unlocated = anchored.drafts.filter(draft => !draft.located).length;
     }
     anchored.drafts.forEach((draft, rank) => {
       // A suggestion nobody asked for is not shown as one

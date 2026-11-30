@@ -8,7 +8,10 @@
 // statistics, warnings and timeline stay.
 const fs = require('fs');
 const path = require('path');
-const { nameFindings } = require('../../src/services/validation/consistencyRules');
+const { nameVariationHits } = require('../../src/services/validation/consistencyRules');
+// The variations of the book through the check's own reading of each chapter (nameFindings, the old list over the
+// book, had no caller and went in the P11 follow-up 1)
+const variationsOf = (project) => project.structure.flatMap(chapter => nameVariationHits(project, chapter.content, chapter.id));
 
 const root = path.join(__dirname, '..', '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -38,7 +41,7 @@ describe('the naming rule knows a character by its first name and inflected form
   });
 
   test('the first name, an alias and inflected forms are not spelling variations', () => {
-    expect(nameFindings(sample())).toEqual([]);
+    expect(variationsOf(sample())).toEqual([]);
   });
 
   test('a different spelling in the middle of a sentence is still listed; another name is not', () => {
@@ -46,13 +49,13 @@ describe('the naming rule knows a character by its first name and inflected form
     project.characters = [{ id: 'c1', name: 'Maria' }];
     project.codex = [];
     project.structure[0].content = 'Illalla Maria tuli kotiin. Marketta ei ollut paikalla, mutta sitten Marja soitti.';
-    expect(nameFindings(project)).toEqual([]);
+    expect(variationsOf(project)).toEqual([]);
 
     project.characters = [{ id: 'c1', name: 'Katariina' }];
     project.structure[0] = { ...project.structure[0], content: 'Illalla Katariina tuli kotiin. Marketta ei ollut paikalla, mutta sitten Katarina soitti.' };
-    const errors = nameFindings(project);
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toMatchObject({ type: 'name_variation', characterName: 'Katariina', variations: ['Katariina', 'Katarina'] });
+    const hits = variationsOf(project);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ name: 'Katariina', variant: 'Katarina', text: 'Katarina' });
   });
 });
 
@@ -119,7 +122,7 @@ describe('the old consistency path is gone (stage P5)', () => {
     expect(new window.PlotThreadTracker({ plotThreads: [] }).detectThreads).toBeUndefined();
     expect(app).not.toMatch(/detectPlotThreads|detectThreads\(|setDetectingThreads/);
     // The run's result becomes proposals; a thread is added only by the author's Vahvista
-    expect(app).toContain('setThreadProposals({ items: fresh.proposals');
+    expect(app).toContain('setThreadProposals({ items: waiting.items, model, leftOut: result.leftOut })');
     expect(app).not.toMatch(/plotThreads:\s*result\./);
     const pass = read('src/services/ai/threadPass.js');
     expect(pass).not.toMatch(/claudeAPI|callAIWithMode|JSON\.parse/);

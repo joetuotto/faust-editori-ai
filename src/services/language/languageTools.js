@@ -19,6 +19,7 @@ const { maskSpans, unmaskSpans, placeholderInstruction } = require('../ai/maskSp
 const { wordDiff, changeRatio } = require('../../editor/wordDiff.js');
 const { trimToSentence, splitSentences } = require('../../editor/sentences.js');
 const { TODO_PATTERN_SOURCE } = require('../../editor/textTools.js');
+const { updateChapter } = require('../project/chapterTimes.js');
 
 /** The text functions Kielenhuolto and Miksi? work with, as one object (proofreadPass.js `deps`). */
 const TEXT_DEPS = Object.freeze({ splitBlocks, batchParagraphs, maskSpans, unmaskSpans, placeholderInstruction, wordDiff, changeRatio, trimToSentence, splitSentences });
@@ -291,7 +292,23 @@ function voikkoChange(finding, suggestion) {
   };
 }
 
+/**
+ * `Ne ovat luetteloita` of the dash-line question: the chapter remembers how many such lines its author has said are
+ * lists, so the question is asked again only when there are more. Through the tree helper, so that a chapter under
+ * another chapter keeps its answer too (review C-08 of stages P1–P2: a top-level map lost it).
+ * @param {object} project
+ * @param {string} chapterId
+ * @param {number} count the chapter's dash lines now
+ * @returns {object} the project with the answer stored
+ */
+function confirmDashLines(project, chapterId, count) {
+  const given = project && typeof project === 'object' ? project : {};
+  const lines = Number.isFinite(count) && count > 0 ? Math.round(count) : 0;
+  return { ...given, structure: updateChapter(given.structure || [], chapterId, chapter => ({ ...chapter, dashLinesConfirmed: lines })) };
+}
+
 module.exports = {
+  confirmDashLines,
   TEXT_DEPS,
   TYPOGRAPHY_META,
   VOIKKO_META,

@@ -781,7 +781,8 @@ describe('the wiring of the two analyses (stage P3)', () => {
     expect(APP).toContain('const sigilHeld = () => ({ busy: analysisBusy, generating: isGenerating, checkRunning: reviewRef.current.isRunning() });');
     expect(APP).toContain('const held = { tooShort, ...sigilHeld() };');
     // The two older tiles get their reason by the same rule
-    expect(APP).toMatch(/tooltip: sigilTip\('summary', 'Tee tiivistelmä: tekoäly lukee koko luvun ja ehdottaa sille tiivistelmää\.[^']*', held\),/);
+    // The P11 follow-up 1: the tooltip's words are summaryTip's (two sentences, menu spec B.8)
+    expect(APP).toContain('tooltip: summaryTip(held),');
     // Magnum Opus writes a step of the outline (stage P8): its busy tile says so in the words of chapterReview.js
     expect(APP).toMatch(/tooltip: isGenerating\s*\? sigilTip\('write', MAGNUM_OPUS_TIP, \{ busy: 'write' \}\)\s*: sigilTip\('write', MAGNUM_OPUS_TIP, held\),/);
     expect(sigilTip('write', 'kuvaus', { busy: 'write' })).toBe('Magnum Opus on käynnissä: tekoäly kirjoittaa rungon askelta…');
@@ -1118,5 +1119,43 @@ describe('describeBook and bookReport: a run over the whole book in words (stage
     expect(bookReport(done({ outcome: 'failed', found: 0, rows: [row('c1', 1, 'Avain', 'failed', 0, 'Tekoäly pois -asetus on päällä.')] })).text).toBe('Tekoäly pois -asetus on päällä.');
     expect(bookReport({ outcome: 'dropped' })).toEqual({ show: 'none' });
     expect(bookReport(null)).toEqual({ show: 'none' });
+  });
+});
+
+// The P11 follow-up 1 (backlog of A3 in the contract)
+describe('the P11 follow-up 1', () => {
+  const { summaryTip, openFindingCount, chapterBadge: badgeOf, describeSet: setLines } = require('../../src/services/review/chapterReview');
+  test('Tee tiivistelmä\'s tooltip is two sentences, tekoäly the subject, and says why the tile waits like the others', () => {
+    const tip = summaryTip({});
+    expect(tip).toBe('Tee tiivistelmä: tekoäly lukee koko luvun ja ehdottaa sille tiivistelmää. Ehdotus tulee luvun tiivistelmäksi vasta, kun otat sen käyttöön, eikä luvun teksti muutu.');
+    expect(tip.split(/(?<=\.)\s+/)).toHaveLength(2);
+    expect(summaryTip({ busy: 'analyze' })).toBe('Tee tiivistelmä: Analysoi luku on vielä käynnissä.');
+    expect(summaryTip({ tooShort: true })).toBe('Tee tiivistelmä: kirjoita ensin vähintään 50 merkkiä tekstiä.');
+  });
+
+  test('the count under the title and on the card leaves out Lukupalaute\'s Toimii (the lead\'s ruling on A-08 of P3)', () => {
+    const finding = (id, extra = {}) => ({ id, checkId: 'reading-feedback', kind: 'model', status: 'open', ...extra });
+    const chapter = {
+      reviewRead: { 'reading-feedback': '2026-11-30T10:00:00.000Z' },
+      findings: [
+        finding('a', { data: { severity: 'works' } }), finding('b', { data: { severity: 'works' } }),
+        finding('c', { data: { severity: 'medium' } }), finding('d', { data: { severity: 'low' } }),
+        finding('e', { checkId: 'quick', data: {} }), finding('f', { data: { severity: 'high' }, status: 'done' })
+      ]
+    };
+    expect(openFindingCount(chapter)).toBe(3);
+    expect(badgeOf(chapter)).toMatchObject({ kind: 'findings', count: 3, text: '3 havaintoa' });
+    // Only praise: read, nothing to change
+    expect(badgeOf({ ...chapter, findings: chapter.findings.slice(0, 2) })).toMatchObject({ count: 0, text: 'Ei havaintoja' });
+  });
+
+  test('a set row cut by Tekoäly pois reads cut, a stop by the author reads pysäytettiin', () => {
+    const rows = [{ label: 'Täytesanat', outcome: 'stopped', found: 0, cutBy: 'ai_off' }, { label: 'Kliseet', outcome: 'skipped', found: 0 }];
+    expect(setLines({ label: 'Analysoi luku', outcome: 'stopped', found: 0, rows })).toEqual({
+      kind: 'warn', title: 'Analysoi luku keskeytyi. Havaintoja voi puuttua.',
+      lines: ['Täytesanat: keskeytyi. Tekoäly pois -asetus on päällä.', 'Kliseet: ei ajettu']
+    });
+    expect(setLines({ label: 'Analysoi luku', outcome: 'stopped', found: 0, rows: [{ label: 'Täytesanat', outcome: 'stopped', found: 0 }] }))
+      .toMatchObject({ title: 'Analysoi luku pysäytettiin. Havaintoja voi puuttua.', lines: ['Täytesanat: pysäytettiin'] });
   });
 });

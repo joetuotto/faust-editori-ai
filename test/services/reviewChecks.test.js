@@ -145,7 +145,8 @@ describe('Pika-arvio and the set of Analysoi luku', () => {
     expect(byId('quick')).toMatchObject({ wholeChapter: true, thinking: 'off', maxPerBatch: 3, maxFindings: 5 });
     // No other built-in check carries these limits; Jatkuvuus alone is sent without reasoning too (stage P5)
     for (const check of BUILTIN_CHECKS.filter(entry => entry.id !== 'quick')) {
-      if (check.id === 'continuity') expect(check.thinking).toBe('off');
+      // Jatkuvuus (P5) and Lukupalaute (the P11 follow-up 1's measurement) go without reasoning; the others reason
+      if (check.id === 'continuity' || check.id === 'reading-feedback') expect(check.thinking).toBe('off');
       else expect(check).not.toHaveProperty('thinking');
       expect(check).not.toHaveProperty('maxPerBatch');
       expect(check).not.toHaveProperty('maxFindings');

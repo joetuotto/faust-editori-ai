@@ -9,8 +9,9 @@
  * focus go through window.FaustUI.layerStack and window.FaustUI.holdLayer (useLayer below).
  *
  * Saving hands onSave only the form's own fields (W22): the chapter's text, versions and word
- * count are never part of the payload, and synopsisManual is computed by the parent
- * (handleChapterSheetSave), which alone sees synopsisAI.
+ * count are never part of the payload. The summary goes as the field `synopsis`; the parent
+ * (handleChapterSheetSave) makes it the author's own summary through withOwnSummary
+ * (src/services/project/chapterSummary.js), which also sets its source and its time.
  */
 
 (function(window) {

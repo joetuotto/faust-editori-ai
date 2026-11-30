@@ -250,7 +250,7 @@ describe('the wiring of app.js', () => {
   };
 
   test('the one project setter writes the times after the marks have followed', () => {
-    expect(app).toContain("import { stampEdits, summaryState, flatChapters, findChapter, updateChapter } from './src/services/project/chapterTimes.js';");
+    expect(app).toContain("import { stampEdits, summaryState, flatChapters, outlineNumbers, findChapter, updateChapter } from './src/services/project/chapterTimes.js';");
     expect(app).toMatch(/const setProject = useRef\(\(update, edit\) => setProjectState\(prev =>\s*stampEdits\(prev, followEdits\(prev, typeof update === 'function' \? update\(prev\) : update, edit\), edit\)\)\)\.current;/);
     expect(app.match(/setProjectState\(/g)).toHaveLength(1);
   });

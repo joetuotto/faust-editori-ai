@@ -923,12 +923,12 @@ describe('run records', () => {
 
     expect([deniedLine(0), deniedLine(undefined), deniedLine(1), deniedLine(6)]).toEqual([
       '', '',
-      'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.',
-      'Malli listasi 6 kohtaa ja totesi niistä itse, ettei ristiriitaa ole. Niitä ei näytetä havaintoina.'
+      'Malli listasi 1 kohdan, jota se ei lopulta pitänyt ristiriitana. Sitä ei näytetä havaintona.',
+      'Malli listasi 6 kohtaa, joita se ei lopulta pitänyt ristiriitoina. Niitä ei näytetä havaintoina.'
     ]);
     expect(describe1({ found: 0, denied: 2, basis: 'no-entries' }).lines).toEqual([
       'Tarkistettu 16.11.2026 klo 19.02. Ei havaintoja.',
-      'Malli listasi 2 kohtaa ja totesi niistä itse, ettei ristiriitaa ole. Niitä ei näytetä havaintoina.',
+      'Malli listasi 2 kohtaa, joita se ei lopulta pitänyt ristiriitoina. Niitä ei näytetä havaintoina.',
       'Aiemmissa luvuissa ei ole vahvistettuja Jatkuvuuskirjan kirjauksia, joten lukua verrattiin vain Tarinakansioon ja aiempien lukujen tiivistelmiin.'
     ]);
     // The folder is named as the project calls it; the other reason has its own sentence

@@ -269,15 +269,16 @@ export function ContextRow(props) {
           onChange: (ev) => toggle(item.key, ev.target.checked)
         }),
         rowWords(item.label, count(item.chars, 'merkki'), true))),
-      part.id === 'summaries' && skipped.length > 0 && e('div', { className: 'faust-field__hint' },
+      part.id === 'summaries' && skipped.length > 0 && e('div', { className: 'faust-field__hint faust-context-row__note' },
         `Ei tekoälylle merkityt luvut jätettiin pois: ${skipped.join(', ')}.`),
       // A summary that is older than its chapter's text carries the word after its label (the builder writes it):
-      // the line under the row says what the word means
+      // the line under the row says what the word means. The lines under a row start where its label starts, not
+      // under its box (faust-context-row__note; review A-10 of stages P1–P2)
       ((Array.isArray(part.staleChapters) && part.staleChapters.length > 0) || part.stale === true) && !off &&
-        e('div', { className: 'faust-field__hint' }, MESSAGES.staleSummary),
+        e('div', { className: 'faust-field__hint faust-context-row__note' }, MESSAGES.staleSummary),
       // The confirmed entries of the earlier chapters did not all fit: how many were left out, and which are in
       part.id === 'ledger' && part.leftOut > 0 && !off &&
-        e('div', { className: 'faust-field__hint' }, MESSAGES.ledgerLeftOut(part.leftOut))
+        e('div', { className: 'faust-field__hint faust-context-row__note' }, MESSAGES.ledgerLeftOut(part.leftOut))
     );
   };
 

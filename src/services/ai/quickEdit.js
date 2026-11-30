@@ -1904,6 +1904,9 @@ function createQuickEdit(deps) {
           const later = answerRefusal(chapterId);
           if (later) {
             release();
+            // The answer came and was dropped: its usage row says why, not `valmis` (the P11 follow-up 1, P11 review A-04)
+            const why = later.code === 'noAI' ? 'marked_protected' : later.code === 'ai-off' ? 'ai_off' : null;
+            if (why && typeof ai.markUnusable === 'function') ai.markUnusable(result, why);
             return no(later.code, later.message);
           }
           const range = editor.getRange(captured.rangeId);

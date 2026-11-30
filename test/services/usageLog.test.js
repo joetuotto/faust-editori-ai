@@ -899,7 +899,9 @@ describe('reasons in words and the newest requests (P10 follow-up)', () => {
       'no_key', 'auth', 'no_model', 'model_not_found', 'ai_off', 'protected', 'busy', 'invalid_request', 'duplicate_id', 'no_bridge',
       'unreachable', 'timeout', 'stream_error', 'too_long', 'system_rejected', 'bad_request', 'rate_limit', 'overloaded', 'unknown',
       'round_cap',
-      'error', 'cancelled', 'refusal', 'reasoning_exhausted', 'max_tokens', 'stop_reason', 'empty', 'missing_tag', 'prompt_truncated'
+      'error', 'cancelled', 'refusal', 'reasoning_exhausted', 'max_tokens', 'stop_reason', 'empty', 'missing_tag', 'prompt_truncated',
+      // Why a feature could not use an answer (the P11 follow-up 1, answerIssueRow)
+      'unreadable', 'marked_protected'
     ];
     for (const code of codes) {
       const label = reasonLabel(code);

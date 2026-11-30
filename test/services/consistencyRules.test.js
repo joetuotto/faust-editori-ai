@@ -9,9 +9,7 @@ const rules = require('../../src/services/validation/consistencyRules');
 const {
   readable,
   differsByDoubledLetter,
-  nameFindings,
-  nameVariationHits,
-  planNameFix
+  nameVariationHits
 } = rules;
 const { stripTodos } = require('../../src/services/ai/contextBuilder');
 
@@ -23,11 +21,18 @@ const book = (characters, texts, more = {}) => ({
   structure: chapters(...texts),
   ...more
 });
-const spellings = (project) => nameFindings(project).map(finding => finding.variations.join(', '));
-const at = (project, occurrence) => {
-  const chapter = project.structure.find(item => item.id === occurrence.chapterId);
-  return chapter.content.slice(occurrence.position, occurrence.position + occurrence.length);
-};
+// The variations the book has, through the check's own reading of every chapter (nameVariationHits; nameFindings,
+// the old list over the book, had no caller and went in the P11 follow-up 1): 'Katariina, Katarina' for each name
+const hitsOf = (project) => (project.structure || []).filter(Boolean)
+  .flatMap(chapter => nameVariationHits(project, chapter.content || '', chapter.id).map(hit => ({ ...hit, chapterId: chapter.id })));
+function spellings(project) {
+  const byName = new Map();
+  for (const hit of hitsOf(project)) {
+    if (!byName.has(hit.name)) byName.set(hit.name, []);
+    if (!byName.get(hit.name).includes(hit.variant)) byName.get(hit.name).push(hit.variant);
+  }
+  return Array.from(byName, ([name, variants]) => [name, ...variants].join(', '));
+}
 
 describe('the text a rule reads: notes out, places in the real text', () => {
   test('the read text is stripTodos of the chapter, and a range of it maps back to the real text', () => {
@@ -88,29 +93,17 @@ describe('name variations', () => {
       'Illalla Katariina tuli kotiin. Ovella seisoi Katarina, joka ei sanonut mitään.',
       'Aamulla he hakivat Katarinan laukun ja veivät sen Katariinan huoneeseen.'
     ]);
-    const findings = nameFindings(project);
-    expect(findings).toHaveLength(1);
-    expect(findings[0]).toMatchObject({
-      id: 'name-c1',
-      type: 'name_variation',
-      severity: 'medium',
-      category: 'naming',
-      characterId: 'c1',
-      characterName: 'Katariina',
-      variations: ['Katariina', 'Katarina'],
-      autoFixable: true
-    });
-    expect(findings[0].occurrences).toHaveLength(1);
-    expect(findings[0].occurrences[0]).toMatchObject({ chapterId: 'ch1', chapterTitle: 'Eka', content: 'Katarina' });
-    expect(at(project, findings[0].occurrences[0])).toBe('Katarina');
+    expect(spellings(project)).toEqual(['Katariina, Katarina']);
+    const [first] = nameVariationHits(project, project.structure[0].content, 'ch1');
+    expect(first).toMatchObject({ name: 'Katariina', variant: 'Katarina', text: 'Katarina' });
+    expect(project.structure[0].content.slice(first.from, first.to)).toBe('Katarina');
+    // The inflected place of the other chapter is a place of the same variation
+    expect(nameVariationHits(project, project.structure[1].content, 'ch2').map(hit => hit.text)).toEqual(['Katarinan']);
   });
 
-  test('true positive: Aino / Ainno, and a surname gets its own finding', () => {
+  test('true positive: Aino / Ainno, and a surname is compared on its own', () => {
     expect(spellings(book(['Aino'], ['Illalla Aino tuli kotiin, ja ovella seisoi Ainno.']))).toEqual(['Aino, Ainno']);
-
-    const findings = nameFindings(book(['Aino Lehto'], ['Illalla rouva Lehtto soitti, ja sitten Aino vastasi.']));
-    expect(findings).toHaveLength(1);
-    expect(findings[0]).toMatchObject({ id: 'name-c1-1', characterName: 'Lehto', variations: ['Lehto', 'Lehtto'] });
+    expect(spellings(book(['Aino Lehto'], ['Illalla rouva Lehtto soitti, ja sitten Aino vastasi.']))).toEqual(['Lehto, Lehtto']);
   });
 
   test('inflected forms of one name are one name: Aino, Ainon, Ainolle, Ainoa', () => {
@@ -167,137 +160,28 @@ describe('name variations', () => {
     expect(spellings(book(['Katariina'], ['Illalla Katariina tuli kotiin. [TODO: onko nimi Katarina vai Katariina]']))).toEqual([]);
 
     const project = book(['Katariina'], ['Illalla Katariina tuli kotiin. [TODO: tarkista, onko Katarina oikein] Ovella seisoi Katarina.']);
-    const [finding] = nameFindings(project);
-    expect(finding.variations).toEqual(['Katariina', 'Katarina']);
-    expect(finding.occurrences[0].position).toBe(project.structure[0].content.lastIndexOf('Katarina'));
-    expect(at(project, finding.occurrences[0])).toBe('Katarina');
+    expect(spellings(project)).toEqual(['Katariina, Katarina']);
+    const hits = nameVariationHits(project, project.structure[0].content, 'ch1');
+    expect(hits.map(hit => hit.from)).toEqual([project.structure[0].content.lastIndexOf('Katarina')]);
   });
 
-  test('a variation is listed once, and two characters of one family give one finding', () => {
-    const findings = nameFindings(book(['Aino Lehto', 'Eero Lehto'], ['Illalla rouva Lehtto soitti, ja sitten herra Lehtto vastasi.']));
-    expect(findings).toHaveLength(1);
-    expect(findings[0].variations).toEqual(['Lehto', 'Lehtto']);
+  test('a variation is listed once, and two characters of one family give one', () => {
+    expect(spellings(book(['Aino Lehto', 'Eero Lehto'], ['Illalla rouva Lehtto soitti, ja sitten herra Lehtto vastasi.']))).toEqual(['Lehto, Lehtto']);
   });
 
   test('a project without characters, names or text gives nothing', () => {
-    expect(nameFindings({})).toEqual([]);
-    expect(nameFindings({ characters: [{ id: 'c1', name: 'Li' }, { id: 'c2' }, null], structure: chapters('Illalla Lii tuli.') })).toEqual([]);
-    expect(nameFindings({ characters: [{ id: 'c1', name: 'Aino' }], structure: [null, { id: 'x' }] })).toEqual([]);
+    expect(spellings({ structure: [] })).toEqual([]);
+    expect(nameVariationHits({}, 'Illalla Lii tuli.')).toEqual([]);
+    expect(spellings({ characters: [{ id: 'c1', name: 'Li' }, { id: 'c2' }, null], structure: chapters('Illalla Lii tuli.') })).toEqual([]);
+    expect(spellings({ characters: [{ id: 'c1', name: 'Aino' }], structure: [null, { id: 'x' }] })).toEqual([]);
+  });
+
+  test('the old list over the book and its auto-fix plan are gone (no caller after stage P5)', () => {
+    expect(rules.nameFindings).toBeUndefined();
+    expect(rules.planNameFix).toBeUndefined();
   });
 });
 
-describe('the auto-fix of a name variation', () => {
-  const finding = (keep, ...variants) => ({ type: 'name_variation', characterName: keep, variations: [keep, ...variants], autoFixable: true });
-
-  test('only the stem is replaced and the ending stays: Katarina → Katariina, Katarinan → Katariinan', () => {
-    // The second chapter had its two places at the start of a sentence (KATARINA! huusi joku. Katarina ei
-    // vastannut.). The review of F2 changed the rule: such a place makes the plan unsafe (cases below), so
-    // the fixture has them in the middle of a sentence now.
-    const project = book(['Katariina'], [
-      'Illalla Katariina tuli. Sitten Katarina söi. Hän otti Katarinan lautasen ja Katariinan lasin.',
-      'Joku huusi, että KATARINA! Silloin Katarina ei vastannut.'
-    ]);
-    const plan = planNameFix(project, finding('Katariina', 'Katarina'));
-    expect(plan.safe).toBe(true);
-    expect(plan.count).toBe(4);
-    expect(plan.chapters.map(chapter => chapter.content)).toEqual([
-      'Illalla Katariina tuli. Sitten Katariina söi. Hän otti Katariinan lautasen ja Katariinan lasin.',
-      'Joku huusi, että KATARIINA! Silloin Katariina ei vastannut.'
-    ]);
-    expect(plan.chapters[0].changes).toEqual([
-      { from: 31, to: 39, insert: 'Katariina' },
-      { from: 54, to: 63, insert: 'Katariinan' }
-    ]);
-    // The project is not touched
-    expect(project.structure[0].content).toContain('Sitten Katarina söi');
-  });
-
-  test('word boundaries know ä and ö: Väinnö and Väinnön', () => {
-    const project = book(['Väinö'], ['Illalla Väinö tuli kotiin. Sitten Väinnö söi, ja Väinnön kissa nukkui Väinön sylissä.']);
-    const plan = planNameFix(project, finding('Väinö', 'Väinnö'));
-    expect(plan.safe).toBe(true);
-    expect(plan.chapters[0].content).toBe('Illalla Väinö tuli kotiin. Sitten Väinö söi, ja Väinön kissa nukkui Väinön sylissä.');
-  });
-
-  test('an ending the manuscript never writes with the kept spelling makes the plan unsafe', () => {
-    // Peka for Pekka: "Pekan" is the right form of both, and "Pekkan" is written nowhere
-    const gradation = book(['Pekka'], ['Illalla Pekka tuli kotiin. Sitten Peka söi, ja Pekan kissa nukkui.']);
-    expect(planNameFix(gradation, finding('Pekka', 'Peka'))).toMatchObject({ safe: false, count: 0, chapters: [] });
-    expect(nameFindings(gradation)).toMatchObject([{ variations: ['Pekka', 'Peka'], autoFixable: false }]);
-
-    // Another word that only starts like the variation
-    const other = book(['Anna'], ['Illalla Anna tuli kotiin. Sitten Ana söi, ja Anastasia nukkui.']);
-    expect(planNameFix(other, finding('Anna', 'Ana')).safe).toBe(false);
-  });
-
-  // Review of F2. The variation's letters can be an ordinary word, and at the start of a sentence a
-  // capital says nothing (the name rule's own test). The plan replaced such words: "Oli pimeää." became
-  // "Olli pimeää." and "Olin väsynyt" became "Ollin väsynyt", because Ollin is written elsewhere.
-  describe('a variation that is also a word', () => {
-    const unsafe = { safe: false, count: 0, chapters: [] };
-    const fixtures = [
-      ['Olli', 'Oli', 'Oli pimeää. Illalla kun Oli tuli kotiin, Ollin takki oli märkä. Olin väsynyt, hän sanoi.'],
-      ['Tuuli', 'Tuli', 'Tuli räiskyi takassa. Illalla kun Tuli tuli kotiin, Tuulin takki oli märkä.'],
-      ['Lassi', 'Lasi', 'Lasi putosi lattialle. Lasin sirpaleet kiilsivät. Illalla kun Lasi tuli kotiin, Lassin takki oli märkä.'],
-      ['Hanna', 'Hana', 'Asemalla soitti Hana, joka oli myöhässä. Keittiössä oli hiljaista. Hana vuoti taas. Illalla Hanna nukkui.'],
-      ['Riitta', 'Riita', 'Riita alkoi pienestä. Illalla kun Riita tuli kotiin, Riitta nukkui.']
-    ];
-
-    test.each(fixtures)('%s / %s: the finding stands, the plan is unsafe and nothing would change', (keep, variant, text) => {
-      const project = book([keep], [text]);
-      // One mistyped name in the middle of a sentence is enough for the finding
-      expect(nameFindings(project)).toMatchObject([{ characterName: keep, variations: [keep, variant], autoFixable: false }]);
-      expect(planNameFix(project, finding(keep, variant))).toMatchObject(unsafe);
-      expect(project.structure[0].content).toBe(text);
-    });
-
-    test('a place at the start of a sentence or a line, after a colon, a dash or a quotation mark is not trusted', () => {
-      const safeText = 'Illalla Katariina tuli. Sitten Katarina söi, ja Katarinan kissa nukkui Katariinan sylissä.';
-      expect(planNameFix(book(['Katariina'], [safeText]), finding('Katariina', 'Katarina'))).toMatchObject({ safe: true, count: 2 });
-      for (const more of [
-        ' Katarina nukkui.',                 // the start of a sentence
-        '\nKatarina nukkui.',                // the start of a line
-        '\n# Katarina',                      // a heading
-        ' Hän kysyi: Katarina?',             // after a colon
-        '\n– Katarina tuli, hän sanoi.',     // a line of speech
-        ' Hän sanoi ”Katarina” kahdesti.',   // inside quotation marks
-        ' Ovessa luki KATARINA. KATARINAN nimi oli kaiverrettu siihen.'
-      ]) {
-        const project = book(['Katariina'], [safeText + more]);
-        expect(planNameFix(project, finding('Katariina', 'Katarina'))).toMatchObject(unsafe);
-        expect(nameFindings(project)).toMatchObject([{ variations: ['Katariina', 'Katarina'], autoFixable: false }]);
-      }
-    });
-  });
-
-  test('a known name that starts like the variation is left alone', () => {
-    const project = book(['Anna', 'Anastasia'], ['Illalla Anna tuli kotiin. Sitten Ana söi, ja Anastasia nukkui.']);
-    const plan = planNameFix(project, finding('Anna', 'Ana'));
-    expect(plan.safe).toBe(true);
-    expect(plan.chapters[0].content).toBe('Illalla Anna tuli kotiin. Sitten Anna söi, ja Anastasia nukkui.');
-  });
-
-  test('a note is not changed, and the name is read as text, not as a pattern', () => {
-    const project = book(['Katariina'], ['Illalla Katariina tuli. [TODO: Katarina vai Katariina?] Sitten Katarina söi.']);
-    const plan = planNameFix(project, finding('Katariina', 'Katarina'));
-    expect(plan.chapters[0].content).toBe('Illalla Katariina tuli. [TODO: Katarina vai Katariina?] Sitten Katariina söi.');
-    expect(plan.count).toBe(1);
-
-    const odd = book(['Aino'], ['Illalla Aino tuli, ja Ainxo ja Ain.o söivät.']);
-    const dotted = planNameFix(odd, finding('Aino', 'Ain.o'));
-    expect(dotted.safe).toBe(true);
-    expect(dotted.chapters[0].content).toBe('Illalla Aino tuli, ja Ainxo ja Aino söivät.');
-    expect(() => planNameFix(odd, finding('Aino', 'Ain(o', '[Aino', 'A*'))).not.toThrow();
-  });
-
-  test('nothing to fix, or no spelling to keep, is not a safe plan', () => {
-    const project = book(['Aino'], ['Illalla Aino tuli kotiin.']);
-    expect(planNameFix(project, finding('Aino', 'Ainno')).safe).toBe(false);
-    expect(planNameFix(project, finding('Aino')).safe).toBe(false);
-    expect(planNameFix(project, {}).safe).toBe(false);
-    expect(planNameFix(project, null).safe).toBe(false);
-  });
-});
 describe('Nimen kirjoitusasu: the places of one text (the check of Tarkistus, stage P5)', () => {
   const texts = (hits) => hits.map(hit => hit.text);
 
@@ -400,7 +284,7 @@ describe('Nimen kirjoitusasu: the places of one text (the check of Tarkistus, st
   });
 
   test('the module holds the naming rule only: the model step\'s sentences, the timeline and the location rule are gone', () => {
-    expect(Object.keys(rules).sort()).toEqual(['differsByDoubledLetter', 'nameFindings', 'nameVariationHits', 'planNameFix', 'readable']);
+    expect(Object.keys(rules).sort()).toEqual(['differsByDoubledLetter', 'nameVariationHits', 'readable']);
   });
 });
 

@@ -105,6 +105,11 @@ const TEXT = Object.freeze({
   noCompare: 'vertailukohtaa ei löytynyt taustatiedoista',
   // A continuity finding that rests on an entry of Jatkuvuuskirja
   showEarlier: 'Näytä kohta aiemmassa luvussa',
+  // The way back from the earlier chapter to the card (review A-14 of stage P5)
+  fromFinding: (title) => (String(title || '').trim()
+    ? `Tekstissä on valittuna kohta, johon luvun ”${String(title).trim()}” havainto viittaa.`
+    : 'Tekstissä on valittuna kohta, johon toisen luvun havainto viittaa.'),
+  backToFinding: 'Näytä havainto',
   entryGone: 'kirjausta ei enää ole',
   entryGoneTitle: 'Kirjaus, johon havainto nojaa, on poistunut Jatkuvuuskirjasta. Lainaus on tallennettu havainnon mukana.',
   runningThorough: 'Tarkistetaan perusteellisesti…',
@@ -183,6 +188,15 @@ const wordsOn = (project) => (project && Array.isArray(project.avoidWords)
   ? project.avoidWords.filter(word => String(word || '').trim() !== '').length
   : 0);
 
+// A setting's name with a hyphen stays whole on its line: a narrow tab broke it as `Tekoäly pois -` / `asetus` (the
+// lead's close of the P11 follow-up 1, app review A-04). The text itself is unchanged
+const WHOLE_TERM = /(Tekoäly pois -asetus)/;
+function keepTerms(line) {
+  const text = String(line);
+  if (!WHOLE_TERM.test(text)) return text;
+  return text.split(WHOLE_TERM).map((part, at) => (at % 2 === 1 ? e('span', { key: at, style: { whiteSpace: 'nowrap' } }, part) : part));
+}
+
 /** The disabled control's reason in a tooltip: a disabled button shows none of its own (M B.8). */
 function withReason(reason, control) {
   return reason ? e('span', { title: reason, style: { display: 'block' } }, control) : control;
@@ -252,6 +266,14 @@ export function ReviewPanel(props) {
 
   // A draft left in the limit field belongs to the check it was typed for
   useEffect(() => { setLimitDraft(null); }, [view.check.id]);
+
+  // Näytä kohta aiemmassa luvussa opened this chapter: its way back is the first thing of the tab, and in view when
+  // the chapter opens (fix round 1 of the P11 follow-up 1, review A-03: it stood under the run buttons, out of view)
+  const originRef = useRef(null);
+  const originKey = view.origin ? `${view.origin.chapterId}>${view.chapterId}` : '';
+  useEffect(() => {
+    if (originKey && originRef.current && originRef.current.scrollIntoView) originRef.current.scrollIntoView({ block: 'nearest' });
+  }, [originKey]);
 
   // Tarkista perusteellisesti takes minutes: its progress line counts them, once a second
   const slowSince = running && running.thorough ? running.startedAt || null : null;
@@ -495,6 +517,21 @@ export function ReviewPanel(props) {
     }
   }
 
+  // --- 0 The way back: Näytä kohta aiemmassa luvussa opened this chapter from a card of another one ---
+  const originPart = view.origin && onSelectChapter
+    ? e('div', { ref: originRef, className: 'faust-review__part' }, e(Callout, {
+      role: 'hint',
+      actions: e('button', {
+        type: 'button',
+        className: 'faust-btn faust-btn--sm',
+        onClick: () => {
+          const chapterId = controller.backToOrigin();
+          if (chapterId) onSelectChapter(chapterId);
+        }
+      }, TEXT.backToFinding)
+    }, TEXT.fromFinding(view.origin.chapterTitle)))
+    : null;
+
   // --- 5 Result of the last run, the controller's notice, the local check's message ---
   const result = [];
   // The last set of checks, check by check, until the next run or Sulje
@@ -505,7 +542,7 @@ export function ReviewPanel(props) {
       role: set.kind === 'error' ? 'error' : set.kind === 'warn' ? 'warning' : 'success',
       title: set.title,
       actions: e('button', { type: 'button', className: 'faust-btn faust-btn--quiet faust-btn--sm', onClick: () => controller.dismissSet() }, TEXT.close)
-    }, set.lines.map((line, index) => e('div', { key: index }, line))));
+    }, set.lines.map((line, index) => e('div', { key: index }, keepTerms(line)))));
   }
   // The last run over the whole book, chapter by chapter, until the next run or Sulje. A chapter that got
   // findings is a link to them
@@ -521,22 +558,28 @@ export function ReviewPanel(props) {
       const row = rows[index];
       const open = row && row.found > 0 && row.chapterId !== view.chapterId && onSelectChapter;
       return e('div', { key: index }, open
-        ? e('button', { type: 'button', className: 'faust-link', title: TEXT.openChapter, onClick: () => onSelectChapter(row.chapterId) }, line)
-        : line);
+        ? e('button', { type: 'button', className: 'faust-link', title: TEXT.openChapter, onClick: () => onSelectChapter(row.chapterId) }, keepTerms(line))
+        : keepTerms(line));
     })));
   }
   const last = view.lastRun;
   if (last && !runningHere) {
-    const lines = last.lines.map((line, index) => e('div', { key: index }, line));
+    const lines = last.lines.map((line, index) => e('div', { key: index }, keepTerms(line)));
     // A refusal (Ei vertailtavaa) sent nothing and would only be refused again
     const refused = last.outcome === 'blocked';
     const canRetry = !refused && !running && !view.blocked && view.hasText && !planBlocked;
-    const retry = canRetry && e('button', {
+    // After Tarkista perusteellisesti the press repeats the slow run (review C-09 of stage P5: it started the quick
+    // one); it waits for the other AI commands as that button does
+    const slowAgain = last.thorough === true && typeof onRunThorough === 'function';
+    const retryHeld = slowAgain ? (held && held.thorough) || null : null;
+    const retry = canRetry && withReason(retryHeld, e('button', {
       type: 'button',
       className: 'faust-btn faust-btn--sm',
+      title: retryHeld || undefined,
+      disabled: !!retryHeld,
       onMouseDown: keepEditor,
-      onClick: startRun
-    }, TEXT.retry);
+      onClick: slowAgain ? () => onRunThorough(choice) : startRun
+    }, TEXT.retry));
     if (refused) result.push(e(Callout, { key: 'run', role: 'hint' }, lines));
     else if (last.kind === 'error') result.push(e(Callout, { key: 'run', role: 'error', actions: retry || null }, lines));
     else if (last.kind === 'warn') result.push(e(Callout, { key: 'run', role: 'warning', actions: retry || null }, lines));
@@ -619,8 +662,10 @@ export function ReviewPanel(props) {
     const noteClass = 'faust-finding__note' + (active ? '' : ' faust-clamp-3');
 
     // The entries of Jatkuvuuskirja the finding rests on, each as it is stored now: its chapter, what it says
-    // and its own quote, so that the author sees what the earlier text really says (model trial P0, 5.5)
-    const entries = ledgerRefs(finding).map((source) => {
+    // and its own quote, so that the author sees what the earlier text really says (model trial P0, 5.5). Only the
+    // open card shows them, so only it looks them up (review C-09 of stage P5: findEntry ran for every card on
+    // every render)
+    const entries = !active ? [] : ledgerRefs(finding).map((source) => {
       const live = source.id && source.chapterId ? findEntry(project, source.chapterId, source.id, LEDGER_DEPS) : null;
       return { source, live };
     });
@@ -687,7 +732,11 @@ export function ReviewPanel(props) {
                 type: 'button',
                 className: 'faust-finding__quote faust-finding__quote--open',
                 title: TEXT.showEarlier,
-                onClick: () => onReveal(live.chapterId, entry.from, entry.to, entry.quote)
+                onClick: () => {
+                  // The tab of the earlier chapter leads back to this card (review A-14 of stage P5)
+                  if (live.chapterId !== view.chapterId) controller.showEarlier(finding.id, live.chapterId);
+                  onReveal(live.chapterId, entry.from, entry.to, entry.quote);
+                }
               }, `”${quote}”`)
               : e('span', { className: 'faust-finding__quote' }, `”${quote}”`))
             : null,
@@ -780,6 +829,7 @@ export function ReviewPanel(props) {
 
   return e('div', { ref: rootRef, className: 'faust-review' },
     e(Section, null,
+      originPart,
       e('div', { className: 'faust-review__part' }, checkPart),
       e('div', { className: 'faust-review__part' }, scopePart),
       settings && e('div', { className: 'faust-review__part' }, settings),

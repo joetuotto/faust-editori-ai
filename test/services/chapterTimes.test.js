@@ -308,3 +308,20 @@ describe('stampImported: a chapter that comes from outside', () => {
     expect(stampImported(null, T2)).toBeNull();
   });
 });
+
+// The P11 follow-up 1 (review C-08 of stages P1–P2: the split view's chapter list missed a chapter under another one)
+describe('outlineNumbers', () => {
+  const { outlineNumbers } = require('../../src/services/project/chapterTimes');
+  test('top-level items by their place, children by their parent\'s number and their own place, in reading order', () => {
+    const structure = [
+      { id: 'a', title: 'Saapuminen' },
+      { id: 'b', title: 'Talo', children: [{ id: 'b1', title: 'Kohtaus rannalla' }, { id: 'b2', title: 'Yö', children: [{ id: 'b21' }] }] },
+      null,
+      { id: 'c', title: 'Lähtö' }
+    ];
+    expect(outlineNumbers(structure).map(row => [row.chapter.id, row.number, row.depth])).toEqual([
+      ['a', '1', 0], ['b', '2', 0], ['b1', '2.1', 1], ['b2', '2.2', 1], ['b21', '2.2.1', 2], ['c', '3', 0]
+    ]);
+    expect(outlineNumbers(undefined)).toEqual([]);
+  });
+});

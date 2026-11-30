@@ -657,3 +657,22 @@ describe('extractionReport: what the command tells when its run ends', () => {
     expect(extractionReport({ outcome: 'dropped' }, null, 'Avain')).toEqual({ show: 'none' });
   });
 });
+
+// The P11 follow-up 1: an answer that came but was not in the asked format says so on its usage row
+describe('an unreadable answer is marked on its usage row (markUnusable)', () => {
+  test('runLedger tells of an unparsed answer, never of a readable one or of EI KIRJAUKSIA', async () => {
+    const marks = [];
+    const markUnusable = (given, reason) => marks.push([given.logId, reason]);
+    const go = (text) => runLedger({
+      text: CHAPTER, build: builderFor(project()), request: fakeRequests([answerOf(text, { logId: 'log-l' })]).request,
+      deps: DEPS, meta: { chapterId: 'c1' }, markUnusable
+    }).done;
+    await go('Luvussa on paljon kiinnostavaa, mutta en osaa sanoa siitä kirjauksia.');
+    expect(marks.length).toBeGreaterThan(0);
+    expect(marks.every(([id, reason]) => id === 'log-l' && reason === 'unreadable')).toBe(true);
+    const before = marks.length;
+    await go(CLEAN);
+    await go('EI KIRJAUKSIA');
+    expect(marks).toHaveLength(before);
+  });
+});

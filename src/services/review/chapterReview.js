@@ -20,7 +20,7 @@
  * by src/components/QuickCheckResult.js.
  */
 
-const { formatCount } = require('../format.fi.js');
+const { formatCount, AI_OFF_SENTENCE } = require('../format.fi.js');
 const { normalizeRuns, normalizeRead, READ_OUTCOMES } = require('./findings.js');
 const { QUICK_CHECK_ID } = require('./reviewChecks.js');
 // The reason of '<Toiminto> epäonnistui: <syy>.' and the sentences shown as they are (a stop, the
@@ -150,9 +150,14 @@ const isStoredFinding = (entry) => isRecord(entry) && typeof entry.id === 'strin
   && typeof entry.checkId === 'string' && entry.checkId !== '' && entry.kind !== 'local';
 const isDecided = (entry) => entry.status === 'done' || entry.status === 'disagree' || entry.status === 'invalid';
 
+// A remark of Lukupalaute on what works (VAKAVUUS: toimii) asks for no change
+const praises = (entry) => isRecord(entry.data) && entry.data.severity === 'works';
+
 /**
- * The open findings a chapter holds. The hits of the checks that work without a model are not
- * counted: they are recomputed from the text and never stored while open.
+ * The open findings a chapter holds that ask for a change. The hits of the checks that work without a model are
+ * not counted: they are recomputed from the text and never stored while open. Nor are Lukupalaute's remarks on
+ * what works (the lead's ruling on review A-08 of stage P3: the author who followed `9 havaintoa` found six things
+ * to fix).
  */
 function openFindingCount(chapter) {
   if (!isRecord(chapter) || !Array.isArray(chapter.findings)) return 0;
@@ -161,7 +166,7 @@ function openFindingCount(chapter) {
   for (const entry of chapter.findings) {
     if (!isStoredFinding(entry) || seen.has(entry.id)) continue;
     seen.add(entry.id);
-    if (!isDecided(entry)) open += 1;
+    if (!isDecided(entry) && !praises(entry)) open += 1;
   }
   return open;
 }
@@ -289,6 +294,15 @@ function quickTip(state) {
     + 'Luvun teksti ei muutu.', state);
 }
 
+/**
+ * The tooltip of Tee tiivistelmä, in two sentences like the other tiles' (menu spec B.8; the verify report of stage
+ * P3, note 3: it had three).
+ */
+function summaryTip(state) {
+  return sigilTip('summary', 'Tee tiivistelmä: tekoäly lukee koko luvun ja ehdottaa sille tiivistelmää. '
+    + 'Ehdotus tulee luvun tiivistelmäksi vasta, kun otat sen käyttöön, eikä luvun teksti muutu.', state);
+}
+
 // ---------------------------------------------------------------------------
 // What the two commands tell when their run ends
 // ---------------------------------------------------------------------------
@@ -382,16 +396,19 @@ function describeSet(summary) {
     const count = Number.isFinite(row.found) ? row.found : 0;
     if (row.outcome === 'ok') return `${name}: ${count === 0 ? 'ei havaintoja' : findingCount(count)}`;
     if (row.outcome === 'partial') return `${name}: ${count === 0 ? 'ei havaintoja' : findingCount(count)}, osa luvusta jäi tarkistamatta`;
+    // Cut by Tekoäly pois while it ran: said as cut, with the reason (review A-06 of stage P3)
+    if (row.outcome === 'stopped' && row.cutBy === 'ai_off') return `${name}: keskeytyi. ${AI_OFF_SENTENCE}`;
     if (row.outcome === 'stopped') return `${name}: pysäytettiin`;
     if (row.outcome === 'failed') return withReason(`${name}: epäonnistui`, row.message);
     return withReason(`${name}: ei ajettu`, row.message);
   });
+  const cut = rows.some(row => row.outcome === 'stopped' && row.cutBy === 'ai_off');
 
   let kind = 'ok';
   let title;
   if (given.outcome === 'stopped') {
     kind = 'warn';
-    title = `${label} pysäytettiin. Havaintoja voi puuttua.`;
+    title = cut ? `${label} keskeytyi. Havaintoja voi puuttua.` : `${label} pysäytettiin. Havaintoja voi puuttua.`;
   } else if (given.outcome === 'failed' || given.outcome === 'blocked') {
     kind = 'error';
     title = `${label} epäonnistui.`;
@@ -425,6 +442,9 @@ function analysisReport(summary, chapterTitle) {
 
   const where = inChapter(chapterTitle);
   if (given.outcome === 'dropped') return { show: 'none' };
+  if (given.outcome === 'stopped' && rows.some(row => row.cutBy === 'ai_off')) {
+    return { show: 'notice', kind: 'info', text: `Analyysi keskeytyi${where}. ${AI_OFF_SENTENCE}`, keep: false, open: false };
+  }
   if (given.outcome === 'stopped') return { show: 'notice', kind: 'info', text: TEXT.stopped, keep: false, open: false };
   if (given.outcome === 'blocked') {
     return { show: 'notice', kind: 'warning', text: firstMessage(ROW_NOT_RUN) || 'Tarkistettavaa tekstiä ei ole.', keep: false, open: false };
@@ -682,6 +702,7 @@ module.exports = {
   sigilTip,
   analysisTip,
   quickTip,
+  summaryTip,
   quickReport,
   quickDoneNotice,
   describeSet,

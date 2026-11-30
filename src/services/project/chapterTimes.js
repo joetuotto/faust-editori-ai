@@ -85,6 +85,29 @@ function flatChapters(structure) {
   return items;
 }
 
+/**
+ * Every item of a structure in reading order with the number the chapter list shows: a top-level item is numbered by
+ * its place ('2'), an item under another by its parent's number and its own place ('2.1'). The sidebar and the card
+ * view number the top level only, so a chapter under another one is told apart this way where all chapters are
+ * listed (the split view's chapter list; review C-08 of stages P1–P2).
+ * @returns {Array<{chapter: object, number: string, depth: number}>}
+ */
+function outlineNumbers(structure) {
+  const rows = [];
+  const walk = (list, prefix, depth) => {
+    let place = 0;
+    for (const item of Array.isArray(list) ? list : []) {
+      if (!isRecord(item)) continue;
+      place += 1;
+      const number = prefix ? `${prefix}.${place}` : String(place);
+      rows.push({ chapter: item, number, depth });
+      walk(item.children, number, depth + 1);
+    }
+  };
+  walk(structure, '', 0);
+  return rows;
+}
+
 /** The chapter with an id, children included; null when there is none. */
 function findChapter(structure, id) {
   if (id === undefined || id === null) return null;
@@ -243,6 +266,7 @@ module.exports = {
   touchSynopsisAI,
   summaryState,
   flatChapters,
+  outlineNumbers,
   findChapter,
   updateChapter,
   stampEdits,

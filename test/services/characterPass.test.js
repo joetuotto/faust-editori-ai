@@ -412,7 +412,9 @@ describe('app.js sends the three through characterPass and the request layer (st
     expect(appBody('analyzeCast')).toMatch(/runCharacterRequest\(\s*getAIClient\(\),\s*'cast',\s*castPlanPrompt\(characterTypes, \(projectRef\.current \|\| project\)\.language\),\s*\/\/[^\n]*\n\s*characterTypes\.join\(' · '\),\s*\/\/[^\n]*\n\s*castRequestRef\s*\)/);
     expect(appBody('generateCharacterQuestions')).toContain("return runCharacterRequest(getAIClient(), 'questions', prompt, `${characterType}: ${realPeople}`, builderRequestRef);");
     expect(appBody('generateCharacterProfile')).toContain("return runCharacterRequest(getAIClient(), 'profile', prompt, `${characterType}: ${realPeople}`, builderRequestRef);");
-    expect(appBody('handleCharacterAnswersSubmit')).toMatch(/builderResult\('profile', outcome, \{\s*characterType: selectedCharacterType\.type,\s*realPeople: characterRealPeople,\s*archetype: selectedCharacterType\.archetype \|\| \{\}\s*\}\)/);
+    // The client goes with the outcome, so that JSON without a character is said on the usage row (the P11 follow-up 1)
+    expect(appBody('handleCharacterAnswersSubmit')).toMatch(/builderResult\('profile', outcome, \{\s*characterType: selectedCharacterType\.type,\s*realPeople: characterRealPeople,\s*archetype: selectedCharacterType\.archetype \|\| \{\}\s*\}, getAIClient\(\)\)/);
+    expect(APP).toContain("builderResult('questions', outcome, {}, getAIClient())");
     for (const name of ['analyzeCast', 'generateCharacterQuestions', 'generateCharacterProfile']) {
       expect(appBody(name)).not.toMatch(/electronAPI|JSON\.parse|window\.Character/);
     }
@@ -445,5 +447,44 @@ describe('app.js sends the three through characterPass and the request layer (st
     for (const name of ['generateCharacterQuestions', 'generateCharacterProfile']) {
       expect([name, /notify\(|characterNotice\(/.test(appBody(name))]).toEqual([name, false]);
     }
+  });
+});
+
+// The P11 follow-up 1: an answer that came but could not be used says so on its usage row (aiClient.markUnusable)
+describe('an answer the dialogs could not read is marked on its usage row', () => {
+  const fakeAi = (text, extra = {}) => {
+    const marks = [];
+    return {
+      marks,
+      request: () => ({ result: Promise.resolve({ ok: true, text, stopReason: 'end_turn', logId: 'log-1', logMeta: { requestLogId: 'log-1', runId: null }, ...extra }), cancel: () => {} }),
+      markUnusable: (result, reason) => { marks.push([result.logId || result.requestLogId, reason]); return true; }
+    };
+  };
+
+  test('runCharacterRequest marks text that is not JSON, never a whole answer or a cut one', async () => {
+    const unreadable = fakeAi('Tässä hahmot, joita ehdotan: Anna ja Pekka.');
+    expect(await runCharacterRequest(unreadable, 'questions', 'kehote', 'Mentori: Väinämöinen')).toEqual({ ok: false, reason: CHARACTER_TEXT.unreadable });
+    expect(unreadable.marks).toEqual([['log-1', 'unreadable']]);
+    const whole = fakeAi(JSON.stringify({ questions: [{ id: 1, question: 'Mitä hän pelkää?' }] }));
+    expect((await runCharacterRequest(whole, 'questions', 'kehote', '')).ok).toBe(true);
+    expect(whole.marks).toEqual([]);
+    // A JSON cut at its limit: the request layer says vastaus katkesi itself, the dialog adds nothing
+    const cut = fakeAi('{"questions": [{"id": 1, "question": "Mi', { stopReason: 'max_tokens' });
+    expect(await runCharacterRequest(cut, 'questions', 'kehote', '')).toEqual({ ok: false, reason: CHARACTER_TEXT.cut });
+    expect(cut.marks).toEqual([]);
+  });
+
+  test('builderResult marks JSON without questions or without a character, with the logMeta of the outcome', () => {
+    const marks = [];
+    const ai = { markUnusable: (meta, reason) => { marks.push([meta.requestLogId, reason]); return true; } };
+    const outcome = { ok: true, data: { kysymykset: [] }, logMeta: { requestLogId: 'log-7' } };
+    expect(builderResult('questions', outcome, {}, ai).ok).toBe(false);
+    expect(builderResult('profile', { ok: true, data: { age: 40 }, logMeta: { requestLogId: 'log-8' } }, {}, ai).ok).toBe(false);
+    expect(marks).toEqual([['log-7', 'unreadable'], ['log-8', 'unreadable']]);
+    // Usable answers and failed requests are not marked; without a client nothing happens
+    expect(builderResult('questions', { ok: true, data: { questions: [] }, logMeta: { requestLogId: 'log-9' } }, {}, ai).ok).toBe(true);
+    expect(builderResult('questions', { ok: false, reason: 'yhteys katkesi' }, {}, ai).ok).toBe(false);
+    expect(marks).toHaveLength(2);
+    expect(builderResult('questions', outcome).ok).toBe(false);
   });
 });

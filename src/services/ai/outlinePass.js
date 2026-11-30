@@ -84,6 +84,16 @@ const REASONS = Object.freeze({
 });
 
 const asText = (value) => (value == null ? '' : String(value));
+// A feature that could not use an answer tells the request layer, so that its usage row says so (the P11 follow-up 1:
+// aiClient.markUnusable). The log is a record: a mark that fails must not end the run
+const tellUnusable = (mark, answer, reason) => {
+  if (typeof mark !== 'function' || !answer) return;
+  try {
+    mark(answer, reason);
+  } catch (error) {
+    // The run goes on without the mark
+  }
+};
 const isFinnish = (language) => language == null || language === '' || language === 'fi';
 
 // ---------------------------------------------------------------------------
@@ -264,6 +274,8 @@ function runOutline(params) {
     if (answer && answer.logId) result.logId = answer.logId;
     const judged = judgeOutline(answer);
     if (judged.status === 'stopped') return end('stopped', 'cancelled', null);
+    // An answer that came but held no steps it could read: its usage row says so (the P11 follow-up 1)
+    if (judged.status === 'failed' && judged.reason === 'unparsed') tellUnusable(params && params.markUnusable, answer, 'unreadable');
     if (judged.status === 'failed') return end('failed', judged.reason, judged.message);
     result.steps = judged.steps;
     return result;
@@ -313,7 +325,8 @@ function runChapterOutline({ getProject, chapterId } = {}) {
     build: (task) => getContextSession().build({
       task, project: getProject(), chapterId, text: '', role: 'analysis', answerTokens: task.answerTokens
     }),
-    request: (options) => getAIClient().request({ role: 'analysis', ...options, retryOnEmpty: true })
+    request: (options) => getAIClient().request({ role: 'analysis', ...options, retryOnEmpty: true }),
+    markUnusable: (answer, reason) => getAIClient().markUnusable(answer, reason)
   });
 }
 

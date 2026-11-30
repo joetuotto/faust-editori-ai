@@ -73,8 +73,28 @@ const REASON_LABELS = Object.freeze({
   stop_reason: 'vastaus päättyi odottamatta',
   empty: 'tyhjä vastaus',
   missing_tag: 'vastaus ei ollut muokattu teksti',
-  prompt_truncated: 'malli ei nähnyt koko kehotetta'
+  prompt_truncated: 'malli ei nähnyt koko kehotetta',
+  // Why a feature could not use an answer that arrived (answerIssueRow, the P11 follow-up)
+  unreadable: 'vastauksen muotoa ei tunnistettu',
+  marked_protected: 'luku merkittiin Ei tekoälylle'
 });
+
+/**
+ * What became of an answer that arrived (outcome 'ok'): one rule for every feature (the long-manuscript stage P11
+ * follow-up 1; before it an empty answer, an answer cut at its limit and an answer the feature could not read all
+ * read `valmis`, also after the author had been told that the run failed). The request layer marks a cut answer
+ * (`cut`: the answer ended at its limit, `max_tokens`; what came may still be used in part) and an empty one
+ * (`empty`) from the answer itself; a feature marks an answer it could not use (`unusable`, answerIssueRow) with its
+ * reason. A row keeps the issue in `issue` and its reason code in `issueReason`; rows written before the rule have
+ * neither and read as they did.
+ */
+const ISSUES = Object.freeze(['cut', 'empty', 'unusable']);
+const ISSUE_LABELS = Object.freeze({
+  cut: 'vastaus katkesi',
+  empty: 'tyhjä vastaus',
+  unusable: 'vastausta ei voitu käyttää'
+});
+const issueOf = (row) => (isPlainObject(row) && row.outcome === 'ok' && ISSUES.includes(row.issue) ? row.issue : null);
 
 /** A row's reason in words (REASON_LABELS); null for no reason. */
 function reasonLabel(code) {
@@ -203,9 +223,13 @@ function requestRow(fields, nowIso, id) {
   // Only a request that carried what Liminal Engine read (or could not read) has the field (stage P10)
   const reads = readsOf(f.reads).slice(0, MAX_READS);
   const tried = readsOf(f.tried).slice(0, MAX_READS);
+  // Only an answer that arrived has an issue (ISSUES); a row without one has no such field
+  const outcome = OUTCOMES.includes(f.outcome) ? f.outcome : 'ok';
+  const issue = outcome === 'ok' && ISSUES.includes(f.issue) ? f.issue : null;
 
   return {
     ...(f.aside === true ? { aside: true } : null),
+    ...(issue ? { issue, issueReason: textOrNull(f.issueReason) } : null),
     ...(reads.length > 0 ? { reads } : null),
     ...(tried.length > 0 ? { tried } : null),
     id: textOrNull(id) || nextRowId(at),
@@ -218,7 +242,7 @@ function requestRow(fields, nowIso, id) {
     provider: textOf(f.provider),
     model: textOf(f.model),
     role: textOrNull(f.role),
-    outcome: OUTCOMES.includes(f.outcome) ? f.outcome : 'ok',
+    outcome,
     reason: textOrNull(f.reason),
     stopReason: textOf(f.stopReason),
     requests: Math.max(1, amount(f.requests)),
@@ -400,20 +424,27 @@ const addNullable = (a, b) => (numberOrNull(a) === null && numberOrNull(b) === n
 // row keeps the outcome the run had: the run is what its own requests made it
 // (ruling K-2 of long-manuscript stage P5: such a run read "virhe" in the log
 // while the tab said "Tarkistettu"). The merged row is the run's, not an aside.
+// An answer that arrived with an issue (cut, empty, unusable) is worse than one without: of two such requests the run's
+// row keeps the one with the issue, as it keeps a failure (the P11 follow-up). An aside's issue is not the run's either.
 function mergeRequestRows(older, newer) {
-  const failedAside = newer.aside === true && newer.outcome === 'error';
-  const keepOlder = failedAside || (newer.outcome === 'ok' && older.outcome !== 'ok');
+  const failedAside = newer.aside === true && (newer.outcome === 'error' || issueOf(newer) !== null);
+  const keepOlder = failedAside
+    || (newer.outcome === 'ok' && older.outcome !== 'ok')
+    || (newer.outcome === 'ok' && older.outcome === 'ok' && issueOf(older) !== null && issueOf(newer) === null);
   const from = keepOlder ? older : newer;
+  const issue = issueOf(from);
   const usedOlder = numberOrNull(older.contextUsed);
   const usedNewer = numberOrNull(newer.contextUsed);
   // The reads of a question's rounds stay together, in the order they were sent (stage P10)
   const reads = [...readsOf(older.reads), ...readsOf(newer.reads)].slice(0, MAX_READS);
   const tried = [...readsOf(older.tried), ...readsOf(newer.tried)].slice(0, MAX_READS);
+  const { issue: _issue, issueReason: _issueReason, ...base } = older;
 
   return {
-    ...older,
+    ...base,
     ...(reads.length > 0 ? { reads } : null),
     ...(tried.length > 0 ? { tried } : null),
+    ...(issue ? { issue, issueReason: textOrNull(from.issueReason) } : null),
     at: from.at,
     outcome: from.outcome,
     reason: from.reason,
@@ -446,6 +477,49 @@ function runEndRow(fields, nowIso) {
   };
 }
 
+/**
+ * A feature could not use an answer that arrived (the P11 follow-up): Uusi hahmo could not read the profile, a check
+ * got an answer that was not in the asked format, a voice edit's answer came after its chapter was marked Ei
+ * tekoälylle. Never a row of its own: appendRow writes it into the request's row (by `logId`, or the newest row of
+ * `runId` when the request was merged into its run's row), and only into a row whose outcome is ok. `reason` is a
+ * code of REASON_LABELS ('unreadable', 'marked_protected', 'max_tokens' …).
+ */
+function answerIssueRow(fields, nowIso) {
+  const f = isPlainObject(fields) ? fields : {};
+  return {
+    kind: 'answer_issue',
+    at: isoOrNow(nowIso),
+    logId: textOrNull(f.logId),
+    runId: textOrNull(f.runId),
+    issue: ISSUES.includes(f.issue) ? f.issue : 'unusable',
+    reason: textOrNull(f.reason)
+  };
+}
+
+function markAnswer(base, row) {
+  let index = -1;
+  if (row.logId) index = base.rows.findIndex(item => isPlainObject(item) && item.kind === 'request' && item.id === row.logId);
+  if (index === -1 && row.runId) {
+    for (let i = base.rows.length - 1; i >= 0; i--) {
+      const item = base.rows[i];
+      if (isPlainObject(item) && item.kind === 'request' && item.runId === row.runId) {
+        index = i;
+        break;
+      }
+    }
+  }
+  if (index === -1 || base.rows[index].outcome !== 'ok') return base;
+  // The request layer's word on the answer is the cause, the feature's the consequence (P11 follow-up 1, review
+  // C-09): an empty answer stays `tyhjä vastaus`, and a cut one the feature could not use keeps the cut's reason
+  // (`vastausta ei voitu käyttää (vastausraja täyttyi)`)
+  const current = base.rows[index];
+  if (current.issue === 'empty') return base;
+  const reason = current.issue === 'cut' ? (textOrNull(current.issueReason) || 'max_tokens') : row.reason;
+  const rows = base.rows.slice();
+  rows[index] = { ...current, issue: row.issue, issueReason: reason };
+  return { ...base, rows };
+}
+
 // The run's row takes the outcome its end tells (the newest row of the run: a decision may stand after it)
 function endRun(base, row) {
   if (!row.runId) return base;
@@ -468,6 +542,7 @@ function appendRow(log, row, nowIso) {
   const base = normalizeLog(log, nowIso);
   if (!isPlainObject(row) || isLocalDecision(row)) return base;
   if (row.kind === 'run_end') return endRun(base, row);
+  if (row.kind === 'answer_issue') return markAnswer(base, row);
 
   const rows = base.rows.slice();
   const last = rows[rows.length - 1];
@@ -529,8 +604,15 @@ function summarize(log) {
 // The text the author saves
 // ---------------------------------------------------------------------------
 
-// The outcome in words, the reason in brackets in words too (the P10 follow-up: `virhe (round_cap)` showed the code)
+// The outcome in words, the reason in brackets in words too (the P10 follow-up: `virhe (round_cap)` showed the code).
+// An answer that arrived with an issue says what became of it in place of `valmis` (the P11 follow-up):
+// `vastaus katkesi (vastausraja täyttyi)`, `tyhjä vastaus`, `vastausta ei voitu käyttää (vastauksen muotoa ei tunnistettu)`
 function outcomeText(row) {
+  const issue = issueOf(row);
+  if (issue) {
+    const reason = reasonLabel(row.issueReason);
+    return reason ? `${ISSUE_LABELS[issue]} (${reason})` : ISSUE_LABELS[issue];
+  }
   if (row.outcome === 'ok') return 'valmis';
   if (row.outcome === 'cancelled') return 'pysäytetty';
   const word = row.outcome === 'no_suggestion' ? 'ei ehdotusta' : 'virhe';
@@ -685,7 +767,7 @@ function exportText(log, options) {
 }
 
 module.exports = {
-  MAX_ROWS, MAX_TEXT, MAX_READS, SOURCES, SOURCE_LABELS, REASON_LABELS,
-  createLog, normalizeLog, appendRow, requestRow, decisionRow, runEndRow,
-  summarize, exportText, reasonLabel, recentRequests
+  MAX_ROWS, MAX_TEXT, MAX_READS, SOURCES, SOURCE_LABELS, REASON_LABELS, ISSUES, ISSUE_LABELS,
+  createLog, normalizeLog, appendRow, requestRow, decisionRow, runEndRow, answerIssueRow,
+  summarize, exportText, reasonLabel, recentRequests, outcomeText
 };

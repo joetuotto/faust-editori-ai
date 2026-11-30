@@ -175,6 +175,23 @@ function judgeEdit(result, options = {}) {
   return { accepted: true, reason: null, reasonText: null, inner: cleaned.text, cleaned };
 }
 
+/**
+ * What the usage row says of an answer that arrived (usageLog ISSUES, the P11 follow-up): an answer that ended at its
+ * limit is `cut` (what came may still be used in part), one with no text and no tool call is `empty` (cut before its
+ * first word too: the reason says whether reasoning used the limit). Null for an answer without an issue, and for a
+ * request that failed, was stopped or gave no suggestion: their outcome says it.
+ * @returns {{issue: 'cut'|'empty', reason: string|null}|null}
+ */
+function answerIssue(result) {
+  const res = isPlainObject(result) ? result : {};
+  if (res.ok !== true || res.cancelled || res.stopReason === 'cancelled') return null;
+  const blank = textOf(res.text).trim() === '' && !(Array.isArray(res.toolUses) && res.toolUses.length > 0);
+  if (res.stopReason === 'max_tokens') {
+    return blank ? { issue: 'empty', reason: res.sawThinking === true ? 'reasoning_exhausted' : 'max_tokens' } : { issue: 'cut', reason: 'max_tokens' };
+  }
+  return blank ? { issue: 'empty', reason: null } : null;
+}
+
 /** A short note for chat-like displays; the text that arrived is always kept. */
 function stopNote(result) {
   if (!result) return '';
@@ -266,6 +283,15 @@ function createAIClient(deps = {}) {
   const promptHistory = new Map();   // model → last { promptChars, inputTokens }
   let memoryCalibration = {};   // used when there is no settings store
   let lastCancelAt = null;
+  // Usage rows handed to the sink so far (stopAndSettle counts those of the stopped requests), and the scope each
+  // newest row was written in (markUnusable writes into that project only)
+  let rowsDelivered = 0;
+  const rowScopes = new Map();
+  const ROW_SCOPES_KEPT = 200;
+  function rememberScope(rowId, scope) {
+    rowScopes.set(rowId, scope);
+    if (rowScopes.size > ROW_SCOPES_KEPT) rowScopes.delete(rowScopes.keys().next().value);
+  }
 
   // --- settings ------------------------------------------------------------
 
@@ -463,6 +489,60 @@ function createAIClient(deps = {}) {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * A feature could not use an answer that arrived (the P11 follow-up): its usage row says so in words
+   * (`vastausta ei voitu käyttää (vastauksen muotoa ei tunnistettu)`) instead of `valmis`. Written only into the
+   * project the request was logged in, and only into a row whose outcome is ok (usageLog answerIssueRow).
+   * @param {object} result the result of request() or requestEdit(), or its logMeta
+   * @param {string} reason a code of usageLog.REASON_LABELS: 'unreadable', 'marked_protected', 'max_tokens' …
+   * @returns {boolean} whether the mark was handed to the log
+   */
+  function markUnusable(result, reason) {
+    if (!usageSink || !isPlainObject(result)) return false;
+    const meta = isPlainObject(result.logMeta) ? result.logMeta : result;
+    const logId = textOf(result.logId) || textOf(meta.requestLogId);
+    const runId = textOf(meta.runId);
+    if (!logId || !rowScopes.has(logId)) return false;
+    // Another project was opened since the row was written: the row is not in this one
+    if (readScope() !== rowScopes.get(logId)) return false;
+    try {
+      usageSink(log.answerIssueRow({ logId, runId: runId || null, issue: 'unusable', reason }, new Date(now()).toISOString()));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Stop every running request and wait, at most `waitMs`, until each has ended and handed its usage row to the
+   * sink. The app calls this once replacing the open project is certain, just before it opens the other one (review
+   * A-06 of stages P1–P2: a request cut off by opening another project was in neither project's log, because its row
+   * came after the switch; leaveProject.js says when the row is written into the file). Never rejects.
+   * @param {number} [waitMs]
+   * @returns {Promise<{stopped: number, rows: number}>} rows: the usage rows written meanwhile
+   */
+  function stopAndSettle(waitMs = 3000) {
+    const stopped = running.size;
+    if (stopped === 0) return Promise.resolve({ stopped: 0, rows: 0 });
+    const before = rowsDelivered;
+    return new Promise((resolve) => {
+      let done = false;
+      let off = noop;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        off();
+        resolve({ stopped, rows: rowsDelivered - before });
+      };
+      off = onActivity((size) => {
+        if (size === 0) finish();
+      });
+      cancelAll();
+      if (running.size === 0) finish();
+      else setTimer(finish, Math.max(0, Number(waitMs) || 0));
+    });
   }
 
   function setScopeSource(fn) {
@@ -725,6 +805,9 @@ function createAIClient(deps = {}) {
 
       const tokens = (name) => sendResults.reduce((sum, sent) => addNullable(sum, sent.usage ? sent.usage[name] : null), null);
       const lastIn = result.usage ? result.usage.inputTokens : null;
+      // An answer that arrived cut at its limit or empty says so on its row (the P11 follow-up), whatever the feature
+      // then makes of it; a feature that cannot use an answer marks it itself (markUnusable)
+      const flaw = outcome === 'ok' ? answerIssue(result) : null;
 
       const row = log.requestRow({
         action: textOf(meta.action),
@@ -736,6 +819,8 @@ function createAIClient(deps = {}) {
         role: ROLES.includes(opts.role) ? opts.role : null,
         outcome,
         reason,
+        issue: flaw ? flaw.issue : null,
+        issueReason: flaw ? flaw.reason : null,
         stopReason: result.stopReason,
         requests: sendResults.length,
         runId: meta.runId,
@@ -760,6 +845,8 @@ function createAIClient(deps = {}) {
       } catch {
         return null;
       }
+      rowsDelivered += 1;
+      rememberScope(row.id, scopeAtStart);
       return row.id;
     }
 
@@ -877,6 +964,8 @@ function createAIClient(deps = {}) {
     onActivity,
     setUsageSink,
     endRun,
+    markUnusable,
+    stopAndSettle,
     setScopeSource
   };
 }
@@ -894,6 +983,6 @@ function getAIClient() {
 
 module.exports = {
   CLIENT_CONSTANTS, ROLES, ROLE_LABELS,
-  judgeEdit, reasonText, stopNote,
+  judgeEdit, reasonText, stopNote, answerIssue,
   createAIClient, getAIClient
 };

@@ -1366,8 +1366,8 @@ describe('reading feedback', () => {
 
     expect(h.ai.request).toHaveBeenCalledTimes(1);
     expect(payloadOf(h.ai.request.mock.calls[0][0])).toBe(CHAPTER_1);
-    // maxTokens with the reasoning reserve (final pass T-065; was 2000)
-    expect(h.ai.request.mock.calls[0][0]).toMatchObject({ maxTokens: 12000, meta: { actionLabel: 'Tarkistus: Lukupalaute', instruction: '' } });
+    // Without reasoning since the P11 follow-up 1: the answer and the quiet reserve (12 000 with reasoning)
+    expect(h.ai.request.mock.calls[0][0]).toMatchObject({ maxTokens: 3000, thinking: 'off', temperature: 0, meta: { actionLabel: 'Tarkistus: Lukupalaute', instruction: '' } });
     expect(h.chapter().reviewRuns['reading-feedback']).toMatchObject({ scope: 'chapter', outcome: 'ok', found: 4 });
 
     // With another check the author's own choice of scope is back
@@ -2527,8 +2527,9 @@ describe('Analysoi luku: a set of checks run one after another (runSet)', () => 
     // Every request carried the whole chapter; only the checks differ
     expect(h.ai.request.mock.calls.map(call => payloadOf(call[0]))).toEqual([CHAPTER_1, CHAPTER_1, CHAPTER_1]);
     expect(h.ai.request.mock.calls.map(call => call[0].meta.actionLabel)).toEqual(['Tarkistus: Täytesanat', 'Tarkistus: Kliseet', 'Tarkistus: Lukupalaute']);
-    // These checks reason as before: no thinking field
-    for (const call of h.ai.request.mock.calls) expect(call[0]).not.toHaveProperty('thinking');
+    // Täytesanat and Kliseet reason as before (no thinking field); Lukupalaute goes without reasoning since the P11
+    // follow-up 1's measurement
+    expect(h.ai.request.mock.calls.map(call => call[0].thinking || 'on')).toEqual(['on', 'on', 'off']);
     // Findings and run records of all three, and nothing but them
     expect(h.chapter().findings.map(finding => finding.checkId)).toEqual(['filler', 'filler', 'cliche', 'reading-feedback']);
     expect(Object.keys(h.chapter().reviewRuns)).toEqual(['filler', 'cliche', 'reading-feedback']);
@@ -2863,7 +2864,7 @@ describe('createDefaultReviewController', () => {
     const requiresOf = (code) => Array.from(code.matchAll(/require\('([^']+)'\)/g), match => match[1]);
 
     // At module load: only this feature's own files
-    const [head, body] = source.split('function createDefaultReviewController()');
+    const [head, body] = source.split('function createDefaultReviewController(options)');
     expect(requiresOf(head).sort()).toEqual(['../ai/reviewPass.js', './findings.js', './localChecks.js', './reviewChecks.js']);
     // Inside the function: the modules of the other tasks, each by the path the contract names
     expect(requiresOf(body).map(file => path.join('src/services/review', file).replace(/\\/g, '/')).sort())
@@ -2877,7 +2878,8 @@ describe('createDefaultReviewController', () => {
       'src/editor/reviewHighlightsCore.js': ['./markDrawing.js'],
       'src/editor/markDrawing.js': [],
       'src/services/review/reviewChecks.js': [],
-      'src/services/review/findings.js': [],
+      // The P11 follow-up 1: the count of the line of denied rows goes through formatCount (rule 9), a pure module
+      'src/services/review/findings.js': ['../format.fi.js'],
       'src/services/review/localChecks.js': ['../../editor/plainView.js'],
       'src/services/ai/reviewPass.js': ['../../editor/plainView.js']
     };
@@ -3320,7 +3322,7 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(record.deniedRows).toEqual([{ quote: 'Pekka nyökkäsi.', note: 'Nyökkäys ei liity kirjaukseen (Luku 1: Avain); ei ristiriitaa.' }]);
     expect(h.view().lastRun.lines).toEqual([
       'Tarkistettu <17:02>. 1 havainto.',
-      'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.'
+      'Malli listasi 1 kohdan, jota se ei lopulta pitänyt ristiriitana. Sitä ei näytetä havaintona.'
     ]);
     expect(h.view().lastRun.denied).toEqual([{ quote: 'Pekka nyökkäsi.', note: 'Nyökkäys ei liity kirjaukseen (Luku 1: Avain); ei ristiriitaa.' }]);
     expect(h.view().findings).toHaveLength(1);
@@ -3334,12 +3336,12 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     await h.runWith(answer('LAINAUS: Pekka nyökkäsi.\nLÄHDE: K1\nHUOMIO: Ei ristiriitaa.'));
     h.render();
     expect(h.view().lastRun.denied).toHaveLength(1);
-    expect(h.view().lastRun.lines).toEqual(['Tarkistettu <17:02>. Ei havaintoja.', 'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.']);
+    expect(h.view().lastRun.lines).toEqual(['Tarkistettu <17:02>. Ei havaintoja.', 'Malli listasi 1 kohdan, jota se ei lopulta pitänyt ristiriitana. Sitä ei näytetä havaintona.']);
     // The session ends (another project was opened and this one again): the rows are read from the record
     h.controller.reset();
     h.render();
     h.controller.selectCheck(continuity);
-    expect(h.view().lastRun.lines[1]).toBe('Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.');
+    expect(h.view().lastRun.lines[1]).toBe('Malli listasi 1 kohdan, jota se ei lopulta pitänyt ristiriitana. Sitä ei näytetä havaintona.');
     expect(h.view().lastRun.denied).toEqual([{ quote: 'Pekka nyökkäsi.', note: 'Ei ristiriitaa.' }]);
     // A row the model took back when asked again says so, also after the session
     await h.runWith(answer(EYES_ANSWER), answer('1: eri valo, sama väri EI RISTIRIITAA'));
@@ -3489,7 +3491,7 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(h.chapter().findings.map(finding => finding.quote)).toEqual(['Marketta katsoi häntä sinisillä silmillään.']);
     expect(h.view().lastRun.lines).toEqual([
       'Tarkistettu <17:02>. 1 havainto.',
-      'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.'
+      'Malli listasi 1 kohdan, jota se ei lopulta pitänyt ristiriitana. Sitä ei näytetä havaintona.'
     ]);
     // The row says that it was taken back at the second look; a row that denied itself has no such mark
     expect(h.view().lastRun.denied).toEqual([{ quote: 'Pekka nyökkäsi.', note: 'Nyökkäys on ristiriidassa kirjauksen (Luku 1: Avain) kanssa.', second: true }]);
@@ -3501,7 +3503,7 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(h.chapter().findings || []).toEqual([]);
     expect(h.view().lastRun.lines).toEqual([
       'Tarkistettu <17:02>. Ei havaintoja.',
-      'Malli listasi 1 kohdan ja totesi siitä itse, ettei ristiriitaa ole. Sitä ei näytetä havaintona.'
+      'Malli listasi 1 kohdan, jota se ei lopulta pitänyt ristiriitana. Sitä ei näytetä havaintona.'
     ]);
     // The slower run asks once
     h.queue.push(answer(EYES_ANSWER), answer('1: EI RISTIRIITAA'));
@@ -3520,9 +3522,9 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(summary.rows.map(row => [row.checkId, row.outcome, row.found])).toEqual([
       ['filler', 'ok', 0], ['cliche', 'ok', 0], ['dialogue', 'ok', 0], ['continuity', 'ok', 1], ['reading-feedback', 'ok', 0]
     ]);
-    // Jatkuvuus and the second look at its row are the two requests of the set that go without reasoning
+    // Jatkuvuus, the second look at its row and Lukupalaute (since the P11 follow-up 1) go without reasoning
     const quiet = h.ai.request.mock.calls.filter(call => call[0].thinking === 'off').map(call => call[0].meta.actionLabel);
-    expect(quiet).toEqual(['Tarkistus: Jatkuvuus', 'Tarkistus: Jatkuvuus (varmistus)']);
+    expect(quiet).toEqual(['Tarkistus: Jatkuvuus', 'Tarkistus: Jatkuvuus (varmistus)', 'Tarkistus: Lukupalaute']);
   });
 });
 
@@ -3650,5 +3652,133 @@ describe('Voikko\'s base forms: awaited before a model check, and followed by Ni
     expect(nameVariations).toHaveBeenCalledTimes(before + 1);
     h.view();
     expect(nameVariations).toHaveBeenCalledTimes(before + 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The P11 follow-up 1 (backlog of A3 and A5 in the contract)
+// ---------------------------------------------------------------------------
+
+describe('the P11 follow-up 1', () => {
+  test('only a run on the whole chapter marks it as read (reviewRead); a run on a selection does not', async () => {
+    const h = setup();
+    h.controller.selectCheck(check('filler'));
+    h.controller.setScope('selection');
+    h.editor.selectionStart = CHAPTER_1.indexOf('Hän vain');
+    h.editor.selectionEnd = CHAPTER_1.indexOf('merta.') + 'merta.'.length;
+    await h.runWith(answer('LAINAUS: Hän vain katsoi merta.\nHUOMIO: Vain on täytesana.\nEHDOTUS: Hän katsoi merta.'));
+    expect(h.chapter().reviewRuns.filler).toMatchObject({ outcome: 'ok', scope: 'selection' });
+    expect(h.chapter()).not.toHaveProperty('reviewRead');
+    h.controller.setScope('chapter');
+    await h.runWith(answer('EI HAVAINTOJA'));
+    expect(Object.keys(h.chapter().reviewRead)).toEqual(['filler']);
+  });
+
+  test('a check cut by Tekoäly pois reads cut, with the reason, never ei havaintoja (review A-06 of P3)', async () => {
+    let off = false;
+    const h = setup({ deps: { aiOffNow: () => off } });
+    const pending = deferred();
+    h.queue.push(pending);
+    const done = h.controller.runSet(['filler', 'cliche'].map(check), { label: 'Analysoi luku' }).done;
+    await settle();
+    // Main stops the requests when the switch is turned; an answer that still comes is not read as a run that ended
+    off = true;
+    pending.resolve(answer('EI HAVAINTOJA'));
+    const summary = await done;
+    expect(summary.rows).toEqual([
+      expect.objectContaining({ checkId: 'filler', outcome: 'stopped', cutBy: 'ai_off', found: 0 }),
+      expect.objectContaining({ checkId: 'cliche', outcome: 'skipped' })
+    ]);
+    const { describeSet, analysisReport } = require('../../src/services/review/chapterReview');
+    expect(describeSet(summary)).toEqual({
+      kind: 'warn',
+      title: 'Analysoi luku keskeytyi. Havaintoja voi puuttua.',
+      lines: ['Täytesanat: keskeytyi. Tekoäly pois -asetus on päällä.', 'Kliseet: ei ajettu']
+    });
+    expect(analysisReport(summary, 'Laituri')).toMatchObject({ kind: 'info', text: 'Analyysi keskeytyi luvussa ”Laituri”. Tekoäly pois -asetus on päällä.' });
+    // The env says it too, after the app's next render
+    const again = setup();
+    again.controller.selectCheck(check('filler'));
+    const slow = deferred();
+    again.queue.push(slow);
+    again.controller.run();
+    await settle();
+    again.set({ aiOff: true });
+    slow.resolve(answer(FILLER_ANSWER));
+    await settle();
+    expect(again.chapter().reviewRuns.filler).toMatchObject({ outcome: 'stopped', message: 'Tekoäly pois -asetus on päällä.' });
+  });
+
+  test('a stop by the author still reads pysäytettiin', async () => {
+    const h = setup();
+    const pending = deferred();
+    h.queue.push(pending);
+    const done = h.controller.runSet(['filler', 'cliche'].map(check), { label: 'Analysoi luku' }).done;
+    await settle();
+    h.controller.stop();
+    const summary = await done;
+    const { describeSet } = require('../../src/services/review/chapterReview');
+    expect(describeSet(summary).lines[0]).toBe('Täytesanat: pysäytettiin');
+    expect(summary.rows[0]).not.toHaveProperty('cutBy');
+  });
+
+  test('Tarkista perusteellisesti says so in its record, and the tab knows it for Yritä uudelleen (review C-09 of P5)', async () => {
+    const project = makeProject();
+    project.structure[1].ledger = [];
+    const h = setup({ project, chapterId: 'c1' });
+    h.queue.push(failure('timeout', 'Malli ei vastannut ajoissa.'));
+    const started = h.controller.runCheck(check('continuity'), { thorough: true });
+    expect(started.ok).toBe(true);
+    await started.done;
+    h.render();
+    expect(h.chapter().reviewRuns.continuity).toMatchObject({ thorough: true });
+    expect(h.view().lastRun.thorough).toBe(true);
+    // The quick run's record has no such mark
+    h.queue.push(answer('EI HAVAINTOJA'));
+    await h.controller.runCheck(check('continuity')).done;
+    h.render();
+    expect(h.chapter().reviewRuns.continuity).not.toHaveProperty('thorough');
+    expect(h.view().lastRun).not.toHaveProperty('thorough');
+  });
+
+  test('Näytä kohta aiemmassa luvussa leaves a way back to the card (review A-14 of P5)', async () => {
+    const h = await withFillerFindings();
+    const [first] = h.view().findings;
+    expect(h.view().origin).toBe(null);
+    h.controller.showEarlier(first.id);
+    // Still in the card's chapter: nothing to lead back to
+    expect(h.view().origin).toBe(null);
+    h.open('c2');
+    expect(h.view().origin).toEqual({ chapterId: 'c1', chapterTitle: 'Laituri' });
+    expect(h.controller.backToOrigin()).toBe('c1');
+    expect(h.view().origin).toBe(null);
+    h.open('c1');
+    await settle();
+    expect(h.view().selectedId).toBe(first.id);
+    expect(h.editor.scrollToPos).toHaveBeenCalledWith(first.from);
+    // Back by another way: the lead back goes
+    h.controller.showEarlier(first.id);
+    h.open('c2');
+    h.open('c1');
+    h.open('c2');
+    expect(h.view().origin).toBe(null);
+    expect(h.controller.backToOrigin()).toBe(null);
+  });
+
+  // Fix round 1 of the P11 follow-up 1, review C-04: a third chapter's tab said a passage was selected there
+  test('the way back shows only in the chapter the passage opened; on to another chapter it goes', async () => {
+    const project = makeProject();
+    project.structure.push({ id: 'c3', title: 'Saari', content: 'Saarella oli hiljaista koko illan.' });
+    const h = await withFillerFindings({ project });
+    const [first] = h.view().findings;
+    h.controller.showEarlier(first.id, 'c2');
+    h.open('c2');
+    expect(h.view().origin).toEqual({ chapterId: 'c1', chapterTitle: 'Laituri' });
+    h.open('c3');
+    expect(h.view().origin).toBe(null);
+    // Gone, not only hidden: back in the earlier chapter there is nothing to lead back to
+    h.open('c2');
+    expect(h.view().origin).toBe(null);
+    expect(h.controller.backToOrigin()).toBe(null);
   });
 });

@@ -1225,7 +1225,8 @@ describe('what is sent', () => {
     // Jatkuvuus asks for no reasoning since stage P5: the small reserve of a quiet check; its slower form the whole one
     expect(plan('continuity', roomy).task.answerTokens).toBe(3000);
     expect(planReview({ check: thoroughCheck(check('continuity')), text, range: null, note: '', deps, build: () => ({ blocked: null, parts: [], ...roomy }) }).task.answerTokens).toBe(12000);
-    expect(plan('reading-feedback', roomy).task.answerTokens).toBe(12000);
+    // Lukupalaute is sent without reasoning since the P11 follow-up 1: the quiet reserve (2 000 + 1 000)
+    expect(plan('reading-feedback', roomy).task.answerTokens).toBe(3000);
     // and a full batch still fits: (25 000 − 10 000) × 2.43 − 1 300 − 40 is more than 9 000
     expect(plan('filler', roomy).maxChars).toBe(9000);
 
@@ -1299,17 +1300,17 @@ describe('what is sent', () => {
       check: check('reading-feedback'), text: chapter, range: null, note: '', deps,
       build: () => ({ blocked: null, parts: [], budgetTokens: 16000, charsPerToken: 3, totalChars: 2000 })
     });
-    expect(medium.maxChars).toBe(21960);
+    expect(medium.maxChars).toBe(42960);
     expect(medium.batches).toHaveLength(1);
   });
 
   test('a chapter that does not fit is planned in parts and the message says so', () => {
-    const chapter = Array.from({ length: 30 }, (_unused, index) => `Kappale ${index} ${filler('sana', 60)}.`).join('\n\n');
-    // (6 000 − 3 000 reserve) × 3 − 2 000 − 40 (final pass T-065; was 3 000 tokens without a reserve)
+    const chapter = Array.from({ length: 60 }, (_unused, index) => `Kappale ${index} ${filler('sana', 60)}.`).join('\n\n');
+    // (6 000 − 1 000 quiet reserve) × 3 − 2 000 − 40: without reasoning since the P11 follow-up 1 (with it, 3 000)
     const small = () => ({ blocked: null, parts: [], budgetTokens: 6000, charsPerToken: 3, totalChars: 2000 });
 
     const plan = planReview({ check: check('reading-feedback'), text: chapter, range: null, note: '', build: small, deps });
-    expect(plan.maxChars).toBe(6960);
+    expect(plan.maxChars).toBe(12960);
     expect(plan.batches.length).toBeGreaterThan(1);
     // As few parts as the size allows: no two neighbours would fit into one
     for (let i = 1; i < plan.batches.length; i++) {
@@ -2888,8 +2889,9 @@ describe('the run', () => {
     }).done;
 
     expect(request).toHaveBeenCalledTimes(1);
-    // The answer and the reasoning reserve (final pass T-065; was 2000)
-    expect(request.mock.calls[0][0].maxTokens).toBe(12000);
+    // The answer and the quiet reserve: sent without reasoning since the P11 follow-up 1 (was 12 000 with reasoning)
+    expect(request.mock.calls[0][0].maxTokens).toBe(3000);
+    expect(request.mock.calls[0][0]).toMatchObject({ thinking: 'off', temperature: 0 });
     expect(request.mock.calls[0][0].meta.actionLabel).toBe('Tarkistus: Lukupalaute');
     // The selection was ignored: every paragraph went out
     expect(payloadOf(request.mock.calls[0][0])).toBe(RECORDED_TEXTS.feedback);
@@ -3522,6 +3524,62 @@ describe('Jatkuvuus against Jatkuvuuskirja (stage P5)', () => {
     expect(many.deniedRows).toHaveLength(REVIEW.DENIED_SHOWN);
   });
 
+  // The verifier of stage P5, note 7: the next line of a dialogue came as a second card `Sama ristiriita: …`
+  test('a row that opens by calling itself the same as one before it is a repeat; the first such row is a finding', async () => {
+    const result = await run([
+      'LAINAUS: – Kahdeksantoista kirjettä, Pekka sanoi',
+      'LÄHDE: K3',
+      'HUOMIO: Kirjeitä oli kaksikymmentäkolme.',
+      '',
+      'LAINAUS: Montako niitä oli?',
+      'LÄHDE: K3',
+      'HUOMIO: Sama ristiriita: määrä on toinen kuin kirjauksessa.',
+      '',
+      'LAINAUS: kaksikymmentäkolme',
+      'LÄHDE: K3',
+      'HUOMIO: Sama kuin edellä.',
+      '',
+      // Against another source it says something new, whatever its first words
+      'LAINAUS: Hänen oikea ranteensa oli sidottu Annan huiviin.',
+      'LÄHDE: K2',
+      'HUOMIO: Sama kuin edellä, mutta ranteesta: tekstissä oikea, kirjauksessa vasen.'
+    ].join('\n')).done;
+    expect(result.drafts.map(draft => draft.quote)).toEqual(['– Kahdeksantoista kirjettä, Pekka sanoi', 'Hänen oikea ranteensa oli sidottu Annan huiviin.']);
+    expect(result.duplicates).toBe(2);
+    // Opening the answer, the words are the model's own and the row is a finding
+    const first = await run('LAINAUS: Montako niitä oli?\nLÄHDE: K3\nHUOMIO: Sama ristiriita kuin luvussa 3: kirjeitä oli kaksikymmentäkolme.').done;
+    expect(first.drafts).toHaveLength(1);
+  });
+
+  // Fix round 1 of the P11 follow-up 1, review C-05: the rule dropped the row wherever its passage was
+  test('the same contradiction in a distant paragraph is a card of its own; only the next paragraph is a repeat', async () => {
+    const text = [
+      '– Kahdeksantoista kirjettä, Pekka sanoi.',
+      '',
+      'Montako niitä oli?',
+      '',
+      'Ilta pimeni hitaasti, eikä kukaan puhunut kirjeistä.',
+      '',
+      'Aamulla hän laski kirjeet uudelleen: kahdeksantoista, ei enempää.'
+    ].join('\n');
+    const result = await run([
+      'LAINAUS: – Kahdeksantoista kirjettä, Pekka sanoi.',
+      'LÄHDE: K3',
+      'HUOMIO: Kirjeitä oli kaksikymmentäkolme.',
+      '',
+      'LAINAUS: Montako niitä oli?',
+      'LÄHDE: K3',
+      'HUOMIO: Sama ristiriita: määrä on toinen kuin kirjauksessa.',
+      '',
+      'LAINAUS: kahdeksantoista, ei enempää',
+      'LÄHDE: K3',
+      'HUOMIO: Sama ristiriita: aamulla määrä on yhä kahdeksantoista.'
+    ].join('\n'), { text }).done;
+    expect(result.drafts.map(draft => draft.quote)).toEqual(['– Kahdeksantoista kirjettä, Pekka sanoi.', 'kahdeksantoista, ei enempää']);
+    expect(result.drafts[1].located).toBe(true);
+    expect(result.duplicates).toBe(1);
+  });
+
   // Review of stage P5, A-01: two of fourteen cards only repeated another card
   test('a row that repeats another one is one finding: the same source and a passage inside the other, or a row that says so itself', async () => {
     const result = await run([
@@ -4101,5 +4159,120 @@ describe('prepare: awaited before the plan is made (stage P6)', () => {
     const progress = jest.fn();
     startRun({ text: 'Aamu oli jotenkin harmaa.', build: fakeBuild(), request: fakeRequest([answer('EI HAVAINTOJA')]), onProgress: progress });
     expect(progress).toHaveBeenCalledWith({ batch: 0, batches: 1, found: 0 });
+  });
+});
+
+// The P11 follow-up 1: an answer that came but was not in the asked format says so on its usage row
+describe('an unreadable answer is marked on its usage row (markUnusable)', () => {
+  test('runReview tells of an unparsed answer, never of a readable one or of EI HAVAINTOJA', async () => {
+    const marks = [];
+    const markUnusable = (given, reason) => marks.push([given.logId, reason]);
+    const text = 'Hän vain katsoi merta.';
+    const unreadable = await startRun({ text, request: fakeRequest([answer('Tässä on vapaata pohdintaa ilman yhtään kenttää.', { logId: 'log-u' })]), markUnusable }).done;
+    expect(unreadable.failed.map(row => row.reason)).toEqual(['unparsed']);
+    expect(marks).toEqual([['log-u', 'unreadable']]);
+    await startRun({ text, request: fakeRequest([answer('LAINAUS: Hän vain katsoi merta.\nHUOMIO: Vain on täytesana.\nEHDOTUS: Hän katsoi merta.')]), markUnusable }).done;
+    await startRun({ text, request: fakeRequest([answer('EI HAVAINTOJA')]), markUnusable }).done;
+    // A run without the hook works as before
+    expect((await startRun({ text, request: fakeRequest([answer('Vapaata tekstiä.')]) }).done).failed[0].reason).toBe('unparsed');
+    expect(marks).toHaveLength(1);
+  });
+});
+
+// The verifier of stage P5, note 6: a token that only looks like a sent id was replaced (`Huone K1`, `k12`)
+describe('nameEntries leaves the manuscript\'s own tokens alone (the P11 follow-up 1)', () => {
+  const sources = [
+    { key: 'K1', name: 'Luku 1 · Tila · Anna Virta', label: 'Luku 1' },
+    { key: 'K12', name: 'Luku 2 · Fakta · kirjeet', label: 'Luku 2' }
+  ];
+  test('a token after a word with a capital is part of a name; a small k is a word; an id in brackets or with its case is an id', () => {
+    const manuscript = 'Huone K1 oli lukossa. Talo K12 seisoi tyhjänä.';
+    expect(nameEntries('Huone K1 oli lukossa (K12).', sources, manuscript)).toBe('Huone K1 oli lukossa (kirjaus (Luku 2 · Fakta · kirjeet)).');
+    expect(nameEntries('Talo K12 ja K1 ovat eri asioita.', sources, manuscript)).toBe('Talo K12 ja kirjaus (Luku 1 · Tila · Anna Virta) ovat eri asioita.');
+    expect(nameEntries('huone k12 oli tyhjä, ja k1:n ovi auki.', sources)).toBe('huone k12 oli tyhjä, ja k1:n ovi auki.');
+    // Inside a sentence a word with a capital before the token makes a name, written in the manuscript or not
+    expect(nameEntries('Lähtöaika ei sovi, ja Huone K1 on mainittu eri tavalla.', sources)).toBe('Lähtöaika ei sovi, ja Huone K1 on mainittu eri tavalla.');
+    // Kirjaus before the id is the word the replacement would write: still an id
+    expect(nameEntries('Kirjauksen K12 mukaan kirjeitä on 23.', sources)).toBe('Kirjauksen (Luku 2 · Fakta · kirjeet) mukaan kirjeitä on 23.');
+    expect(nameEntries('Tämä on ristiriidassa K12:n kanssa.', sources)).toBe('Tämä on ristiriidassa kirjauksen (Luku 2 · Fakta · kirjeet) kanssa.');
+  });
+
+  // Fix round 1, review C-02: the guard read the first word of a note or a sentence as part of a name
+  test('the word that opens the note or a sentence is the sentence\'s own: the id after it is an id', () => {
+    expect(nameEntries('Ristiriidassa K12:n kanssa.', sources)).toBe('Ristiriidassa kirjauksen (Luku 2 · Fakta · kirjeet) kanssa.');
+    expect(nameEntries('Vertaa K1.', sources)).toBe('Vertaa kirjaus (Luku 1 · Tila · Anna Virta).');
+    expect(nameEntries('Kuten K1 kertoo, se on puinen.', sources)).toBe('Kuten kirjaus (Luku 1 · Tila · Anna Virta) kertoo, se on puinen.');
+    expect(nameEntries('Avain on väärin. Myös K12 kertoo toisin!  Vertaa K1:een.', sources))
+      .toBe('Avain on väärin. Myös kirjaus (Luku 2 · Fakta · kirjeet) kertoo toisin!  Vertaa kirjaukseen (Luku 1 · Tila · Anna Virta).');
+    // A name written so in the manuscript or in a sent entry stays a name at the start of a sentence too
+    expect(nameEntries('Huone K1 on lukossa.', sources, 'Hän avasi oven. Huone K1 oli kylmä.')).toBe('Huone K1 on lukossa.');
+    expect(nameEntries('Huone K1 on lukossa.', [{ ...sources[0], quote: 'Huone K1 oli lukossa' }, sources[1]])).toBe('Huone K1 on lukossa.');
+    expect(nameEntries('Huone K1 on lukossa.', sources, 'Huone K12 oli kylmä.')).toBe('Huone kirjaus (Luku 1 · Tila · Anna Virta) on lukossa.');
+  });
+
+  // The lead's close of the P11 follow-up 1, verifier's N-1: a clause opens after a colon, a semicolon, a bracket and
+  // a stop with a closing quote; a postposition after the token reads it as an id; Ks. ends no sentence
+  test('a word that opens a clause is the clause\'s own, a postposition makes an id, an abbreviation ends no sentence', () => {
+    expect(nameEntries('Ristiriita: Vertaa K1.', sources)).toBe('Ristiriita: Vertaa kirjaus (Luku 1 · Tila · Anna Virta).');
+    expect(nameEntries('Määrä ei täsmää; Vertaa K12:een.', sources)).toBe('Määrä ei täsmää; Vertaa kirjaukseen (Luku 2 · Fakta · kirjeet).');
+    expect(nameEntries('(Vertaa K1.)', sources)).toBe('(Vertaa kirjaus (Luku 1 · Tila · Anna Virta).)');
+    expect(nameEntries('Anna lähti.” Vertaa K12.', sources)).toBe('Anna lähti.” Vertaa kirjaus (Luku 2 · Fakta · kirjeet).');
+    expect(nameEntries('Ei sovi, sillä Pekan K12 mukaan kirjeitä on 23.', sources)).toBe('Ei sovi, sillä Pekan kirjauksen (Luku 2 · Fakta · kirjeet) mukaan kirjeitä on 23.');
+    // The word that replaces an id is capitalised only where a sentence begins
+    expect(nameEntries('(K12 mukaan kirjeitä on 23.)', sources)).toBe('(kirjauksen (Luku 2 · Fakta · kirjeet) mukaan kirjeitä on 23.)');
+    expect(nameEntries('Ks. K12:n kanssa.', sources)).toBe('Ks. kirjauksen (Luku 2 · Fakta · kirjeet) kanssa.');
+    // A name of the manuscript stays a name after a colon too, and inside a sentence without a postposition
+    expect(nameEntries('Paikka: Huone K1 on lukossa.', sources, 'Huone K1 oli kylmä.')).toBe('Paikka: Huone K1 on lukossa.');
+    expect(nameEntries('Ovi on auki, ja Huone K1 on lukossa.', sources)).toBe('Ovi on auki, ja Huone K1 on lukossa.');
+  });
+});
+
+// Fix round 1, review A-01: the card compared an entry the note named only by a token it left as words
+describe('ledgerReference takes from the note only what the note rule reads as an id', () => {
+  const sources = [
+    { key: 'K1', id: 'e-truck', chapterId: 'c1', label: 'Luku 1: Avain', name: 'Luku 1 · Tapahtuma · Pekka Aaltonen', quote: 'Pekka ajoi punaisen lava-autonsa', located: true },
+    { key: 'K6', id: 'e-island', chapterId: 'c1', label: 'Luku 1: Avain', name: 'Luku 1 · Fakta · Varissaari', quote: 'Lautta lähtee kuudelta', located: true }
+  ];
+  test('Huone K1 inside the note is no source; K6 is the only compared entry', () => {
+    const finding = { source: 'K6', note: 'Lähtöaika ei sovi K6:n matkaan, ja Huone K1 on mainittu eri tavalla.' };
+    const ref = ledgerReference(finding, sources);
+    expect(ref).toMatchObject({ kind: 'ledger', id: 'e-island' });
+    expect(ref.also).toBeUndefined();
+    expect(nameEntries(finding.note, sources)).toBe('Lähtöaika ei sovi kirjauksen (Luku 1 · Fakta · Varissaari) matkaan, ja Huone K1 on mainittu eri tavalla.');
+  });
+
+  test('a small k and a name of the manuscript are no source; an id the note names is', () => {
+    expect(ledgerReference({ source: 'K6', note: 'k1 oli väärin.' }, sources).also).toBeUndefined();
+    expect(ledgerReference({ source: 'K6', note: 'Huone K1 oli väärin.' }, sources, 'Huone K1 oli kylmä.').also).toBeUndefined();
+    expect(ledgerReference({ source: 'K6', note: 'Ristiriidassa K1:n kanssa.' }, sources).also).toEqual([
+      { id: 'e-truck', chapterId: 'c1', label: 'Luku 1: Avain', quote: 'Pekka ajoi punaisen lava-autonsa', located: true }
+    ]);
+    // LÄHDE is a field of ids: there a small k is read as before
+    expect(ledgerReference({ source: 'k1' }, sources)).toMatchObject({ id: 'e-truck' });
+  });
+});
+
+// Review A-13 of stage P5 (fourteen cards from a prompt that says twelve) and the verifier's note 2 (a clean chapter's
+// quick run listed at least 25 rows and read as cut)
+describe('no more cards than the prompt asks for (the P11 follow-up 1)', () => {
+  const words = Array.from({ length: 20 }, (_unused, i) => `sana${i}`);
+  const TEXT = `${words.join(' ')}.`;
+  const rows = (n) => Array.from({ length: n }, (_unused, i) => `LAINAUS: ${words[i]}\nHUOMIO: Kohta ${i + 1}.\nEHDOTUS: -`).join('\n\n');
+
+  test('an answer of fourteen rows gives the first twelve cards', async () => {
+    const result = await startRun({ check: check('cliche'), text: TEXT, request: fakeRequest([answer(rows(14))]) }).done;
+    expect(result.outcome).toBe('ok');
+    expect(result.drafts.map(draft => draft.note)).toEqual(Array.from({ length: 12 }, (_unused, i) => `Kohta ${i + 1}.`));
+  });
+
+  test('an answer cut after it listed the asked twelve is a read part; one cut before them is not', async () => {
+    const long = await startRun({ check: check('cliche'), text: TEXT, request: fakeRequest([answer(`${rows(13)}\n\nLAINAUS: sana1`, { truncated: true, stopReason: 'max_tokens' })]) }).done;
+    expect(long.outcome).toBe('ok');
+    expect(long.failed).toEqual([]);
+    expect(long.drafts).toHaveLength(12);
+    const short = await startRun({ check: check('cliche'), text: TEXT, request: fakeRequest([answer(`${rows(2)}\n\nLAINAUS: sana5`, { truncated: true, stopReason: 'max_tokens' })]) }).done;
+    expect(short.outcome).toBe('partial');
+    expect(short.failed.map(row => row.reason)).toEqual(['max-tokens']);
+    expect(short.drafts).toHaveLength(2);
   });
 });

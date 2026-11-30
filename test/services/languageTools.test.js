@@ -217,3 +217,19 @@ describe('Voikko tab', () => {
     });
   });
 });
+
+// Review C-08 of stages P1–P2: `Ne ovat luetteloita` was not stored for a chapter under another chapter
+describe('confirmDashLines (the P11 follow-up 1)', () => {
+  const { confirmDashLines } = require('../../src/services/language/languageTools');
+  test('the answer is stored on the chapter, also one under another chapter; nothing else changes', () => {
+    const project = { title: 'Kirja', structure: [{ id: 'a', content: 'x' }, { id: 'b', content: 'y', children: [{ id: 'b1', content: '- yksi\n- kaksi' }] }] };
+    const next = confirmDashLines(project, 'b1', 2);
+    expect(next.structure[1].children[0]).toEqual({ id: 'b1', content: '- yksi\n- kaksi', dashLinesConfirmed: 2 });
+    expect(next.structure[0]).toBe(project.structure[0]);
+    expect(next.title).toBe('Kirja');
+    expect(confirmDashLines(project, 'a', 3).structure[0].dashLinesConfirmed).toBe(3);
+    // An unknown chapter changes nothing; an odd count is none
+    expect(confirmDashLines(project, 'zz', 2).structure).toBe(project.structure);
+    expect(confirmDashLines(project, 'a', -1).structure[0].dashLinesConfirmed).toBe(0);
+  });
+});

@@ -3788,10 +3788,30 @@ describe('the voice edit\'s request: a Pikamuokkaus edit of the passage, its ans
     const pending = ask(h);
     await flush();
     h.state.blockedChapters.add('chapter-1');
+    // The P11 follow-up 1 (P11 review A-04): the answer that came and was dropped says so on its usage row
+    h.ai.markUnusable = jest.fn(() => true);
     h.lastCall.accept(SHORTER);
     await expect(pending).resolves.toEqual({ ok: false, code: 'noAI', message: NO_AI });
     expect(h.editor.proposeChanges).not.toHaveBeenCalled();
     expect(h.editor.ranges.size).toBe(0);
+    expect(h.ai.markUnusable).toHaveBeenCalledTimes(1);
+    expect(h.ai.markUnusable.mock.calls[0][0].logMeta).toMatchObject({ requestLogId: 'log-1' });
+    expect(h.ai.markUnusable.mock.calls[0][1]).toBe('marked_protected');
+    // Tekoäly pois while it came: the same, with its own reason; without a client that can mark nothing breaks
+    const off = harness();
+    off.ai.markUnusable = jest.fn(() => true);
+    const offPending = ask(off);
+    await flush();
+    off.settings.values.aiOff = true;
+    off.lastCall.accept(SHORTER);
+    await expect(offPending).resolves.toMatchObject({ ok: false, code: 'ai-off' });
+    expect(off.ai.markUnusable.mock.calls.map(call => call[1])).toEqual(['ai_off']);
+    const plain = harness();
+    const plainPending = ask(plain);
+    await flush();
+    plain.state.blockedChapters.add('chapter-1');
+    plain.lastCall.accept(SHORTER);
+    await expect(plainPending).resolves.toEqual({ ok: false, code: 'noAI', message: NO_AI });
   });
 
   test('no suggestion, a failure and a stop come back with the request layer\'s reason; the passage is let go', async () => {

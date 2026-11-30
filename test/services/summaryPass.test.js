@@ -740,7 +740,7 @@ describe('the wiring of app.js, ChapterSummaryField.js and ContextRow.js', () =>
 
   test('Mitä malli näkee explains the word after a stale summary\'s label', () => {
     const row = read('src/components/ContextRow.js');
-    expect(row).toContain("e('div', { className: 'faust-field__hint' }, MESSAGES.staleSummary)");
+    expect(row).toContain("e('div', { className: 'faust-field__hint faust-context-row__note' }, MESSAGES.staleSummary)");
     expect(row).toContain('part.staleChapters');
   });
 });
@@ -771,5 +771,75 @@ describe('prepare: awaited before the plan is made (stage P6)', () => {
       expect(ended.outcome).toBe('ok');
       expect(again.sent).toHaveLength(1);
     }
+  });
+});
+
+// Review A-05 of stages P1–P2, the verifier's and the fixer's notes, and the P11 follow-up 1's usage rule
+describe('cleanSummary after the P11 follow-up 1', () => {
+  test('a lone bold mark and italics go; underscores only as marks', () => {
+    expect(cleanSummary('Tiivistelmä: **Markdown-tiedostossa** on kursiivia ja lihavointia.')).toBe('Markdown-tiedostossa on kursiivia ja lihavointia.');
+    expect(cleanSummary('Markdown-tiedostossa** on kursiivia ja lihavointia.')).toBe('Markdown-tiedostossa on kursiivia ja lihavointia.');
+    expect(cleanSummary('Aino löytää **avaimen** ja lähtee *heti* talosta.')).toBe('Aino löytää avaimen ja lähtee heti talosta.');
+    expect(cleanSummary('Sana _kursiivi_ ja tiedosto_nimi jäävät **.')).toBe('Sana kursiivi ja tiedosto_nimi jäävät.');
+  });
+
+  test('a JSON answer gives its text: the summary key first, else its sentences; JSON without text is no summary', () => {
+    expect(cleanSummary('{"tiivistelma": "Aino saapuu taloon."}')).toBe('Aino saapuu taloon.');
+    expect(cleanSummary('```json\n{"summary": "Äiti saapuu taloon.", "henkilöt": ["Äiti"]}\n```')).toBe('Äiti saapuu taloon.');
+    expect(cleanSummary('{ "luku": 3, "tapahtumat": "Aino saapuu taloon ja löytää avaimen." }')).toBe('Aino saapuu taloon ja löytää avaimen.');
+    expect(cleanSummary('["Aino saapuu taloon.", "Hän löytää avaimen."]')).toBe('Aino saapuu taloon. Hän löytää avaimen.');
+    expect(cleanSummary('{"henkilöt": ["Aino", "Pekka"], "paikka": "talo"}')).toBe('');
+    // Cut at its limit: the pairs as far as they go, the unfinished sentence dropped
+    expect(cleanSummary('{"tiivistelmä": "Aino saapuu taloon. Hän löytää avai', 500, { cut: true })).toBe('Aino saapuu taloon.');
+    // Braces in prose are prose
+    expect(cleanSummary('{Aino} saapuu taloon.')).toBe('{Aino} saapuu taloon.');
+  });
+
+  test('judgeAnswer: JSON without a summary is unreadable, not empty', () => {
+    expect(judgeAnswer(answerOf('{"henkilöt": ["Aino"]}'), 500)).toMatchObject({ status: 'failed', reason: 'unreadable', message: 'tekoälyn vastausta ei voitu lukea tiivistelmäksi' });
+    expect(judgeAnswer(answerOf(''), 500)).toMatchObject({ status: 'failed', reason: 'empty' });
+    expect(judgeAnswer(answerOf('{"tiivistelmä": "Aino saapuu."}'), 500)).toEqual({ status: 'ok', text: 'Aino saapuu.' });
+  });
+
+  test('two paragraphs that open with dates are not a list; a numbered list is', () => {
+    expect(cleanSummary('1. joulukuuta Aino saapuu.\n2. joulukuuta hän lähtee.')).toBe('1. joulukuuta Aino saapuu. 2. joulukuuta hän lähtee.');
+    expect(cleanSummary('1. Aino saapuu.\n2. Hän lähtee.')).toBe('Aino saapuu. Hän lähtee.');
+    expect(cleanSummary('1) aino saapuu.\n2) hän lähtee.')).toBe('aino saapuu. hän lähtee.');
+  });
+
+  test('the full stop of a day and month is not a sentence end; a year at the end of a sentence is', () => {
+    expect(cleanSummary('Aino saapui 12.5. Helsingissä hän tapasi Pekan ja he puhuivat pitkään menneistä vuosista ja tulevasta.', 60))
+      .toBe('Aino saapui 12.5. Helsingissä hän tapasi Pekan ja he…');
+    expect(cleanSummary('Aino matkustaa 12.5. Helsinkiin. Siellä hän tapaa Pekan, joka on odottanut häntä pitkään asemalla.', 60))
+      .toBe('Aino matkustaa 12.5. Helsinkiin.');
+    expect(cleanSummary('Talo rakennettiin vuonna 1968. Siellä asui kolme sukupolvea, ja jokainen jätti siihen jälkensä seiniin.', 40))
+      .toBe('Talo rakennettiin vuonna 1968.');
+  });
+
+  // Fix round 1 of the P11 follow-up 1, review C-06: the date rule read every stop after two numbers as a date's
+  test('a time of day ends its sentence: after klo or kello, or when the second number is no month', () => {
+    expect(cleanSummary('Kokous alkoi kello 9.30. Pekka myöhästyi. Aino odotti häntä käytävällä pitkään.', 45)).toBe('Kokous alkoi kello 9.30. Pekka myöhästyi.');
+    expect(cleanSummary('Kokous alkoi kello 9.30. Pekka myöhästyi pitkästä aikaa.', 30)).toBe('Kokous alkoi kello 9.30.');
+    expect(cleanSummary('Juna lähti klo 18.45. Aino jäi asemalle odottamaan seuraavaa junaa yksin.', 60)).toBe('Juna lähti klo 18.45.');
+    // klo before a time whose second number could be a month
+    expect(cleanSummary('Juna lähti klo 9.05. Aino jäi asemalle odottamaan seuraavaa junaa yksin.', 60)).toBe('Juna lähti klo 9.05.');
+    expect(cleanSummary('Ovi aukesi Kello 7.10. Kukaan ei tullut sisään, vaikka kaikki odottivat.', 40)).toBe('Ovi aukesi Kello 7.10.');
+    // Without the word, a second number past twelve is a time
+    expect(cleanSummary('Hän tuli 21.40. Ketään ei ollut vastassa, ja asema oli jo suljettu yöksi.', 30)).toBe('Hän tuli 21.40.');
+    // A day and month stays inside the sentence, also December
+    expect(cleanSummary('Aino saapui 24.12. Helsingissä hän tapasi Pekan ja he puhuivat pitkään menneistä vuosista.', 60))
+      .toBe('Aino saapui 24.12. Helsingissä hän tapasi Pekan ja he…');
+  });
+
+  test('runSummary marks an unreadable answer on its usage row, never an empty one (the request layer says that)', async () => {
+    const marks = [];
+    const markUnusable = (given, reason) => marks.push([given.logId, reason]);
+    const unreadable = fakeRequests([answerOf('{"henkilöt": ["Aino"]}', { logId: 'log-j' })]);
+    const result = await runSummary({ text: CHAPTER, build: builderFor(project()), request: unreadable.request, markUnusable }).done;
+    expect(result).toMatchObject({ outcome: 'failed', reason: 'unreadable' });
+    expect(marks).toEqual([['log-j', 'unreadable']]);
+    await runSummary({ text: CHAPTER, build: builderFor(project()), request: fakeRequests([answerOf('')]).request, markUnusable }).done;
+    await runSummary({ text: CHAPTER, build: builderFor(project()), request: fakeRequests([answerOf('Aino saapuu taloon.')]).request, markUnusable }).done;
+    expect(marks).toHaveLength(1);
   });
 });

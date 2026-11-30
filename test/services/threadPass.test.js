@@ -460,3 +460,98 @@ describe('what the command tells when its run ends', () => {
     expect([THREAD_TEXT.confirm, THREAD_TEXT.reject, THREAD_TEXT.confirmAll]).toEqual(['Vahvista', 'Hylkää', 'Vahvista kaikki']);
   });
 });
+
+// The P11 follow-up 1: an answer that came but was not in the asked format says so on its usage row
+describe('an unreadable answer is marked on its usage row (markUnusable)', () => {
+  test('runThreads tells of an unparsed answer, never of a readable one', async () => {
+    const project = { structure: [{ id: 'l1', title: 'Luku 1', content: 'x', synopsis: 'Aino saapuu taloon ja löytää kirjeen.' }] };
+    const material = threadMaterial(project);
+    const marks = [];
+    const markUnusable = (given, reason) => marks.push([given.logId, reason]);
+    const failed = await runThreads({ material, build: builderFor(project, material.anchorId, 9000), request: fakeRequest([answer('Ei mitään luettavaa muotoa.', { logId: 'log-t' })]), markUnusable }).done;
+    expect(failed.reason).toBe('unparsed');
+    expect(marks).toEqual([['log-t', 'unreadable']]);
+    await runThreads({ material, build: builderFor(project, material.anchorId, 9000), request: fakeRequest([answer('LANKA: Kirje\nLUVUT: 1')]), markUnusable }).done;
+    expect(marks).toHaveLength(1);
+  });
+});
+
+// Review C-07 of stage P5 (the confirmation's split was app.js's) and the verifier's note 7 (a second run replaced the
+// first run's waiting proposals without a word): the P11 follow-up 1
+describe('confirming proposals and a second run (the P11 follow-up 1)', () => {
+  const { confirmProposals, keepWaiting, waitingSentence } = require('../../src/services/ai/threadPass');
+  const project = { structure: [{ id: 'l1', title: 'Avain', content: 'x' }, { id: 'l2', title: 'Kirjasto', content: 'y' }] };
+  const proposal = (name, chapters = [1]) => ({ name, type: 'subplot', chapters, resolved: false, resolvedIn: null, description: `${name} kulkee.`, questions: [] });
+  const waiting = { items: [proposal('Kirjeet'), proposal('Mökin myynti', [1, 2]), proposal('Avain')], model: 'deepseek' };
+  let id = 0;
+  const makeId = () => `thread-${++id}`;
+
+  test('Vahvista: the proposal becomes a thread unless its name is one, and leaves the list either way', () => {
+    const one = confirmProposals(waiting, [], { index: 1, project, now: '2026-11-30T10:00:00.000Z', makeId });
+    expect(one.add).toHaveLength(1);
+    expect(one.add[0]).toMatchObject({ name: 'Mökin myynti', source: 'ai', model: 'deepseek', introduced: { chapterId: 'l1' } });
+    expect(one.proposals.items.map(item => item.name)).toEqual(['Kirjeet', 'Avain']);
+    const there = confirmProposals(waiting, [{ name: 'kirjeet' }], { index: 0, project, makeId });
+    expect(there.add).toEqual([]);
+    expect(there.proposals.items.map(item => item.name)).toEqual(['Mökin myynti', 'Avain']);
+    // The last one leaves no list; an index that is not there changes nothing
+    expect(confirmProposals({ items: [proposal('Yksi')] }, [], { index: 0, project, makeId }).proposals).toBe(null);
+    expect(confirmProposals(waiting, [], { index: 9, project, makeId })).toEqual({ add: [], proposals: waiting });
+  });
+
+  test('Vahvista kaikki: every new name becomes a thread once; a name that is a thread stays a proposal', () => {
+    const twice = { items: [proposal('Kirjeet'), proposal('Avain'), proposal('KIRJEET')], model: null };
+    const all = confirmProposals(twice, [{ name: 'Avain' }], { project, now: '2026-11-30T10:00:00.000Z', makeId });
+    expect(all.add.map(thread => thread.name)).toEqual(['Kirjeet']);
+    expect(all.proposals.items.map(item => item.name)).toEqual(['Avain', 'KIRJEET']);
+    // Nothing new: the list as it was, the same object
+    expect(confirmProposals(all.proposals, [{ name: 'Avain' }, { name: 'Kirjeet' }], { project, makeId })).toEqual({ add: [], proposals: all.proposals });
+    expect(confirmProposals(null, [], { project })).toEqual({ add: [], proposals: null });
+  });
+
+  test('a second run keeps the proposals that wait; its proposal of a name takes the earlier one\'s place', () => {
+    const fresh = [proposal('Avain', [1, 2]), proposal('Ristön verkot', [2])];
+    const merged = keepWaiting(waiting.items, fresh);
+    expect(merged.items.map(item => [item.name, item.chapters])).toEqual([['Kirjeet', [1]], ['Mökin myynti', [1, 2]], ['Avain', [1, 2]], ['Ristön verkot', [2]]]);
+    expect(merged.kept).toBe(2);
+    expect(keepWaiting([], fresh)).toEqual({ items: fresh, kept: 0 });
+    expect(keepWaiting(undefined, undefined)).toEqual({ items: [], kept: 0 });
+    // A proposal carries the model of its own run (confirmProposals reads it before the list's)
+    const own = confirmProposals({ items: [{ ...proposal('Ristön verkot'), model: 'glm' }], model: 'deepseek' }, [], { index: 0, project, makeId });
+    expect(own.add[0].model).toBe('glm');
+  });
+
+  test('the notice says how many earlier proposals still wait', () => {
+    expect(waitingSentence(0)).toBe('');
+    expect(waitingSentence(1)).toBe('1 aiempi ehdotus odottaa yhä vahvistusta.');
+    expect(waitingSentence(1200)).toBe('1\u00a0200 aiempaa ehdotusta odottaa yhä vahvistusta.');
+    const report = threadsReport({ outcome: 'ok', proposals: [proposal('Uusi')], waiting: 2 }, { failureReason, asIsNotice });
+    expect(report.detail).toContain('2 aiempaa ehdotusta odottaa yhä vahvistusta.');
+    expect(threadsReport({ outcome: 'ok', proposals: [proposal('Uusi')] }, { failureReason, asIsNotice }).detail).not.toContain('odottaa');
+  });
+
+  // Fix round 1, review C-03: a second run that proposed nothing new kept the waiting ones without a word
+  test('a run with no new proposal says that the earlier ones still wait, and offers the way to them', () => {
+    const none = keepWaiting(waiting.items, []);
+    expect(none).toEqual({ items: waiting.items, kept: 3 });
+    expect(threadsReport({ outcome: 'ok', proposals: [], waiting: none.kept }, { failureReason, asIsNotice })).toEqual({
+      show: 'notice', kind: 'success',
+      text: 'Juonilankojen tunnistus valmis. Uusia ehdotuksia ei tullut.',
+      detail: '3 aiempaa ehdotusta odottaa yhä vahvistusta.',
+      keep: false, open: true
+    });
+    // With nothing waiting it reads as before
+    expect(threadsReport({ outcome: 'ok', proposals: [], waiting: 0 }, { failureReason, asIsNotice })).toMatchObject({
+      text: 'Juonilankojen tunnistus valmis. Juonilankoja ei tunnistettu.', open: false
+    });
+  });
+
+  test('the line under the list names the model of each proposal\'s own run, each once', () => {
+    const { proposalModels } = require('../../src/services/ai/threadPass');
+    expect(proposalModels(waiting)).toBe('Malli: deepseek');
+    const mixed = { items: [{ ...proposal('Kirjeet'), model: 'glm' }, { ...proposal('Avain'), model: 'deepseek' }, { ...proposal('Uusi'), model: 'deepseek' }], model: 'deepseek' };
+    expect(proposalModels(mixed)).toBe('Mallit: glm, deepseek');
+    expect(proposalModels({ items: [proposal('Kirjeet')], model: null })).toBe('');
+    expect(proposalModels(null)).toBe('');
+  });
+});

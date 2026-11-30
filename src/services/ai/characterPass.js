@@ -392,7 +392,27 @@ async function runCharacterRequest(ai, kind, prompt, instruction, holder = null)
   if (isHolder(holder)) holder.current = handle || null;
   const result = await Promise.resolve(handle && handle.result).catch((error) => ({ ok: false, error: { message: failureReason(error) } }));
   if (isHolder(holder) && holder.current === handle) holder.current = null;
-  return judgeCharacterAnswer(result);
+  const judged = judgeCharacterAnswer(result);
+  // An answer that came whole but could not be read as the asked JSON: its usage row says so, not `valmis` (the P11
+  // follow-up 1, P11 review A-04). A cut answer is said by the request layer itself
+  if (!judged.ok && judged.reason === CHARACTER_TEXT.unreadable) markUnreadable(ai, result);
+  return judged;
+}
+
+/**
+ * The usage row of an answer that came but could not be used says so (aiClient.markUnusable): a dialog calls this
+ * also when the JSON it got holds no questions or no character (builderResult). Nothing happens without a client
+ * that can mark.
+ * @param {object} ai the request client
+ * @param {object} resultOrMeta the request's result, or its logMeta (runCharacterRequest's outcome carries it)
+ */
+function markUnreadable(ai, resultOrMeta) {
+  if (!ai || typeof ai.markUnusable !== 'function' || !isRecord(resultOrMeta)) return false;
+  try {
+    return ai.markUnusable(resultOrMeta, 'unreadable') === true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -418,7 +438,7 @@ function stopCharacterRequest(holder) {
  * project).
  * @returns {{ok: true, value: object} | {ok: false, notice: {kind: string, text: string}}}
  */
-function builderResult(kind, outcome, context = {}) {
+function builderResult(kind, outcome, context = {}, ai = null) {
   const given = isRecord(outcome) ? outcome : { ok: false, reason: '' };
   if (given.ok === true && isRecord(given.data)) {
     if (kind === 'questions' && Array.isArray(given.data.questions)) return { ok: true, value: given.data };
@@ -428,6 +448,8 @@ function builderResult(kind, outcome, context = {}) {
       if (character) return { ok: true, value: character };
     }
   }
+  // JSON that holds no questions or no character could not be used: its usage row says so (the P11 follow-up 1)
+  if (given.ok === true) markUnreadable(ai, given.logMeta);
   return { ok: false, notice: characterNotice(kind, given.ok === true ? { reason: '' } : given) };
 }
 
@@ -544,5 +566,5 @@ module.exports = {
   CHARACTER, CHARACTER_TEXT, FIXED_VALUES,
   answerLanguageRule, castPlanPrompt, questionsPrompt, profilePrompt,
   characterRequest, readJsonAnswer, judgeCharacterAnswer, runCharacterRequest, stopCharacterRequest, characterNotice,
-  builderResult, profileFromAnswer
+  builderResult, profileFromAnswer, markUnreadable
 };
