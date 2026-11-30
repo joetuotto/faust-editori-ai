@@ -54,6 +54,7 @@ import { getAIClient } from '../services/ai/aiClient.js';
 import { getContextSession } from '../services/ai/contextSession.js';
 import { chaptersInOrder, isChapterBlocked } from '../services/ai/contextBuilder.js';
 import { chapterNumbers, hasNestedChapters } from '../services/project/chapterTimes.js';
+import { folderCases } from '../services/story/codex.js';
 import { failureReason } from '../services/ai/failureNotice.js';
 import { lemmasReady, getLemmaCache } from '../services/language/lemmaCache.js';
 import { relocateTarget } from '../editor/suggestionModel.js';
@@ -589,7 +590,7 @@ export function AssistantPanel(props) {
 
     e('div', { className: 'faust-panel__body faust-assistant__body', ref: bodyRef, onScroll: onBodyScroll, role: 'log', 'aria-label': 'Keskustelu' },
       turns.length === 0
-        ? e(EmptyState, { icon: 'star8', title: ASSISTANT_TEXT.emptyTitle, hint: ASSISTANT_TEXT.emptyHint })
+        ? e(EmptyState, { icon: 'star8', title: ASSISTANT_TEXT.emptyTitle, hint: ASSISTANT_TEXT.emptyHint(folderCases(project).of) })
         : conversation),
 
     e('div', { className: 'faust-panel__foot faust-assistant__foot' },

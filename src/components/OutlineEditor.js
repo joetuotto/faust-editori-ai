@@ -27,7 +27,7 @@
 import { icons } from './icons.js';
 import {
   BEATS, BEATS_TEXT, normalizeBeats, addBeat, editBeat, moveBeat, removeBeat, restoreBeat, rememberRemoval, removalLine, markDone, proposalsOf,
-  acceptProposals, rejectProposals, outlineSummary
+  acceptProposals, acceptAllCommand, rejectProposals, outlineSummary
 } from '../services/story/beats.js';
 import { OUTLINE_TEXT } from '../services/ai/outlinePass.js';
 import { formatCount } from '../services/format.fi.js';
@@ -123,7 +123,9 @@ function Command({ command, label, busyLabel, icon, primary }) {
   );
 }
 
-export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propose = null, hint = false, focusKey = 0, model = null, compact = false }) {
+// nonfiction: the section's hint and the new step's placeholder speak of what a chapter treats, not of scenes (the
+// final review, S3-F06)
+export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propose = null, hint = false, focusKey = 0, model = null, compact = false, nonfiction = false }) {
   const beats = normalizeBeats(chapter && chapter.beats);
   const proposals = proposalsOf(chapter);
   const [editingId, setEditingId] = useState(null);
@@ -152,13 +154,14 @@ export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propo
   };
   const addReason = full ? BEATS_TEXT.full : !draft.trim() ? BEATS_TEXT.addFirst : null;
   const summary = outlineSummary(beats);
+  const acceptAll = acceptAllCommand(beats.length, proposals.length);
 
   const body = e(React.Fragment, null,
     // Kirjoita rungosta was given for a chapter without an outline: what to do first
     hint && beats.length === 0 && e('div', { className: 'faust-callout faust-callout--info', role: 'status' },
       icons.info({ size: 16, className: 'faust-callout__icon' }),
       e('div', { className: 'faust-callout__body' }, BEATS_TEXT.noOutlineHint)),
-    beats.length === 0 && !hint && e('div', { className: 'faust-field__hint' }, BEATS_TEXT.hint),
+    beats.length === 0 && !hint && e('div', { className: 'faust-field__hint' }, nonfiction ? BEATS_TEXT.hintNonfiction : BEATS_TEXT.hint),
     beats.length > 0 && e('ol', { className: 'faust-outline', 'aria-label': BEATS_TEXT.title },
       beats.map((beat, index) => e(StepRow, {
         key: beat.id,
@@ -202,7 +205,7 @@ export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propo
         type: 'text',
         className: 'faust-input faust-input--sm faust-input--author',
         'aria-label': BEATS_TEXT.addLabel,
-        placeholder: BEATS_TEXT.addPlaceholder,
+        placeholder: nonfiction ? BEATS_TEXT.addPlaceholderNonfiction : BEATS_TEXT.addPlaceholder,
         maxLength: BEATS.MAX_TEXT,
         disabled: full,
         value: draft,
@@ -236,13 +239,14 @@ export function OutlineEditor({ chapter, onBeats, onChapter, write = null, propo
             }, BEATS_TEXT.accept)))))),
       e('div', { className: 'faust-outline__decide' },
         e('button', { type: 'button', className: 'faust-btn faust-btn--sm faust-btn--quiet', onClick: () => onChapter(ch => rejectProposals(ch)) }, BEATS_TEXT.rejectAll),
-        proposals.length > 1 && withReason(full ? BEATS_TEXT.full : null, e('button', {
+        // When not all fit, the button says how many it takes and its title how many wait (the final review, S2-05)
+        proposals.length > 1 && withReason(acceptAll.disabled ? acceptAll.title : null, e('button', {
           type: 'button',
           className: 'faust-btn faust-btn--sm',
-          disabled: full,
-          title: full ? BEATS_TEXT.full : undefined,
+          disabled: acceptAll.disabled,
+          title: acceptAll.title,
           onClick: () => { setRemoved([]); onChapter(ch => acceptProposals(ch)); }
-        }, `${BEATS_TEXT.acceptAll} (${formatCount(proposals.length)})`))),
+        }, acceptAll.label))),
       model && e('div', { className: 'faust-meta', style: { overflowWrap: 'anywhere' } }, `Malli: ${model}`)
     ),
 

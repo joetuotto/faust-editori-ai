@@ -78,6 +78,10 @@ const PASSAGE_NO_INSTRUCTION_TEXT = 'Ohjetta ei saatu. Mitään ei lähetetty.';
 // The chapter of the press is no longer the one on screen (another chapter opened while the instruction was spoken,
 // or no chapter is open): Liminal Engine's 'Vastauksen voi lisätä…' does not fit, nothing was sent (P11 review C-03)
 const PASSAGE_NO_CHAPTER_TEXT = 'Valinnan luku ei ole enää auki. Mitään ei lähetetty.';
+// The chapter was marked "Ei tekoälylle" while the request was on its way (the final review, S2-01 and S2-04): the
+// request had gone, so 'Mitään ei lähetetä.' is not true; what came is dropped and nothing of it enters the text
+const DRAFT_PROTECTED_TEXT = 'Luku merkittiin ”Ei tekoälylle”, joten luonnos hylättiin. Tekstiin ei lisätty mitään.';
+const ANSWER_PROTECTED_TEXT = 'Luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty. Tekstiin ei tehty ehdotuksia.';
 
 // Why Lähetä, Kirjoita and the quick actions are disabled while no model is chosen (menu spec B.8)
 const NO_MODEL_REASON = 'Valitse ensin malli';
@@ -1479,6 +1483,15 @@ function createQuickEdit(deps) {
       thinking: QUICK_EDIT_THINKING,
       onText: (delta, full) => {
         if (active !== request) return;
+        // Marked "Ei tekoälylle" while the draft streams: the request stops at once and nothing more is shown (the final
+        // review, S2-01); onWriteResult drops what came
+        if (request.protectedStop || context.isBlocked(project(), record.chapterId)) {
+          if (!request.protectedStop) {
+            request.protectedStop = true;
+            if (request.handle && typeof request.handle.cancel === 'function') request.handle.cancel();
+          }
+          return;
+        }
         request.textSoFar = full;
         const editor = getView() === record.view ? getEditor() : null;
         if (!editor) return;
@@ -1537,6 +1550,19 @@ function createQuickEdit(deps) {
         const leftId = record.chapterId;
         notify('info', DRAFT_LEFT_TEXT(chapterTitle(leftId)), showDraft ? { duration: 0, action: { label: SHOW_TEXT, onClick: () => showDraft(leftId) } } : undefined);
       }
+      return;
+    }
+
+    // The chapter was marked "Ei tekoälylle" while this attempt was written (the final review, S2-01): nothing of it
+    // may become text the author can accept, as the voice edit drops its answer and Liminal Engine adds none. The
+    // attempt goes (with the block when it was the only one), its usage row says why, and a notice says what happened.
+    // Earlier attempts of the block were written before the mark and stay, as a draft that waited before it does.
+    if (request.protectedStop || context.isBlocked(project(), record.chapterId)) {
+      if (first.status !== 'streaming') return;
+      if (!result.cancelled && typeof ai.markUnusable === 'function') ai.markUnusable(result, 'marked_protected');
+      editor.finishInsertBlock(record.blockId, { status: 'error', text: '', note: DRAFT_PROTECTED_TEXT });
+      if (gone() && record.step) reopenOrTell(record, pos, { blocked: DRAFT_PROTECTED_TEXT });
+      else notify('warning', DRAFT_PROTECTED_TEXT);
       return;
     }
 
@@ -1941,7 +1967,8 @@ function createQuickEdit(deps) {
             // The answer came and was dropped: its usage row says why, not `valmis` (the P11 follow-up 1, P11 review A-04)
             const why = later.code === 'noAI' ? 'marked_protected' : later.code === 'ai-off' ? 'ai_off' : null;
             if (why && typeof ai.markUnusable === 'function') ai.markUnusable(result, why);
-            return no(later.code, later.message);
+            // The request had gone: 'Mitään ei lähetetä.' would not be true (the final review, S2-04)
+            return no(later.code, later.code === 'noAI' ? ANSWER_PROTECTED_TEXT : later.message);
           }
           const range = editor.getRange(captured.rangeId);
           if (!range || !range.intact) {

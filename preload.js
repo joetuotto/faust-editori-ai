@@ -42,7 +42,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiGetProvider: () => ipcRenderer.invoke('ai:get-provider'),
   aiSetProvider: (settings) => ipcRenderer.invoke('ai:set-provider', settings),
   aiListCherryModels: () => ipcRenderer.invoke('ai:list-cherry-models'),
-  aiTestProvider: () => ipcRenderer.invoke('ai:test-provider'),
 
   // One request layer: always streaming, chunks tagged with the request id. Every AI feature sends through it (the
   // old handlers and their two entries went in the long-manuscript stage P11)

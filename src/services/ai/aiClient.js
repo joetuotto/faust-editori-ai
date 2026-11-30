@@ -194,6 +194,35 @@ function answerIssue(result) {
   return blank ? { issue: 'empty', reason: null } : null;
 }
 
+// Testaa yhteys of the AI settings (AIProviderSettings.js): one short request on the request layer, so that it has its
+// usage row and follows Tekoäly pois like every AI feature (A13; the final review, K-03: it went through two old SDK
+// wrappers of main). The text is fixed, so it can carry nothing of the manuscript
+const CONNECTION_TEST = Object.freeze({
+  action: 'connection-test',
+  label: 'Testaa yhteys',
+  question: 'Vastaa yhdellä sanalla: toimii',
+  answerTokens: 64,
+  stopped: 'Pyyntö pysäytettiin.'
+});
+
+/**
+ * What Testaa yhteys says of its request's result: the time the model took when it answered (whatever it said), a stop
+ * as it is, and a failure in the request layer's own sentence.
+ * @param {object} result the result of request()
+ * @param {(ms: number) => string} seconds the seconds as the panel writes them ('10,5')
+ * @returns {{kind: 'ok'|'info'|'error', text: string}}
+ */
+function connectionTestStatus(result, seconds) {
+  const res = isPlainObject(result) ? result : {};
+  if (res.cancelled) return { kind: 'info', text: CONNECTION_TEST.stopped };
+  if (res.ok === true) {
+    const took = typeof seconds === 'function' ? seconds(isFiniteNumber(res.ms) ? res.ms : 0) : String(res.ms);
+    return { kind: 'ok', text: `Yhteys toimii: malli vastasi ${took} sekunnissa.` };
+  }
+  const message = res.error && textOf(res.error.message) ? textOf(res.error.message) : `${FAILED_PREFIX}sovellus ei palauttanut vastausta.`;
+  return { kind: 'error', text: message };
+}
+
 /** A short note for chat-like displays; the text that arrived is always kept. */
 function stopNote(result) {
   if (!result) return '';
@@ -280,6 +309,8 @@ function createAIClient(deps = {}) {
   let scopeSource = typeof deps.getScope === 'function' ? deps.getScope : null;
 
   const running = new Map();    // handle id → cancel()
+  // handle id → () => boolean: writes the usage row of a request that was stopped but did not end in time (stopAndSettle)
+  const stopRows = new Map();
   const activityListeners = new Set();
   const cancelListeners = new Set();
   const promptHistory = new Map();   // model → last { promptChars, inputTokens }
@@ -521,7 +552,10 @@ function createAIClient(deps = {}) {
    * Stop every running request and wait, at most `waitMs`, until each has ended and handed its usage row to the
    * sink. The app calls this once replacing the open project is certain, just before it opens the other one (review
    * A-06 of stages P1–P2: a request cut off by opening another project was in neither project's log, because its row
-   * came after the switch; leaveProject.js says when the row is written into the file). Never rejects.
+   * came after the switch; leaveProject.js says when the row is written into the file). A request that has not ended
+   * when the wait runs out (main did not answer the stop in time) gets its row now, as stopped, from what is known of
+   * it (its sends, model and action; no token counts), and its own end writes no second one: its late answer would
+   * belong to no project (the final review, S2-03). Never rejects.
    * @param {number} [waitMs]
    * @returns {Promise<{stopped: number, rows: number}>} rows: the usage rows written meanwhile
    */
@@ -543,7 +577,13 @@ function createAIClient(deps = {}) {
       });
       cancelAll();
       if (running.size === 0) finish();
-      else setTimer(finish, Math.max(0, Number(waitMs) || 0));
+      else {
+        setTimer(() => {
+          if (done) return;
+          for (const writeStopRow of Array.from(stopRows.values())) writeStopRow();
+          finish();
+        }, Math.max(0, Number(waitMs) || 0));
+      }
     });
   }
 
@@ -620,7 +660,8 @@ function createAIClient(deps = {}) {
     const instruction = cutInstruction(meta.instruction, constants.LOG_INSTRUCTION_MAX);
 
     // enough: { at } once the caller has read what it needs of a streamed answer (opts.enough); see send()
-    const state = { cancelled: false, finished: false, sendId: null, cancelSent: false, sends: 0, enough: null };
+    // known: the model and budget once they are read (perform); rowId: the row stopAndSettle wrote for it (writeStopRow)
+    const state = { cancelled: false, finished: false, sendId: null, cancelSent: false, sends: 0, enough: null, known: null, rowId: null };
 
     // A callback of the caller must not be able to fail the request
     const tell = (name, ...args) => {
@@ -816,6 +857,8 @@ function createAIClient(deps = {}) {
 
     // The usage row of this request: one row, also when it was sent twice
     function deliverRow(result, verdict, sendResults, windowTokens) {
+      // stopAndSettle wrote it already, as stopped (writeStopRow)
+      if (state.rowId) return readScope() === scopeAtStart ? state.rowId : null;
       if (opts.log === false || !usageSink || sendResults.length === 0) return null;
       // A request that began under another project must not write into this one
       if (readScope() !== scopeAtStart) return null;
@@ -879,6 +922,18 @@ function createAIClient(deps = {}) {
       return row.id;
     }
 
+    // The row of a request that was stopped and has not ended when stopAndSettle's wait runs out: written now, as stopped,
+    // from what is known (the sends made, the model, the action; no token counts), so that it is in its own project's
+    // log before the other project opens (the final review, S2-03). Its own end then writes no second row
+    function writeStopRow() {
+      if (state.finished || state.rowId || state.sends === 0 || !state.known) return false;
+      const stopped = asCancelled(shape({ ok: true, text: '' }, state.known));
+      const sends = Array.from({ length: state.sends }, () => ({ usage: null, sawThinking: false, sent: true, delivered: true }));
+      const rowId = deliverRow(stopped, null, sends, state.known.windowTokens);
+      if (rowId) state.rowId = rowId;
+      return !!rowId;
+    }
+
     function finish(result, sendResults, windowTokens) {
       const verdict = edit ? judge(result) : null;
       const logId = deliverRow(result, verdict, sendResults, windowTokens);
@@ -916,6 +971,8 @@ function createAIClient(deps = {}) {
       // is left missing, so that main refuses the request with its own text
       const maxTokens = typeof opts.maxTokens === 'number' ? opts.maxTokens + headroom : undefined;
       const known = { model, provider, maxTokens: 0 };
+      // What a stop row needs, should stopAndSettle's wait run out (writeStopRow)
+      state.known = { model, provider, maxTokens: typeof maxTokens === 'number' ? maxTokens : 0, windowTokens };
 
       if (!state.cancelled) await cooldown();
       if (state.cancelled) return finish(asCancelled(shape({ ok: true, text: '' }, known)), [], windowTokens);
@@ -950,6 +1007,7 @@ function createAIClient(deps = {}) {
     }
 
     running.set(id, cancel);
+    stopRows.set(id, writeStopRow);
     announceActivity();
 
     const result = perform()
@@ -963,6 +1021,7 @@ function createAIClient(deps = {}) {
       .then((value) => {
         state.finished = true;
         running.delete(id);
+        stopRows.delete(id);
         announceActivity();
         return value;
       });
@@ -1011,7 +1070,7 @@ function getAIClient() {
 }
 
 module.exports = {
-  CLIENT_CONSTANTS, ROLES, ROLE_LABELS,
-  judgeEdit, reasonText, stopNote, answerIssue,
+  CLIENT_CONSTANTS, ROLES, ROLE_LABELS, CONNECTION_TEST,
+  judgeEdit, reasonText, stopNote, answerIssue, connectionTestStatus,
   createAIClient, getAIClient
 };

@@ -442,6 +442,29 @@ describe('lue_luku', () => {
     // A smaller room cuts sooner
     const small = await run('lue_luku', { luku: 4 }, { room: 1500 });
     expect(small.content.length).toBeLessThanOrEqual(1500);
+    // The read line names what was read, not the whole chapter (the final review, S2-07)
+    expect(result.read).toBe(READ_LABELS.range(4, 0, shown));
+    expect(result.read).toMatch(/^luku 4, merkit 0–\d/);
+    const smallShown = Number(/tässä merkit 0–(\d+)/.exec(small.content)[1]);
+    expect(small.read).toBe(READ_LABELS.range(4, 0, smallShown));
+  });
+
+  // The final review, S2-07: a span the question's room cut was labelled with the characters asked for
+  test('lue_kohde cut by the room left: the head, the note and the read line name the characters sent', async () => {
+    const whole = await run('lue_kohde', { luku: 4, alku: 0 });
+    expect(whole.cut).toBe(false);
+    expect(whole.read).toBe(READ_LABELS.range(4, 0, ASSISTANT_TOOLS.SPAN_CHARS));
+    const room = 1200;
+    const cut = await run('lue_kohde', { luku: 4, alku: 0 }, { room });
+    expect(cut.cut).toBe(true);
+    expect(cut.content.length).toBeLessThanOrEqual(room);
+    const end = Number(/tässä merkit 0–(\d+)/.exec(cut.content)[1]);
+    expect(end).toBeLessThan(ASSISTANT_TOOLS.SPAN_CHARS);
+    expect(cut.content.startsWith(RESULT_TEXT.spanHead(4, 'Torstai-ilta', 0, end, TORSTAI.length))).toBe(true);
+    expect(cut.content).toContain(RESULT_TEXT.spanCut(4, 0, end, TORSTAI.length));
+    expect(cut.read).toBe(READ_LABELS.range(4, 0, end));
+    // No generic cut on top of it: the result says once where it ends
+    expect(cut.content).not.toMatch(/koko tulos olisi/);
   });
 
   test('a chapter that is not there lists the chapters; an empty one says so; a missing number asks for it', async () => {

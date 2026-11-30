@@ -954,9 +954,18 @@ function PopoverFrame({ anchorRef, alignRef, withinRef, title, width, onClose, f
       // Inside a dialog (layer 'modal') the bar is under the scrim and the window is the limit.
       const bar = layer === 'modal' ? null : document.querySelector('.faust-statusbar');
       const barRect = bar ? bar.getBoundingClientRect() : null;
-      const floor = barRect && barRect.height > 0 ? Math.min(window.innerHeight - margin, barRect.top - 8) : window.innerHeight - margin;
+      // withinRef: a box the popover stays inside (the card view). Up and down too: at 1024 × 640 the card's Runko
+      // popover opened upwards over the window's header (the final review, S1-F02)
+      const within = withinRef && withinRef.current;
+      const withinRect = within ? within.getBoundingClientRect() : null;
+      const boxed = !!withinRect && withinRect.height > 0;
+      const floor = Math.min(
+        barRect && barRect.height > 0 ? Math.min(window.innerHeight - margin, barRect.top - 8) : window.innerHeight - margin,
+        boxed ? withinRect.bottom - margin : Infinity
+      );
+      const ceiling = boxed ? Math.max(margin, withinRect.top + margin) : margin;
       const below = floor - rect.bottom - gap;
-      const above = rect.top - gap - margin;
+      const above = rect.top - gap - ceiling;
       const upwards = below < 160 && above > below;
       el.style.setProperty('--popover-max-h', Math.max(0, upwards ? above : below) + 'px');
       const width = el.offsetWidth;
@@ -967,10 +976,8 @@ function PopoverFrame({ anchorRef, alignRef, withinRef, title, width, onClose, f
       const edge = alignRef && alignRef.current;
       const edgeRect = edge ? edge.getBoundingClientRect() : null;
       if (edgeRect && edgeRect.width > 0) left = Math.max(margin, Math.min(window.innerWidth - margin, edgeRect.right - margin) - width);
-      // withinRef: a box the popover stays inside from side to side (the card view: the card's Runko popover lay over
-      // the Tietopaneeli beside it at 1024 × 640; P11 follow-up 2, amendment A7's backlog)
-      const within = withinRef && withinRef.current;
-      const withinRect = within ? within.getBoundingClientRect() : null;
+      // withinRef from side to side as well (the card view: the card's Runko popover lay over the Tietopaneeli beside it
+      // at 1024 × 640; P11 follow-up 2, amendment A7's backlog)
       if (withinRect && withinRect.width > width + 2 * margin) {
         left = Math.max(withinRect.left + margin, Math.min(left, withinRect.right - margin - width));
       }

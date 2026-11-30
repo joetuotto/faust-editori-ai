@@ -707,8 +707,9 @@ export function ReviewPanel(props) {
       (!finding.located || finding.approx || severity || summaryOnly) && e('span', { className: 'faust-finding__badges' },
         !finding.located && e('span', { className: 'faust-chip faust-chip--plain', title: TEXT.unlocatedTitle }, TEXT.unlocated),
         finding.located && finding.approx && e('span', { className: 'faust-chip faust-chip--plain', title: TEXT.approxTitle }, TEXT.approx),
-        // No entry of Jatkuvuuskirja and no Tarinakansio entry stands behind the finding
-        summaryOnly && e('span', { className: 'faust-chip faust-chip--plain', title: SUMMARY_ONLY.hint }, SUMMARY_ONLY.label),
+        // No entry of Jatkuvuuskirja and no Tarinakansio entry stands behind the finding (the folder by its name in the
+        // project: the final review, S3-F02)
+        summaryOnly && e('span', { className: 'faust-chip faust-chip--plain', title: SUMMARY_ONLY.hintFor(folderCases(project).into) }, SUMMARY_ONLY.label),
         severity && e('span', { className: `faust-chip faust-chip--dot faust-chip--${severity.role}` }, severity.word)),
       active && finding.note && !feedback && e('span', { className: 'faust-finding__note' }, finding.note),
       active && finding.suggestion && !isFeedbackFinding(finding) && e('span', { className: 'faust-finding__note' }, `${TEXT.suggestion} ${finding.suggestion}`),
@@ -751,7 +752,8 @@ export function ReviewPanel(props) {
       active && ref && entries.length === 0 && e('span', { className: 'faust-finding__note' }, `Vertaa: ${ref.label}`),
       active && ref && entries.length === 0 && (ref.located
         ? e('span', { className: 'faust-finding__quote' }, `”${shownQuote(ref.quote) || ''}”`)
-        : e('span', { className: 'faust-finding__badges' }, e('span', { className: 'faust-chip faust-chip--plain' }, TEXT.noCompare))),
+        // A long chip: it wraps inside the card rather than running past it (the final review, S3-F03)
+        : e('span', { className: 'faust-finding__badges' }, e('span', { className: 'faust-chip faust-chip--plain faust-chip--wrap' }, TEXT.noCompare))),
       active && (canFix || openRef || url) && e('span', { className: 'faust-finding__actions', onClick: stop },
         canFix && e('button', {
           type: 'button',

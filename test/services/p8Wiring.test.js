@@ -63,7 +63,9 @@ describe('Magnum Opus writes from the outline through the write flow, one draft 
 
   test('the bar stands in the dock after pending suggestions; its command and place go to the run', () => {
     // The voice edit's comparison card left the dock in stage P11: its answer is suggestions, shown by the suggestion bar
-    expect(app).toContain("return e('div', { className: 'faust-dock' }, dockSuggestionsFirst ? dockSuggestionBar : dockOutlineBar || (voiceBarShown ? voiceBar : dockSuggestionBar));");
+    // The order is outlineRun.js dockOccupant (a running voice edit wins over the bar: the final review, S2-02)
+    expect(app).toContain("return e('div', { className: 'faust-dock' }, occupant === 'outline' ? dockOutlineBar : occupant === 'voice' ? voiceBar : dockSuggestionBar);");
+    expect(app).toContain('suggestionsPending: dockSuggestionsFirst,');
     expect(app).toContain('onPlace: (place) => outlineRunRef.current.setPlace(place),');
     expect(app).toContain('onWrite: () => writeNextStep(),');
     expect(app).toContain('onShow: () => showStepDraft(),');

@@ -32,7 +32,7 @@ const { KINDS } = require('../story/ledger.js');
 // The reason of '<Toiminto> epäonnistui: <syy>.' and the sentences shown as they are (a stop, the
 // Tekoäly pois switch, the Ei tekoälylle wire guard): one rule with the other AI commands
 const { failureReason, asIsNotice } = require('./failureNotice.js');
-const { formatCount } = require('../format.fi.js');
+const { formatCount, AI_OFF_SENTENCE } = require('../format.fi.js');
 
 const LEDGER_PASS = Object.freeze({
   // The visible answer: the trial's largest was 657 tokens for 9 entries
@@ -708,7 +708,8 @@ const inChapter = (chapterTitle) => (titleOf(chapterTitle) ? ` luvussa ”${titl
 
 /**
  * What Poimi kirjaukset tells in a notice when its run ends.
- * @param {{outcome: string, message?: string|null}} result the run's result
+ * @param {{outcome: string, message?: string|null, cutBy?: string}} result the run's result; cutBy 'ai_off': a stop that
+ *   Tekoäly pois made (main stops every request when it is turned on)
  * @param {{added?: number, skipped?: number}} [merged] what reached the chapter's list (addProposals of ledger.js); skipped:
  *   the model's drafts the list already had (the notice says how many, P11 follow-up 2)
  * @param {string} [chapterTitle] the chapter the run was made in: the notice names it
@@ -736,6 +737,12 @@ function extractionReport(result, merged, chapterTitle) {
     // Ei tekoälylle wire guard), then where the new entries are decided
     const why = joinDetail(asText(given.message).trim(), already, place);
     return notice('warning', `Poiminta jäi kesken${where}: osa luvusta jäi lukematta.${got}`, why, true);
+  }
+  // Cut by Tekoäly pois while it ran (the caller marks it: cutBy 'ai_off'): said as cut, with the reason, as Analysoi luku
+  // says it, not as the author's stop (the final review, S3-F04)
+  if (given.outcome === 'stopped' && given.cutBy === 'ai_off') {
+    const got = added > 0 ? ` ${capital(newCount(added))} ehti valmistua.` : '';
+    return notice('info', `Poiminta keskeytyi${where}. ${AI_OFF_SENTENCE}${got}`, joinDetail(already, place), false);
   }
   if (given.outcome === 'stopped') {
     if (added === 0) return notice('info', TEXT.stopped, already || undefined, false);

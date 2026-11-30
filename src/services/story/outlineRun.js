@@ -399,4 +399,43 @@ function startAction(opened) {
   return 'no-chapter';
 }
 
-module.exports = { createOutlineRun, outlineCommandState, startAction, OUTLINE_RUN_TEXT, PLACES };
+/**
+ * Which bar the editor's dock shows (R-62: one occupant). Pending suggestions first (the bar of Kirjoita rungosta yields
+ * to the suggestion bar, A7). Then a running voice edit: while the microphone listens, or the edit's request runs, the
+ * voice bar shows it whatever else is open (the final review, S2-02: with the outline bar open the author never saw
+ * `Kuunnellaan – puhu nyt`). Then the outline bar, which keeps the dock over a selection: Kohdistimeen reads the
+ * selection, and the voice edit can be started from the menu. Then the voice bar for a selection, then the suggestion
+ * bar's other states.
+ * @param {{suggestionsPending?: boolean, outline?: boolean, voiceShown?: boolean, voiceActive?: boolean}} input
+ *   outline: the outline bar has something to show; voiceShown: the voice bar would show (a selection, AI on, the
+ *   chapter not marked); voiceActive: the voice edit listens or its request runs
+ * @returns {'suggestions'|'voice'|'outline'}
+ */
+function dockOccupant(input) {
+  const given = isRecord(input) ? input : {};
+  if (given.suggestionsPending === true) return 'suggestions';
+  if (given.voiceShown === true && given.voiceActive === true) return 'voice';
+  if (given.outline === true) return 'outline';
+  if (given.voiceShown === true) return 'voice';
+  return 'suggestions';
+}
+
+/**
+ * Näytä luonnos: how much further down the page goes, after the draft's start was brought near the top, so that the
+ * draft's foot (its last lines and the row Hylkää · Uusi yritys · Hyväksy) stands `gap` px above the dock's occupant.
+ * At 1024 × 640 the bar of Kirjoita rungosta covered that row (the final review, S1-F01). When the draft is taller than
+ * the room above the bar, its foot wins: the buttons are what the author needs to reach. 0 when nothing lies under the
+ * bar. All values in px of the window.
+ * @param {{blockBottom: number, barTop: number|null, gap?: number}} input  barTop: null when the dock is empty
+ * @returns {number}
+ */
+function draftScrollStep(input) {
+  const given = isRecord(input) ? input : {};
+  const bottom = Number(given.blockBottom);
+  const bar = Number(given.barTop);
+  const gap = Number.isFinite(given.gap) ? Math.max(0, given.gap) : 16;
+  if (given.barTop == null || !Number.isFinite(bottom) || !Number.isFinite(bar)) return 0;
+  return Math.max(0, Math.ceil(bottom - (bar - gap)));
+}
+
+module.exports = { createOutlineRun, outlineCommandState, startAction, dockOccupant, draftScrollStep, OUTLINE_RUN_TEXT, PLACES };

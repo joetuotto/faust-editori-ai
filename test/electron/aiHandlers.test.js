@@ -153,9 +153,10 @@ describe('keys and settings (A-L11, A-L12)', () => {
     }
     expect(typeof mockState.handlers['ai:request']).toBe('function');
     expect(typeof mockState.handlers['ai:cancel']).toBe('function');
-    expect(typeof mockState.handlers['ai:test-provider']).toBe('function');
+    // Testaa yhteys sends through ai:request since the final review (K-03): its own handler went with the two wrappers
+    expect(mockState.handlers['ai:test-provider']).toBeUndefined();
     const preload = fs.readFileSync(path.join(__dirname, '..', '..', 'preload.js'), 'utf8');
-    expect(preload).not.toMatch(/claudeAPI|claudeAPIStream|claude-api|claude-stream-chunk|loadChatMemory|saveChatMemory|chat:load-memory|chat:save-memory/);
+    expect(preload).not.toMatch(/claudeAPI|claudeAPIStream|claude-api|claude-stream-chunk|loadChatMemory|saveChatMemory|chat:load-memory|chat:save-memory|aiTestProvider|ai:test-provider/);
     expect(preload).toContain("return ipcRenderer.invoke('ai:request', request).finally(() => aiChunkHandlers.delete(id));");
   });
 });
@@ -227,31 +228,32 @@ describe('the "Ei tekoälylle" wire guard (E-7)', () => {
   });
 });
 
-// Testaa yhteys (ai:test-provider) is the last caller of the two wrappers; until the long-manuscript stage P11 the old
-// handlers used them too
-describe('the wrappers of Testaa yhteys choose no model themselves (A-L13, A-L16)', () => {
-  test('in Cherry Studio mode the selected gateway model answers a call without a model', async () => {
+// Testaa yhteys sends through ai:request since the final review (K-03); the two SDK-shaped wrappers of main it alone used
+// are gone. What they did for it, the request layer does for every request: these cases hold it there
+describe('the request layer chooses the model the wrappers of Testaa yhteys chose (A-L13, A-L16)', () => {
+  test('in Cherry Studio mode the selected gateway model answers a request without a model', async () => {
     await invoke('keys:set', { name: 'CHERRY_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'cherry', model: 'p:model-a' });
-    expect(await invoke('ai:test-provider')).toMatchObject({ success: true, text: 'toimii' });
+    await invoke('ai:request', { id: 'test-1', messages: [{ role: 'user', content: 'Vastaa yhdellä sanalla: toimii' }], maxTokens: 64 });
     expect(mockState.calls[0].params.model).toBe('p:model-a');
   });
 
-  test('Claude directly: the model field decides, temperature is never sent and max_tokens is at least 16 000', async () => {
+  test('Claude directly: the model field decides and temperature is never sent', async () => {
     await invoke('keys:set', { name: 'ANTHROPIC_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'anthropic', anthropicModel: 'claude-model-x' });
-    await invoke('ai:test-provider');
+    await invoke('ai:request', { id: 'test-2', messages: [{ role: 'user', content: 'Vastaa yhdellä sanalla: toimii' }], maxTokens: 16064, temperature: 0 });
     const { params } = mockState.calls[0];
     expect(params.model).toBe('claude-model-x');
     expect(params).not.toHaveProperty('temperature');
-    expect(params.max_tokens).toBe(16000);
+    expect(params.max_tokens).toBe(16064);
   });
 
-  test('Claude directly without a model field gives its reason', async () => {
+  test('Claude directly without a model field gives its reason and sends nothing', async () => {
     await invoke('keys:set', { name: 'ANTHROPIC_API_KEY', value: KEY });
     await invoke('ai:set-provider', { provider: 'anthropic', anthropicModel: '' });
-    const result = await invoke('ai:test-provider');
-    expect(result).toEqual({ success: false, error: 'Claude-mallia ei ole valittu. Valitse malli tietopaneelin Tekoäly-välilehdellä.' });
+    const result = await invoke('ai:request', { id: 'test-3', messages: [{ role: 'user', content: 'Vastaa yhdellä sanalla: toimii' }], maxTokens: 64 });
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatchObject({ code: 'no_model', message: 'Claude-mallia ei ole valittu. Valitse malli tietopaneelin Tekoäly-välilehdellä.' });
     expect(mockState.calls).toEqual([]);
   });
 
@@ -411,9 +413,9 @@ describe('the Cherry Studio on this computer', () => {
     expect(JSON.stringify([provider, keys])).not.toContain(LOCAL.key);
     expect(JSON.stringify([provider, keys])).not.toContain(PASTED);
 
-    // The request goes to the gateway with the gateway's own key and Cherry Studio's default model
-    const tested = await invoke('ai:test-provider');
-    expect(tested.success).toBe(true);
+    // The request goes to the gateway with the gateway's own key and Cherry Studio's default model (Testaa yhteys is an
+    // ai:request since the final review, K-03)
+    await invoke('ai:request', { id: 'gw-1', messages: [{ role: 'user', content: 'Vastaa yhdellä sanalla: toimii' }], maxTokens: 64 });
     const client = mockState.clients[mockState.clients.length - 1];
     expect(client.options).toMatchObject({ apiKey: LOCAL.key, baseURL: LOCAL.url });
     expect(mockState.calls[mockState.calls.length - 1].params.model).toBe(LOCAL.defaultModel);

@@ -3116,6 +3116,32 @@ describe('Jatkuvuus over the whole book and with reasoning (stage P5)', () => {
     expect(h.controller.isRunning()).toBe(false);
   });
 
+  // The final review, S3-F04: a run cut by Tekoäly pois read `pysäytettiin`, as if the author had stopped it
+  test('Tekoäly pois during the run: the chapter and the whole read as cut by the setting, not as stopped', async () => {
+    let off = false;
+    const h = start({ deps: { aiOffNow: () => off } });
+    const second = deferred();
+    h.queue.push(answer(EYES_ANSWER.replace('Marketta katsoi häntä sinisillä silmillään.', 'Hänellä oli harmaat silmät.')), answer(STANDS), second);
+    const started = h.controller.runBook(continuity, { label: 'Tarkista koko kirja' });
+    await settle();
+    await settle();
+    // Main stops every request when the switch is turned; the answer that still comes is not read
+    off = true;
+    second.resolve(answer('EI HAVAINTOJA'));
+    const summary = await started.done;
+    expect(summary).toMatchObject({ outcome: 'stopped', total: 3 });
+    expect(summary.rows.map(row => [row.chapterId, row.outcome, row.cutBy || null])).toEqual([['c1', 'ok', null], ['c4', 'stopped', 'ai_off']]);
+    const { describeBook, bookReport } = require('../../src/services/review/chapterReview');
+    const described = describeBook(summary);
+    expect(described.title).toBe('Koko kirjan tarkistus keskeytyi: tarkistettu 1 luku 3:sta, 1 havainto. Tekoäly pois -asetus on päällä.');
+    expect(described.lines[1]).toMatch(/^Luku \d+: .+ – keskeytyi\. Tekoäly pois -asetus on päällä\.$/);
+    expect(bookReport(summary).text).toBe(described.title);
+    // The author's own stop still reads pysäytettiin
+    const own = describeBook({ ...summary, rows: summary.rows.map(({ cutBy, ...row }) => row) });
+    expect(own.title).toBe('Koko kirjan tarkistus pysäytettiin: tarkistettu 1 luku 3:sta, 1 havainto.');
+    expect(own.lines[1]).toMatch(/ – pysäytettiin$/);
+  });
+
   test('a chapter that fails by itself does not end the run; a failure every chapter would meet does', async () => {
     const h = start();
     h.queue.push(failure('http_502', 'Yhdyskäytävä ei vastannut (502).'), answer(EYES_ANSWER), answer(STANDS), answer('EI HAVAINTOJA'));

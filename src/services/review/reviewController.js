@@ -1096,7 +1096,9 @@ function createReviewController(deps) {
       // The chapter was read without any entry of Jatkuvuuskirja to compare it with: the book's result counts these
       ...(!gone && summary.basis ? { basis: summary.basis } : null),
       // Its listed rows could not be asked again and are shown as first listed: the book's result names the chapter
-      ...(!gone && summary.unasked > 0 ? { unasked: summary.unasked } : null)
+      ...(!gone && summary.unasked > 0 ? { unasked: summary.unasked } : null),
+      // Cut by Tekoäly pois, not stopped by the author: the book's result says so (the final review, S3-F04; A3's A-06)
+      ...(!gone && summary.cutBy === 'ai_off' ? { cutBy: 'ai_off' } : null)
     });
 
     const ends = (!gone && summary.outcome === 'stopped') || summary.reasons.some(reason => BOOK_ENDING_REASONS.includes(reason));

@@ -888,6 +888,33 @@ describe('runProofread', () => {
     expect(stubborn.result.setAside.map(aside => [aside.key, aside.reason])).toEqual([['L1', 'missing'], ['L3', 'missing']]);
   });
 
+  // The final review, K-02 (A13: one rule for usage rows): an answer whose lines could not be used reads `valmis`
+  test('an answer none of whose lines were used, or one the halves replace, is marked unreadable on its usage row', async () => {
+    const marks = [];
+    const markUnusable = (answer, reason) => marks.push([answer.logMeta.requestLogId, reason]);
+    // The first answer is replaced by the halves: marked; the halves were used in part: not marked
+    const stubborn = await run(FOUR, (lines) => accepted(`[1] ${addComma(lines[0].text)}`), { markUnusable });
+    expect(stubborn.calls).toHaveLength(3);
+    expect(marks).toEqual([['log-7', 'unreadable']]);
+
+    // A batch of one line whose line came twice: nothing of it was used
+    marks.length = 0;
+    const one = 'Hän sanoi että tulee.';
+    const doubled = await run(one, (lines) => accepted(`[1] ${addComma(lines[0].text)}\n[1] ${lines[0].text}`), { markUnusable });
+    expect(doubled.result.setAside.map(aside => aside.reason)).toEqual(['duplicate']);
+    expect(marks).toEqual([['log-7', 'unreadable']]);
+
+    // Two of four lines out of place: the answer was used for the other two, and its row stays as it is
+    marks.length = 0;
+    await run(FOUR, (lines) => accepted([`[1] ${addComma(lines[0].text)}`, `[2] ${addComma(lines[1].text)}`, `[2] ${lines[1].text}`, `[4] ${addComma(lines[3].text)}`].join('\n')), { markUnusable });
+    expect(marks).toEqual([]);
+    // A whole answer: no mark; without a marker nothing breaks
+    await run(FOUR, fixing(addComma), { markUnusable });
+    expect(marks).toEqual([]);
+    const plain = await run(one, (lines) => accepted(`[1] a\n[1] b`));
+    expect(plain.result.status).toBe('done');
+  });
+
   test('runProofread sets aside one bad line and keeps the rest of the batch', async () => {
     const reply = (lines) => accepted([
       `[1] ${addComma(lines[0].text)}`,

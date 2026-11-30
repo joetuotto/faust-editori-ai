@@ -107,7 +107,7 @@ import { OutlineEditor } from './src/components/OutlineEditor.js';
 import { OutlineBar } from './src/components/OutlineBar.js';
 import { BEATS_TEXT, outlineLabel, proposalsOf, withProposals } from './src/services/story/beats.js';
 import { runChapterOutline, stepTask, proposeNotice, stepNotice, OUTLINE_TEXT } from './src/services/ai/outlinePass.js';
-import { createOutlineRun, outlineCommandState, startAction, OUTLINE_RUN_TEXT } from './src/services/story/outlineRun.js';
+import { createOutlineRun, outlineCommandState, startAction, dockOccupant, draftScrollStep, OUTLINE_RUN_TEXT } from './src/services/story/outlineRun.js';
 import { findVersion, restoreVersion as restoreChapterVersion, rateVersion as rateChapterVersion } from './src/services/project/chapterVersions.js';
 import {
   TextPromptDialog, ConfirmDialog, ShortcutsDialog, ExportDialog, CollectionDialog,
@@ -3203,7 +3203,10 @@ function FAUSTApp() {
         }
       }
 
-      const report = extractionReport(result, merged, titleOfChapter(chapterId));
+      // A stop that Tekoäly pois made (main stops every request when it is turned on) is said as such (the final review,
+      // S3-F04), as Analysoi luku says it
+      const cutByAiOff = result.outcome === 'stopped' && getSettingsStore().get('aiOff', false) === true;
+      const report = extractionReport(cutByAiOff ? { ...result, cutBy: 'ai_off' } : result, merged, titleOfChapter(chapterId));
       if (report.show === 'notice') {
         // New entries whose list is on screen need no way to them; elsewhere the notice stays and offers Näytä
         const onScreen = ledgerShownRef.current && liveContentRef.current.chapterId === chapterId;
@@ -3304,12 +3307,26 @@ function FAUSTApp() {
     else if (result.message) notify(result.code === 'conflict' || result.code === 'prompt' ? 'warning' : 'info', result.message);
   };
 
-  // Näytä luonnos of the bar: the page goes to the step's draft, which may stand out of sight (stage P8 review, A-01)
+  // Näytä luonnos of the bar: the page goes to the step's draft, which may stand out of sight (stage P8 review, A-01).
+  // Then, once the page has moved and the draft is drawn, its foot is brought above the dock's occupant: at 1024 × 640
+  // the bar covered the draft's last lines and its Hylkää · Uusi yritys · Hyväksy (the final review, S1-F01)
   const showStepDraft = () => {
     const editor = editorRef.current;
     const block = editor && typeof editor.getInsertBlock === 'function' ? editor.getInsertBlock() : null;
     if (!block || !Number.isFinite(block.pos) || typeof editor.scrollToPos !== 'function') return;
     editor.scrollToPos(block.pos, Math.round((editor.clientHeight || 0) / 8));
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const scroller = editorRef.current;
+      if (scroller !== editor || !scroller.isConnected) return;
+      const drawn = scroller.querySelector('.cm-faust-block');
+      const page = scroller.closest('.faust-page');
+      const occupant = page && page.querySelector(':scope > .faust-dock > *');
+      if (!drawn || !occupant) return;
+      // The occupant's resting top (it rises a few px as it appears): the dock's bottom less its height
+      const barTop = occupant.parentElement.getBoundingClientRect().bottom - occupant.offsetHeight;
+      const step = draftScrollStep({ blockBottom: drawn.getBoundingClientRect().bottom, barTop });
+      if (step > 0) scroller.scrollTop += step;
+    }));
   };
   // Näytä of the notice about a draft stopped by leaving its chapter (fix round 1 of the P11 follow-up 2, review C-05;
   // rule A3): the chapter opens, and the page goes to the draft when the chapter keeps one. Called through openDraftRef,
@@ -4405,8 +4422,11 @@ function FAUSTApp() {
     return () => clearTimeout(timer);
   }, [activeChapter?.content]);
 
-  // Chapters as the export dialog lists them
-  const exportableChapters = project.structure
+  // Chapters as the export dialog lists them: every chapter with text in reading order, a chapter under another one too,
+  // as the export itself takes them (utils/manuscript.js collectChapters). The top level alone left an open nested
+  // chapter's Avoin luku disabled as `luvussa ei ole tekstiä` (the final review, K-05)
+  const exportItems = flatChapters(project.structure);
+  const exportableChapters = exportItems
     .filter(chapter => (chapter.content || '').trim())
     .map(chapter => ({ id: chapter.id, title: chapter.title || 'Nimetön luku', words: countWords(chapter.content) }));
 
@@ -4496,7 +4516,7 @@ function FAUSTApp() {
       open: showExportModal,
       onClose: () => setShowExportModal(false),
       chapters: exportableChapters,
-      skipped: project.structure.length - exportableChapters.length,
+      skipped: exportItems.length - exportableChapters.length,
       activeChapterId: activeChapter ? activeChapter.id : null,
       onExport: ({ format, chapterIds }) => window.electronAPI.exportManuscript({ project, format, chapterIds })
     }),
@@ -5257,7 +5277,8 @@ function FAUSTApp() {
                 // Kirjoita rungosta opens the chapter in the editor, where the bar stands
                 write: commands.write && { ...commands.write, onClick: () => { outlinePop.close(); writeFromOutline(chapter.id); } },
                 propose: commands.propose,
-                model: outlineModels[chapter.id] || null
+                model: outlineModels[chapter.id] || null,
+                nonfiction: projectKind(project) === 'nonfiction'
               }));
           })()
         ) :
@@ -5988,9 +6009,16 @@ function FAUSTApp() {
             ) : null;
 
             // Kirjoita rungosta (stage P8) after pending suggestions and before the voice bar: its own draft is a block in
-            // the text, not one of the suggestions the bar counts
-            // The voice edit's answer is suggestions (stage P11): the suggestion bar shows them, as any other's
-            return e('div', { className: 'faust-dock' }, dockSuggestionsFirst ? dockSuggestionBar : dockOutlineBar || (voiceBarShown ? voiceBar : dockSuggestionBar));
+            // the text, not one of the suggestions the bar counts. A running voice edit (listening, or its request) wins over
+            // the outline bar, so the author sees that the microphone listens (the final review, S2-02; outlineRun.js
+            // dockOccupant). The voice edit's answer is suggestions (stage P11): the suggestion bar shows them, as any other's
+            const occupant = dockOccupant({
+              suggestionsPending: dockSuggestionsFirst,
+              outline: !!dockOutlineBar,
+              voiceShown: voiceBarShown,
+              voiceActive: voiceState === 'listening' || voiceState === 'processing'
+            });
+            return e('div', { className: 'faust-dock' }, occupant === 'outline' ? dockOutlineBar : occupant === 'voice' ? voiceBar : dockSuggestionBar);
           })()
         )
       ),
@@ -6544,7 +6572,8 @@ function FAUSTApp() {
               propose: commands.propose,
               hint: outlineFocus.hint && outlineFocus.chapterId === activeChapter.id,
               focusKey: outlineFocus.chapterId === activeChapter.id ? outlineFocus.tick : 0,
-              model: outlineModels[activeChapter.id] || null
+              model: outlineModels[activeChapter.id] || null,
+              nonfiction: projectKind(project) === 'nonfiction'
             });
           })(),
 

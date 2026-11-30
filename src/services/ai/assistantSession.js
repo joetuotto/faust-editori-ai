@@ -90,7 +90,9 @@ const ASSISTANT_TEXT = Object.freeze({
   asking: 'Kysyvä tila',
   askingHint: 'Liminal Engine kysyy ja ehdottaa vaihtoehtoja, mutta ei kirjoita tekstiä.',
   emptyTitle: 'Kysy kirjastasi tai pyydä luonnos.',
-  emptyHint: 'Liminal Engine näkee Tarinakansion, Jatkuvuuskirjan vahvistetut kirjaukset, lukujen tiivistelmät ja avoimen luvun tekstin kohdistimen ympäriltä. Mikään sen vastaus ei tule lukuun ilman hyväksyntääsi.',
+  // The folder by its name in the project (codex.folderCases(project).of): Käsikirjoituksen kansion in a nonfiction
+  // project (the final review, S3-F01; A14's C-14 asks for the folder's cases everywhere)
+  emptyHint: (folderOf = 'Tarinakansion') => `Liminal Engine näkee ${folderOf}, Jatkuvuuskirjan vahvistetut kirjaukset, lukujen tiivistelmät ja avoimen luvun tekstin kohdistimen ympäriltä. Mikään sen vastaus ei tule lukuun ilman hyväksyntääsi.`,
   you: 'Sinä',
   error: 'Virhe',
   speaker: 'Liminal Engine',

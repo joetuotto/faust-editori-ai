@@ -3482,6 +3482,60 @@ describe('a step of the outline (writeStep)', () => {
     expect(waiting.ai.requestEdit).toHaveBeenCalledTimes(1);
   });
 
+  // The final review, S2-01: a mark made while the step's draft streamed left a draft that Hyväksy would put into the
+  // chapter now marked
+  test('marked Ei tekoälylle while the draft streams: the request stops, the draft goes, the row and a notice say why', async () => {
+    const DROPPED = 'Luku merkittiin ”Ei tekoälylle”, joten luonnos hylättiin. Tekstiin ei lisätty mitään.';
+    const text = MARKED.replace(/\|/g, '');
+    const h = harness({ marked: MARKED });
+    h.ai.markUnusable = jest.fn(() => true);
+    const onGone = jest.fn();
+    await stepOf(h, { onGone });
+    const call = h.lastCall;
+    call.stream('<teksti>Kirje oli kostea.');
+    await flush();
+    expect(h.editor.getInsertBlock()).toMatchObject({ status: 'streaming' });
+    h.state.blockedChapters.add('chapter-1');
+    call.stream('<teksti>Kirje oli kostea. Åke luki sen.');
+    await flush();
+    // Stopped at the next piece of the stream: nothing more was shown
+    expect(call.cancel).toHaveBeenCalledTimes(1);
+    expect(h.editor.getInsertBlock()).toBe(null);
+    expect(h.editor.value).toBe(text);
+    expect(onGone).toHaveBeenCalledWith('warning', DROPPED);
+    // A stopped request's row says pysäytetty; nothing more is sent
+    expect(h.ai.markUnusable).not.toHaveBeenCalled();
+    expect(h.ai.requestEdit).toHaveBeenCalledTimes(1);
+
+    // The mark came after the last piece: the answer that arrives is dropped and its usage row says why
+    const late = harness({ marked: MARKED });
+    late.ai.markUnusable = jest.fn(() => true);
+    const lateGone = jest.fn();
+    await stepOf(late, { onGone: lateGone });
+    late.state.blockedChapters.add('chapter-1');
+    late.lastCall.accept('Kirje oli kostea ja sen reunat repeytyneet.');
+    await flush();
+    expect(late.editor.getInsertBlock()).toBe(null);
+    expect(late.editor.value).toBe(text);
+    expect(late.ai.markUnusable.mock.calls.map(c => [c[0].logMeta.requestLogId, c[1]])).toEqual([['log-1', 'marked_protected']]);
+    expect(lateGone).toHaveBeenCalledWith('warning', DROPPED);
+
+    // Kirjoita kohdistimeen's draft (no step) in the same case: a notice, no prompt reopened over the marked chapter
+    const write = harness({ marked: 'Alku.| Loppu.', deps: { writeAtCursor: true } });
+    write.quick.open();
+    expect(write.prompt.mode).toBe('write');
+    write.send({ type: 'submit', instruction: 'Sumu nousee' });
+    await flush();
+    expect(write.ai.requestEdit).toHaveBeenCalledTimes(1);
+    write.ui.openPrompt.mockClear();
+    write.state.blockedChapters.add('chapter-1');
+    write.lastCall.accept('Uusi virke.');
+    await flush();
+    expect(write.editor.getInsertBlock()).toBe(null);
+    expect(write.notify).toHaveBeenCalledWith('warning', DROPPED);
+    expect(write.ui.openPrompt).not.toHaveBeenCalled();
+  });
+
   test('an open Pikamuokkaus prompt holds the step; a step that is no longer in the outline sends nothing', async () => {
     const h = harness({ marked: MARKED });
     h.quick.open();
@@ -3823,6 +3877,7 @@ describe('the voice edit\'s request: a Pikamuokkaus edit of the passage, its ans
     expect(built.ai.requestEdit).not.toHaveBeenCalled();
   });
 
+  const ANSWER_PROTECTED = 'Luku merkittiin ”Ei tekoälylle”, joten vastausta ei käytetty. Tekstiin ei tehty ehdotuksia.';
   test('a chapter marked Ei tekoälylle while the answer was on its way gets no suggestions', async () => {
     const h = harness();
     const pending = ask(h);
@@ -3831,7 +3886,8 @@ describe('the voice edit\'s request: a Pikamuokkaus edit of the passage, its ans
     // The P11 follow-up 1 (P11 review A-04): the answer that came and was dropped says so on its usage row
     h.ai.markUnusable = jest.fn(() => true);
     h.lastCall.accept(SHORTER);
-    await expect(pending).resolves.toEqual({ ok: false, code: 'noAI', message: NO_AI });
+    // The request had gone: the notice does not say that nothing is sent (the final review, S2-04)
+    await expect(pending).resolves.toEqual({ ok: false, code: 'noAI', message: ANSWER_PROTECTED });
     expect(h.editor.proposeChanges).not.toHaveBeenCalled();
     expect(h.editor.ranges.size).toBe(0);
     expect(h.ai.markUnusable).toHaveBeenCalledTimes(1);
@@ -3851,7 +3907,7 @@ describe('the voice edit\'s request: a Pikamuokkaus edit of the passage, its ans
     await flush();
     plain.state.blockedChapters.add('chapter-1');
     plain.lastCall.accept(SHORTER);
-    await expect(plainPending).resolves.toEqual({ ok: false, code: 'noAI', message: NO_AI });
+    await expect(plainPending).resolves.toEqual({ ok: false, code: 'noAI', message: ANSWER_PROTECTED });
   });
 
   test('no suggestion, a failure and a stop come back with the request layer\'s reason; the passage is let go', async () => {

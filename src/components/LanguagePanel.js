@@ -315,6 +315,8 @@ export function LanguagePanel(props) {
         answerTokens: task.answerTokens, exclude, include
       }),
       request: (opts) => aiClient.requestEdit({ role: 'edit', ...opts }),
+      // An answer of which no line could be used says so on its usage row (A13; the final review, K-02)
+      markUnusable: (answer, reason) => aiClient.markUnusable(answer, reason),
       checkWords: wordCheck ? guardWords : undefined,
       signal: abort.signal,
       onProgress: (progress) => {

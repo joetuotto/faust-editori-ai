@@ -140,9 +140,12 @@ function ledgerRefs(finding) {
 
 // Shown on the card of a continuity finding that names no source, or only the summary of a chapter: a
 // summary is not a reliable source for a detail (the plan's section 2.2)
+// hintFor(folderInto): the folder by its name in the project (codex.folderCases(project).into): Käsikirjoituksen kansioon
+// in a nonfiction project (the final review, S3-F02); `hint` is the fiction project's wording
 const SUMMARY_ONLY = Object.freeze({
   label: 'Vain tiivistelmän perusteella',
-  hint: 'Havainto ei nojaa Jatkuvuuskirjan kirjaukseen eikä Tarinakansioon. Tiivistelmästä voi puuttua yksityiskohtia: tarkista kohta aiemmasta luvusta.'
+  hint: 'Havainto ei nojaa Jatkuvuuskirjan kirjaukseen eikä Tarinakansioon. Tiivistelmästä voi puuttua yksityiskohtia: tarkista kohta aiemmasta luvusta.',
+  hintFor: (folderInto = 'Tarinakansioon') => `Havainto ei nojaa Jatkuvuuskirjan kirjaukseen eikä ${folderInto}. Tiivistelmästä voi puuttua yksityiskohtia: tarkista kohta aiemmasta luvusta.`
 });
 
 /** True for a continuity finding that names no source or only a summary: its card says Vain tiivistelmän perusteella. */

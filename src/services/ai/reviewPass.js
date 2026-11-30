@@ -1264,7 +1264,9 @@ function hasBackground(built) {
 // kanssa, ettei …", "… eikä ristiriitaista", and a note that ends by saying that the two agree ("Ikä täsmää.").
 // The filter is the first line only: what a note says in words of its own is asked of the model once more
 // (confirmTask below), and there the answer is one of two words.
-const DENIAL = /^[\s\p{P}\p{S}]*(?:ei\s+ristiriit(?:aa|oja)|yhtäpitäv|ei\s+havainto(?:a|ja))/iu;
+// The same three openings in English: the language rule asks the model for English notes in an English project, and
+// `No contradiction: …` stayed a card there (the final review, S3-F07)
+const DENIAL = /^[\s\p{P}\p{S}]*(?:ei\s+ristiriit(?:aa|oja)|yhtäpitäv|ei\s+havainto(?:a|ja)|no\s+contradictions?(?![\p{L}])|consistent(?![\p{L}])|no\s+findings?(?![\p{L}]))/iu;
 const HEDGE = '(?:suoraan|suoraa?|suoranaisesti|suoranai(?:nen|sta)|varsinaisesti|varsinai(?:nen|sta)|selvää?|selkeää?|ilmei(?:nen|stä)|todelli(?:nen|sta)|välttämättä|kuitenkaan|siis|siten|silti|sinänsä)';
 const NOT = '(?<![\\p{L}\\p{N}])(?:ei|eivät|eikä|eivätkä)';
 // "… taustatietojen kanssa", "… kirjauksen K3 kanssa": with what; "… sen kanssa, ettei hän ole kävellyt

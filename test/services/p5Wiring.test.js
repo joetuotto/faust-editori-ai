@@ -45,7 +45,8 @@ describe('Tarkistus: Jatkuvuus against Jatkuvuuskirja', () => {
 
   test('a finding that names no source, or only a summary, carries Vain tiivistelmän perusteella at rest', () => {
     expect(panel).toContain('const summaryOnly = onSummaryOnly(finding);');
-    expect(panel).toContain("summaryOnly && e('span', { className: 'faust-chip faust-chip--plain', title: SUMMARY_ONLY.hint }, SUMMARY_ONLY.label),");
+    // The folder by its name in the project (the final review, S3-F02)
+    expect(panel).toContain("summaryOnly && e('span', { className: 'faust-chip faust-chip--plain', title: SUMMARY_ONLY.hintFor(folderCases(project).into) }, SUMMARY_ONLY.label),");
     expect(panel).toContain('(!finding.located || finding.approx || severity || summaryOnly) &&');
   });
 

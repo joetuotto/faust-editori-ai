@@ -61,7 +61,14 @@ const BEATS_TEXT = Object.freeze({
   // review A-01)
   removedMany: (count) => `${formatCount(count)} askelta poistettiin. Kumoa palauttaa ne yksi kerrallaan.`,
   undoRemove: 'Kumoa',
-  undoRemoveTip: 'Palauta poistettu askel paikalleen'
+  undoRemoveTip: 'Palauta poistettu askel paikalleen',
+  // The final review, S2-05: at 39 of 40 steps Hyväksy kaikki (7) added one and said nothing of the six left. When not all
+  // proposals fit, the button says how many it takes and its title how many wait
+  acceptFirst: (n) => (n === 1 ? 'Hyväksy ensimmäinen' : `Hyväksy ${formatCount(n)} ensimmäistä`),
+  acceptFirstTip: (room, left) => `Runkoon mahtuu vielä ${room === 1 ? '1 askel' : `${formatCount(room)} askelta`}. ${left === 1 ? '1 ehdotus jää' : `${formatCount(left)} ehdotusta jää`} odottamaan.`,
+  // Ehdota runko in a nonfiction project (the final review, S3-F06): a chapter's outline is what it treats, not scenes
+  hintNonfiction: 'Runko on luvun sisältö askelina: yksi virke kukin, mitä luvussa käsitellään. Magnum Opus kirjoittaa luvun rungosta askel kerrallaan.',
+  addPlaceholderNonfiction: 'Mitä käsitellään…'
 });
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -352,6 +359,24 @@ function acceptProposals(chapter, ids = null) {
   return { ...leaving(chapter, remaining), beats };
 }
 
+/**
+ * The button that accepts every proposal (Hyväksy kaikki), as the Runko section shows it: its label, whether it is
+ * disabled and its title (the reason, menu spec B.8, or what is left when not all fit). With room for fewer than all, it
+ * names how many it takes (`Hyväksy 3 ensimmäistä`) and its title says how many wait; acceptProposals takes them in
+ * order and leaves the rest as proposals (the final review, S2-05).
+ * @param {number} beatCount the steps of the outline now
+ * @param {number} proposalCount the proposals waiting
+ * @returns {{label: string, disabled: boolean, title: string|undefined}}
+ */
+function acceptAllCommand(beatCount, proposalCount) {
+  const count = Number.isFinite(proposalCount) && proposalCount > 0 ? Math.floor(proposalCount) : 0;
+  const room = Math.max(0, BEATS.MAX_BEATS - (Number.isFinite(beatCount) ? Math.floor(beatCount) : 0));
+  const all = `${BEATS_TEXT.acceptAll} (${formatCount(count)})`;
+  if (room === 0) return { label: all, disabled: true, title: BEATS_TEXT.full };
+  if (room >= count) return { label: all, disabled: false, title: undefined };
+  return { label: BEATS_TEXT.acceptFirst(room), disabled: false, title: BEATS_TEXT.acceptFirstTip(room, count - room) };
+}
+
 /** Reject proposals: `ids` null rejects them all. Nothing of the outline changes. */
 function rejectProposals(chapter, ids = null) {
   if (!isRecord(chapter)) return chapter;
@@ -382,5 +407,6 @@ module.exports = {
   proposalsOf,
   withProposals,
   acceptProposals,
+  acceptAllCommand,
   rejectProposals
 };

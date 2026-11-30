@@ -603,6 +603,8 @@ function blockedMessage(built) {
  * @param {Function} [params.onProgress] ({ batchIndex, batchCount, linesDone, linesTotal, corrections })
  * @param {Function} [params.onBatch] ({ batchIndex, batchCount, changes, setAside, baseText }); may
  *   return (or resolve to) { skipped: [{ index, reason }] }, the result of the caller's propose
+ * @param {(answer: object, reason: string) => void} [params.markUnusable] aiClient.markUnusable: an answer of which no line
+ *   could be used is marked `unreadable` on its usage row
  * @param {() => (Promise<*>|*)} [params.prepare] awaited before anything is built (the app's wait for Voikko's
  *   base forms, so that the names a batch is told to leave alone are the entries its text mentions in any
  *   inflected form); what it resolves to is not read, and a rejection is not the run's failure
@@ -711,7 +713,7 @@ async function runProofread(params) {
     if (response.cancelled || aborted()) return { kind: 'stopped', sent: true };
     if (response.accepted) {
       const aligned = alignBatch(askedLines, parseNumberedLines(response.inner));
-      return { kind: 'answer', sent: true, entries: aligned.map(entry => ({ ...entry, logMeta: response.logMeta || null })) };
+      return { kind: 'answer', sent: true, response, entries: aligned.map(entry => ({ ...entry, logMeta: response.logMeta || null })) };
     }
     if (response.ok === false) {
       return {
@@ -725,6 +727,19 @@ async function runProofread(params) {
     return { kind: 'rejected', sent: true, reason: response.reason || 'stop_reason', message: response.reasonText || '' };
   }
 
+  // An answer that came in its tags but of whose lines none could be used (each missing, doubled or split), or one that
+  // the batch's halves replace: its usage row says so, not `valmis` (A13: one rule for usage rows; the final review, K-02).
+  // An answer of which some lines were used is a used answer
+  const unusable = (answer) => {
+    if (!answer || answer.kind !== 'answer' || typeof params.markUnusable !== 'function') return;
+    try {
+      params.markUnusable(answer.response, 'unreadable');
+    } catch (error) {
+      // The run goes on without the mark
+    }
+  };
+  const noneUsed = (answer) => answer.kind === 'answer' && answer.entries.length > 0 && answer.entries.every(entry => MISALIGNED.has(entry.status));
+
   // A whole batch: one request, or two halves when the first answer is unusable
   async function processBatch(batchLines) {
     const first = await ask(batchLines);
@@ -732,8 +747,11 @@ async function runProofread(params) {
 
     const misaligned = first.kind === 'answer' ? first.entries.filter(entry => MISALIGNED.has(entry.status)).length : 0;
     if (first.kind === 'answer' && !(batchLines.length >= 2 && misaligned > batchLines.length / 2)) {
+      if (noneUsed(first)) unusable(first);
       return { kind: 'done', sent: true, entries: first.entries, failures: [], rejections: [] };
     }
+    // More than half of its lines out of place: the halves are asked instead, and nothing of this answer is used
+    unusable(first);
     const truncated = (some) => some.map(line => ({ line, status: 'truncated' }));
     if (batchLines.length < 2) {
       // The reason of the unaccepted answer is kept for the panel and the chip
@@ -759,6 +777,7 @@ async function runProofread(params) {
         rejections.push(answer);
         entries.push(...truncated(half));
       } else {
+        if (noneUsed(answer)) unusable(answer);
         entries.push(...answer.entries);
       }
     }
@@ -1170,6 +1189,7 @@ function modelNote(modelId, notes) {
  * @param {() => (Function|undefined)} [deps.getCheckWords] read when a run starts, not when this is created
  * @param {(model?: string) => {maxChars: number, maxLines: number}} [deps.getBudget]
  * @param {(project: object) => boolean} [deps.dashDialogue]
+ * @param {(answer: object, reason: string) => void} [deps.markUnusable] aiClient.markUnusable (runProofread)
  * @returns {(args: {text, range, chapterId, model, onProgress, signal}) =>
  *   Promise<{ok: boolean, changes: Array, baseText: string, note: string, reasonText: string|null, logMeta: object}>}
  */
@@ -1191,6 +1211,7 @@ function createProofreadSelection(deps) {
       meta: { chapterId },
       build: typeof deps.build === 'function' ? (task) => deps.build(task, { chapterId, text, model }) : undefined,
       request: (opts) => deps.request(model ? { ...opts, model } : opts),
+      markUnusable: typeof deps.markUnusable === 'function' ? deps.markUnusable : undefined,
       checkWords: typeof deps.getCheckWords === 'function' ? deps.getCheckWords() : undefined,
       signal,
       onProgress,

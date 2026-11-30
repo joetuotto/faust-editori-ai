@@ -116,7 +116,20 @@ function outlineLines(beats, current) {
 // Ehdota runko
 // ---------------------------------------------------------------------------
 
-function proposeRules(max = OUTLINE.MAX_STEPS) {
+// A nonfiction book's chapter has no scenes: its outline is what the chapter treats, in order (the final review,
+// S3-F06: the request spoke of scenes, of who acts where and of dialogue in a nonfiction project too)
+const PROPOSE_ROLE_NONFICTION = 'Olet kustannustoimittaja. Suunnittelet tietokirjan käsikirjoituksen luvulle rungon.';
+
+function proposeRules(max = OUTLINE.MAX_STEPS, { nonfiction = false } = {}) {
+  if (nonfiction) {
+    return [
+      `- Ehdota luvulle runko <luvun_tiivistelma>-osan perusteella: enintään ${max} askelta siinä järjestyksessä kuin luku käsittelee asiansa.`,
+      '- Jokainen askel on yksi virke: mitä luvussa käsitellään tai esitetään. Ei arvioita, ei perusteluja eikä sitaatteja.',
+      '- Pysy tiivistelmässä: jaa sen sisältö askeliksi, mutta älä keksi asioita, väitteitä tai lähteitä, joita siinä ei ole.',
+      '- Jos <runko> on annettu, luvulla on jo nämä askeleet. Ehdota vain se, mitä niiden jälkeen käsitellään, äläkä toista niitä.',
+      '- Vastaa vain näin, yksi askel riviään: ASKEL: virke. Ei otsikoita, ei numerointia eikä muuta tekstiä.'
+    ];
+  }
   return [
     `- Ehdota luvulle runko <luvun_tiivistelma>-osan perusteella: enintään ${max} askelta siinä järjestyksessä kuin ne tapahtuvat.`,
     '- Jokainen askel on yksi virke: mitä tapahtuu, kuka toimii ja missä. Ei arvioita, ei perusteluja eikä vuorosanoja.',
@@ -128,18 +141,23 @@ function proposeRules(max = OUTLINE.MAX_STEPS) {
 
 /**
  * The task object of the context builder for Ehdota runko. The role and what else goes along come from
- * the builder's `outline` profile (the book's core, the names, the chapter's summary in use).
- * @param {{beats?: Array}} [input] the steps the chapter has now
+ * the builder's `outline` profile (the book's core, the names, the chapter's summary in use); a nonfiction project gets
+ * its own role and rules (no scenes, no dialogue). A fiction project's request is as it was.
+ * @param {{beats?: Array, projectKind?: string}} [input] the steps the chapter has now; codex.projectKind of the project
  */
-function proposeTask({ beats } = {}) {
+function proposeTask({ beats, projectKind } = {}) {
   const lines = outlineLines(beats, null);
+  const nonfiction = projectKind === 'nonfiction';
   return {
     id: 'outline',
-    rules: proposeRules(),
+    ...(nonfiction ? { role: PROPOSE_ROLE_NONFICTION } : {}),
+    rules: proposeRules(OUTLINE.MAX_STEPS, { nonfiction }),
     // Always a string: without one the builder would take the chapter's text as the payload
     payload: lines.join('\n'),
     instruction: lines.length > 0
-      ? 'Ehdota luvun rungolle jatkoa: mitä luvussa tapahtuu nykyisten askelten jälkeen.'
+      ? (nonfiction
+        ? 'Ehdota luvun rungolle jatkoa: mitä luvussa käsitellään nykyisten askelten jälkeen.'
+        : 'Ehdota luvun rungolle jatkoa: mitä luvussa tapahtuu nykyisten askelten jälkeen.')
       : 'Ehdota tälle luvulle runko.',
     instructionLabel: 'tehtävä',
     answerTokens: OUTLINE.ANSWER_TOKENS
@@ -237,12 +255,13 @@ function reasoningReserve(probe) {
  * @param {Array} [params.beats] the chapter's steps now
  * @param {string} [params.chapterId] for the usage log
  * @param {boolean} [params.hasSummary] false: the chapter has no summary in use, and nothing is sent
+ * @param {string|null} [params.projectKind] 'nonfiction' gives the request the nonfiction role and rules
  * @param {string} [params.noAIMessage] the sentence of a chapter marked "Ei tekoälylle"
  * @returns {{done: Promise<{outcome: 'ok'|'failed'|'stopped'|'blocked', steps: string[], reason: string|null,
  *   message: string|null, model: string|null, logId: string|null}>, cancel: () => void}}
  */
 function runOutline(params) {
-  const { build, request, beats, chapterId, hasSummary = true } = params || {};
+  const { build, request, beats, chapterId, hasSummary = true, projectKind = null } = params || {};
   let cancelled = false;
   let active = null;
   const result = { outcome: 'ok', steps: [], reason: null, message: null, model: null, logId: null };
@@ -251,7 +270,7 @@ function runOutline(params) {
   async function work() {
     // The steps are proposed from the summary in use: without one there is nothing to propose from
     if (!hasSummary) return end('blocked', 'no-summary', OUTLINE_TEXT.noSummary);
-    const task = proposeTask({ beats });
+    const task = proposeTask({ beats, projectKind });
     const probe = build(task) || {};
     if (probe.blocked === 'noAI') return end('blocked', 'noAI', params.noAIMessage || null);
     if (probe.blocked) return end('blocked', String(probe.blocked), REASONS.noChapter);
@@ -315,11 +334,13 @@ function runChapterOutline({ getProject, chapterId } = {}) {
   const { MESSAGES } = require('./contextBuilder.js');
   const { findChapter } = require('../project/chapterTimes.js');
   const { readSummary } = require('../project/chapterSummary.js');
+  const { projectKind } = require('../story/codex.js');
   const project = getProject();
   const chapter = findChapter(project && project.structure, chapterId);
   return runOutline({
     beats: chapter ? chapter.beats : [],
     chapterId,
+    projectKind: projectKind(project),
     hasSummary: !!chapter && readSummary(chapter).trim() !== '',
     noAIMessage: MESSAGES.noAI,
     build: (task) => getContextSession().build({

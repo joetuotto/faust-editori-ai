@@ -160,97 +160,8 @@ function publicAIProviderConfig() {
   };
 }
 
-// Text of a Messages API response. Gateway models may put a thinking block first,
-// so content[0].text is not reliable.
-function messageText(message) {
-  if (!message || !Array.isArray(message.content)) return '';
-  return message.content.filter(b => b.type === 'text').map(b => b.text).join('');
-}
-
-// Anthropic-SDK-shaped client that talks to the Cherry Studio gateway.
-// It swaps Claude model names for the selected gateway model, drops the
-// Claude-only "thinking" parameter and keeps text blocks first.
-function createCherryClient({ apiKey, baseURL, model }) {
-  const inner = new Anthropic({ apiKey, baseURL });
-
-  const prepare = (params = {}) => {
-    // Gateway model ids look like "providerId:modelId"; anything else is a Claude name
-    const requested = typeof params.model === 'string' && params.model.includes(':') ? params.model : model;
-    const next = { ...params, model: requested };
-    delete next.thinking;
-    return next;
-  };
-
-  const textFirst = (message) => {
-    if (message && Array.isArray(message.content)) {
-      const text = message.content.filter(b => b.type === 'text');
-      const rest = message.content.filter(b => b.type !== 'text');
-      message.content = text.length > 0 ? [...text, ...rest] : [{ type: 'text', text: '' }, ...rest];
-    }
-    return message;
-  };
-
-  return {
-    isCherryGateway: true,
-    model,
-    messages: {
-      create: async (params, options) => {
-        const prepared = prepare(params);
-        const result = await inner.messages.create(prepared, options);
-        return prepared.stream ? result : textFirst(result);
-      },
-      stream: (params, options) => inner.messages.stream(prepare(params), options)
-    }
-  };
-}
-
-// Anthropic-SDK-shaped client for Claude directly, for Testaa yhteys (ai:test-provider) in Anthropic mode. The
-// model field of the settings decides, as the selected gateway model does in Cherry Studio mode;
-// with the field empty the caller's model is used. Current Claude models answer a request that
-// carries temperature with 400, and they think by default inside the same max_tokens.
-function createDirectClient({ apiKey, model }) {
-  const inner = new Anthropic({ apiKey });
-
-  const prepare = (params = {}) => {
-    const next = { ...params, model: model || params.model };
-    if (!next.model) {
-      throw codedError('no_model', 'Claude-mallia ei ole valittu. Valitse malli tietopaneelin Tekoäly-välilehdellä.');
-    }
-    delete next.temperature;
-    delete next.top_p;
-    delete next.top_k;
-    // A caller's small budget is raised: current Claude models think inside it (reconcile R-11)
-    next.max_tokens = Math.max(Number(next.max_tokens) || 0, 16000);
-    return next;
-  };
-
-  return {
-    messages: {
-      create: async (params, options) => inner.messages.create(prepare(params), options),
-      stream: (params, options) => inner.messages.stream(prepare(params), options)
-    }
-  };
-}
-
-// Client for the selected provider. Throws a user-facing error if it is not configured.
-function getClaudeClient() {
-  const cfg = getAIProviderConfig();
-
-  if (cfg.provider === 'cherry') {
-    if (!cfg.cherryKey) {
-      throw codedError('no_key', 'Cherry Studion API-avain puuttuu. Lisää se tietopaneelin Tekoäly-välilehdellä.');
-    }
-    if (!cfg.model) {
-      throw codedError('no_model', 'Cherry Studion mallia ei ole valittu. Valitse malli tietopaneelin Tekoäly-välilehdellä.');
-    }
-    return createCherryClient({ apiKey: cfg.cherryKey, baseURL: cfg.gatewayUrl, model: cfg.model });
-  }
-
-  if (!cfg.anthropicKey) {
-    throw codedError('no_key', 'Clauden API-avain puuttuu. Lisää se tietopaneelin Tekoäly-välilehdellä.');
-  }
-  return createDirectClient({ apiKey: cfg.anthropicKey, model: cfg.anthropicModel });
-}
+// Testaa yhteys sends through ai:request like every AI feature since the final review (K-03): the two SDK-shaped wrappers
+// it alone used (createCherryClient, createDirectClient, getClaudeClient) and its handler ai:test-provider are gone.
 
 // The bare SDK client for ai:request, whose parameters buildParams (utils/aiRequest.js) has made final
 function getRawAIClient(cfg) {
@@ -1505,32 +1416,6 @@ ipcMain.handle('ai:list-anthropic-models', async () => {
   }
 });
 
-// Send one short request through the selected provider. The model is the configured one: both
-// wrappers fill it in, and an empty Claude model field gives its own reason.
-ipcMain.handle('ai:test-provider', async () => {
-  try {
-    await refreshCherryStudio();
-    const client = getClaudeClient();
-    const started = Date.now();
-    const message = await withTimeout(
-      client.messages.create({
-        model: '',
-        max_tokens: 1000,
-        messages: [{ role: 'user', content: 'Vastaa yhdellä sanalla: toimii' }]
-      }),
-      90000
-    );
-    return {
-      success: true,
-      text: messageText(message).trim(),
-      model: message.model,
-      ms: Date.now() - started
-    };
-  } catch (error) {
-    return { success: false, error: describeAIError(error) };
-  }
-});
-
 // The old Liminal Engine's memory of decisions (liminal-memory.json in the user data folder) has no channel since the
 // long-manuscript stage P11: nothing reads or writes it. The file is left where it is (contract amendment A8).
 
@@ -1633,4 +1518,4 @@ ipcMain.handle('file:save-text', async (_event, { title, defaultName, text } = {
 
 // NOTE: Other AI providers (OpenAI, Grok, DeepSeek, Gemini) removed in v2.0.
 // Models other than Claude are reached through the Cherry Studio gateway
-// (see getClaudeClient above), not through separate provider handlers.
+// (see getRawAIClient above), not through separate provider handlers.

@@ -67,11 +67,12 @@ describe('the files and their wiring are gone', () => {
     expect(electron).not.toMatch(/ipcMain\.handle\('(claude-api|claude-api-stream|chat:load-memory|chat:save-memory)'/);
     expect(electron).not.toMatch(/claude-stream-chunk|STOPPED_SENTENCE|AI_OFF_SENTENCE|getChatLogPath/);
     expect(preload).not.toMatch(/claudeAPI|claudeAPIStream|loadChatMemory|saveChatMemory|claude-stream-chunk/);
-    // What ai:request needs stays: the wire guard, the request table; and the wrappers Testaa yhteys uses
+    // What ai:request needs stays: the wire guard, the request table. Testaa yhteys sends through it since the final
+    // review (K-03): its handler and the two wrappers only it used are gone
     expect(electron).toContain("ipcMain.handle('ai:request', async (event, request) => {");
     expect(electron).toMatch(/refuse: \(value\) => refuseProtected\(value\)/);
-    expect(electron).toContain('function getClaudeClient() {');
-    expect(electron).toContain("ipcMain.handle('ai:test-provider', async () => {");
+    expect(electron).not.toMatch(/function (getClaudeClient|createCherryClient|createDirectClient)\(/);
+    expect(electron).not.toContain("ipcMain.handle('ai:test-provider'");
   });
 
   test('the old chat memory file is left where it is: no code reads, writes or deletes liminal-memory.json', () => {

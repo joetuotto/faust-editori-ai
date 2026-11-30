@@ -19,7 +19,7 @@ import { count } from './Dialogs.js';
 import { useSetting } from './useSetting.js';
 import { AiRoleModels, AiModelSettings } from './AiModelSettings.js';
 import { AiTestRequest } from './AiTestRequest.js';
-import { getAIClient } from '../services/ai/aiClient.js';
+import { getAIClient, CONNECTION_TEST, connectionTestStatus } from '../services/ai/aiClient.js';
 
 const { createElement: e, useState, useEffect, useCallback, useId } = React;
 
@@ -319,14 +319,20 @@ export function AIProviderSettings({ onProviderChange, getEditorContext, askConf
     await storeKnownWindow(config.anthropicModel || '', result.models, config);
   };
 
+  // Testaa yhteys: one short request on the request layer, as every AI feature sends (A13; the final review, K-03: it
+  // went past the request layer through two old SDK wrappers of main and had no usage row). The default model of the
+  // selected source answers (no role), reasoning off, a small answer budget; the row is in Viimeisimmät pyynnöt
   const testConnection = async () => {
     setBusy('test');
     setStatus({ kind: 'info', text: 'Testataan…' });
-    const result = await api.aiTestProvider();
+    const result = await getAIClient().request({
+      messages: [{ role: 'user', content: CONNECTION_TEST.question }],
+      maxTokens: CONNECTION_TEST.answerTokens,
+      thinking: 'off',
+      meta: { action: CONNECTION_TEST.action, actionLabel: CONNECTION_TEST.label, instruction: '' }
+    }).result;
     setBusy(null);
-    setStatus(result.success
-      ? { kind: 'ok', text: `Yhteys toimii: malli vastasi ${seconds(result.ms)} sekunnissa.` }
-      : { kind: 'error', text: result.error });
+    setStatus(connectionTestStatus(result, seconds));
   };
 
   const modelPlaceholder = config.model

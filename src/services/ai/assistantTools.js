@@ -208,6 +208,8 @@ const RESULT_TEXT = Object.freeze({
   emptyChapter: (n) => `Luvussa ${n} ei ole tekstiä.`,
   chapterHead: (n, title, length) => `Luku ${n}${title ? ` ”${title}”` : ''} (${length} merkkiä):`,
   chapterCut: (n, shown, length) => `[Tulos katkaistu: tässä merkit 0–${shown}, luvussa on ${length} merkkiä. Loput saa työkalulla lue_kohde: luku ${n}, alku ${shown}.]`,
+  // A span cut to the question's room left (the final review, S2-07)
+  spanCut: (n, from, to, length) => `[Tulos katkaistu: tässä merkit ${from}–${to}, luvussa on ${length} merkkiä. Loput saa työkalulla lue_kohde: luku ${n}, alku ${to}.]`,
   spanHead: (n, title, from, to, length) => `Luku ${n}${title ? ` ”${title}”` : ''}, merkit ${from}–${to} (luvussa ${length} merkkiä):`,
   spanQuoteAt: (at, count) => (count > 1
     ? `Lainaus alkaa merkistä ${at}. Se esiintyy luvussa ${count} kertaa; tässä ensimmäinen.`
@@ -697,9 +699,10 @@ function readChapter(input, rows, deps, limit) {
   if (stripTodos(raw).length + head.length + 1 <= limit) {
     return outcome(`${head}\n${stripTodos(raw)}`, { kind: 'read', read: label });
   }
-  // The raw end is what lue_kohde takes back as its start
+  // The raw end is what lue_kohde takes back as its start. The read line names what was read, not the whole chapter
+  // (the final review, S2-07: `luku 5` for characters 0–5 539 of 37 161)
   const end = cutText(raw, room).length;
-  return outcome(`${head}\n${stripTodos(raw.slice(0, end))}\n${RESULT_TEXT.chapterCut(row.number, end, raw.length)}`, { kind: 'read', read: label, cut: true });
+  return outcome(`${head}\n${stripTodos(raw.slice(0, end))}\n${RESULT_TEXT.chapterCut(row.number, end, raw.length)}`, { kind: 'read', read: READ_LABELS.range(row.number, 0, end), cut: true });
 }
 
 // A span's start at a paragraph's start shortly before `from` (else at a word start), and its end at a line end
@@ -742,12 +745,13 @@ function readSpan(input, rows, deps, limit) {
   let end;
   let note = '';
   let label;
+  let found = null;
   if (quote) {
     // The quote is looked for with the author's notes blanked out (offsets unchanged): the model saw the text without
     // them (lue_luku, a search snippet), so a quote it copies may run across a note (the lead's close, the P10
     // follow-up's verify round, new problem 1). A run of spaces folds to one in locateQuote
     const notes = todoRanges(raw);
-    const found = locateQuote(blankNotes(raw, notes), quote);
+    found = locateQuote(blankNotes(raw, notes), quote);
     if (!found) return outcome(RESULT_TEXT.spanNoQuote(row.number), { kind: 'missing', tried: READ_LABELS.missing(READ_LABELS.span(row.number, shortQuote(quote, ASSISTANT_TOOLS.QUOTE_LABEL_CHARS))) });
     ({ start, end } = spanAround(raw, found.from, found.to));
     note = RESULT_TEXT.spanQuoteAt(found.from, found.count);
@@ -759,10 +763,26 @@ function readSpan(input, rows, deps, limit) {
     end = Math.min(raw.length, loppu !== null && loppu > start ? loppu : start + ASSISTANT_TOOLS.SPAN_CHARS, start + ASSISTANT_TOOLS.SPAN_CHARS);
     label = READ_LABELS.range(row.number, start, end);
   }
+  // The question's room left may be less than the span: the span is cut here, at a line or word end, so that the head,
+  // the note on the cut and the read line name what was sent (the final review, S2-07: `merkit 9 000–12 000` for a span
+  // the room had cut to 2 968 characters)
+  const fixed = RESULT_TEXT.spanHead(row.number, row.title, start, end, raw.length).length + note.length
+    + RESULT_TEXT.spanCut(row.number, end, end, raw.length).length + 8;
+  let cut = false;
+  if (stripTodos(raw.slice(start, end)).replace(/^\n+|\n+$/g, '').length + fixed > limit) {
+    const kept = cutText(raw.slice(start, end), Math.max(0, limit - fixed)).length;
+    if (kept > 0 && start + kept < end) {
+      end = start + kept;
+      cut = true;
+      // The passage the quote stood in no longer holds the whole quote: the label names the characters instead
+      if (!found || end < found.to) label = READ_LABELS.range(row.number, start, end);
+    }
+  }
   const head = RESULT_TEXT.spanHead(row.number, row.title, start, end, raw.length);
   // The offsets in the head are the chapter's; the blank lines at the span's ends are not sent
   const body = stripTodos(raw.slice(start, end)).replace(/^\n+|\n+$/g, '');
-  return outcome([head, note, body].filter(Boolean).join('\n'), { kind: 'read', read: label });
+  const tail = cut ? RESULT_TEXT.spanCut(row.number, start, end, raw.length) : '';
+  return outcome([head, note, body, tail].filter(Boolean).join('\n'), { kind: 'read', read: label, ...(cut ? { cut: true } : {}) });
 }
 
 // The text of [from, to) without the author's notes ([TODO …], `notes` their ranges in order), joined across a note as

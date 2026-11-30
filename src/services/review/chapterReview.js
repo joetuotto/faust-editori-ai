@@ -608,6 +608,8 @@ function describeBook(summary) {
     const again = notAskedAgain(row) ? `, ${NOT_ASKED_AGAIN}` : '';
     if (row.outcome === 'ok') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}${again}`;
     if (row.outcome === 'partial') return `${name} – ${count === 0 ? 'ei havaintoja' : findingCount(count)}, osa luvusta jäi tarkistamatta${again}`;
+    // Cut by Tekoäly pois while it ran: said as cut, with the reason, as Analysoi luku says it (the final review, S3-F04)
+    if (row.outcome === 'stopped' && row.cutBy === 'ai_off') return `${name} – keskeytyi. ${AI_OFF_SENTENCE}`;
     if (row.outcome === 'stopped') return `${name} – pysäytettiin`;
     // A chapter with nothing to be compared with (the first chapter of a book, as a rule) says so in two words
     if (row.outcome === 'blocked' && /^Ei vertailtavaa/.test(asText(row.message))) return `${name} – ei vertailtavaa`;
@@ -622,7 +624,10 @@ function describeBook(summary) {
   const progress = `tarkistettu ${chapterCount(read)} ${formatCount(total)}:sta`;
   let kind = 'ok';
   let title;
-  if (given.outcome === 'stopped') {
+  if (given.outcome === 'stopped' && rows.some(row => row.outcome === 'stopped' && row.cutBy === 'ai_off')) {
+    kind = 'warn';
+    title = `Koko kirjan tarkistus keskeytyi: ${progress}, ${counted}. ${AI_OFF_SENTENCE}`;
+  } else if (given.outcome === 'stopped') {
     kind = 'warn';
     title = `Koko kirjan tarkistus pysäytettiin: ${progress}, ${counted}.`;
   } else if (given.outcome === 'failed') {

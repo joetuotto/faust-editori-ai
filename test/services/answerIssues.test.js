@@ -207,18 +207,55 @@ describe('stopAndSettle: a request cut off by opening another project keeps its 
     expect(client.activeCount()).toBe(0);
   });
 
-  test('a request that does not end in time does not hold the switch: the wait ends at its limit', async () => {
+  // The final review, S2-03: a request that ignored the stop for 10 s lost its row, also after Tallenna
+  test('a request that does not end in time does not hold the switch, and its row is written as stopped when the wait ends', async () => {
+    let late = null;
     const bridge = {
       aiGetProvider: async () => ({ success: true, provider: 'cherry', model: MODEL, roles: {}, modelSettings: {}, defaults: {} }),
-      aiRequest: jest.fn(() => new Promise(() => {})),
+      aiRequest: jest.fn((request) => new Promise((resolve) => {
+        late = () => resolve({ ok: true, id: request.id, text: 'Myöhäinen vastaus.', stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 }, model: MODEL, requestedModel: MODEL, provider: 'cherry', maxTokens: request.maxTokens });
+      })),
       aiCancel: jest.fn(async () => ({ ok: true, found: true }))
     };
-    const client = createAIClient({ bridge, settings: createSettingsStore(null) });
-    client.setUsageSink(() => {});
-    client.request({ messages: [{ role: 'user', content: 'Hei' }], maxTokens: 100 });
+    let scope = 1;
+    const rows = [];
+    const client = createAIClient({ bridge, settings: createSettingsStore(null), getScope: () => scope });
+    client.setUsageSink((item) => rows.push(item));
+    const handle = client.request({ messages: [{ role: 'user', content: 'Hei' }], maxTokens: 100, meta: { action: 'assistant', actionLabel: 'Liminal Engine', chapterId: 'c1' } });
     for (let i = 0; i < 20 && bridge.aiRequest.mock.calls.length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
     const started = Date.now();
-    expect(await client.stopAndSettle(30)).toEqual({ stopped: 1, rows: 0 });
+    expect(await client.stopAndSettle(30)).toEqual({ stopped: 1, rows: 1 });
     expect(Date.now() - started).toBeLessThan(1000);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actionLabel: 'Liminal Engine', outcome: 'cancelled', model: MODEL, requests: 1, chapterId: 'c1', tokensIn: null, tokensOut: null });
+    expect(recentRequests(rows.reduce((acc, item) => appendRow(acc, item, at(9, 0)), createLog(at(9, 0)))).rows[0].parts).toContain('pysäytetty');
+    // The other project opens; the late answer writes no second row, in neither project
+    scope = 2;
+    late();
+    const result = await handle.result;
+    expect(result.cancelled).toBe(true);
+    expect(rows).toHaveLength(1);
+    expect(client.activeCount()).toBe(0);
+    // A second stop has nothing left to write
+    expect(await client.stopAndSettle(30)).toEqual({ stopped: 0, rows: 0 });
+  });
+
+  test('a request stopped before it was sent gets no stop row: it was never sent', async () => {
+    let answerConfig = null;
+    const bridge = {
+      aiGetProvider: () => new Promise((resolve) => { answerConfig = () => resolve({ success: true, provider: 'cherry', model: MODEL, roles: {}, modelSettings: {}, defaults: {} }); }),
+      aiRequest: jest.fn(),
+      aiCancel: jest.fn(async () => ({ ok: true, found: true }))
+    };
+    const rows = [];
+    const client = createAIClient({ bridge, settings: createSettingsStore(null) });
+    client.setUsageSink((item) => rows.push(item));
+    const handle = client.request({ messages: [{ role: 'user', content: 'Hei' }], maxTokens: 100 });
+    expect(await client.stopAndSettle(10)).toEqual({ stopped: 1, rows: 0 });
+    expect(rows).toEqual([]);
+    answerConfig();
+    expect((await handle.result).cancelled).toBe(true);
+    expect(bridge.aiRequest).not.toHaveBeenCalled();
+    expect(rows).toEqual([]);
   });
 });

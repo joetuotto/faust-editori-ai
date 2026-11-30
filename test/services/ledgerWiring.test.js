@@ -155,7 +155,8 @@ describe('the extraction in the app', () => {
   });
 
   test('its notice names the chapter, is kept by chapter and reads its action through a ref', () => {
-    expect(run).toContain('const report = extractionReport(result, merged, titleOfChapter(chapterId));');
+    // A stop that Tekoäly pois made is marked as such (the final review, S3-F04)
+    expect(run).toContain("const report = extractionReport(cutByAiOff ? { ...result, cutBy: 'ai_off' } : result, merged, titleOfChapter(chapterId));");
     expect(run).toContain("ledgerNotices.close('run', chapterId);");
     expect(run).toContain("if (stays) ledgerNotices.put('run', chapterId, notice);");
     expect(APP).toContain('const showLedgerAction = (chapterId) => ({ label: LEDGER_PASS_TEXT.show, onClick: () => openLedgerRef.current(chapterId) });');

@@ -316,6 +316,9 @@ export function setupQuickEdit({ getEditor, getProject, getChapterId, getControl
     listModels: () => ai.listModels(),
     // Pysäytä tekoäly reaches a run that still waits for Voikko's base forms (P9 follow-up, review A-03)
     onCancelAll: (listener) => ai.onCancelAll(listener),
+    // An answer that came and was dropped says why on its usage row (A13). Missing here until the final review, so the
+    // voice edit's `marked_protected` mark was never written (S2-04)
+    markUnusable: (result, reason) => ai.markUnusable(result, reason),
     requestEdit(options) {
       if (row.slot && options && Array.isArray(options.messages) && options.messages.length > 1) {
         const model = options.model || ai.modelFor(options.role);
@@ -346,6 +349,7 @@ export function setupQuickEdit({ getEditor, getProject, getChapterId, getControl
     textDeps: TEXT_DEPS,
     build: (task, { chapterId, text: runText, model }) => context.build({ task: { ...task, instructionLabel: 'ohje' }, project: getProject(), chapterId, text: runText, role: 'edit', model, answerTokens: task.answerTokens }),
     request: (opts) => client.requestEdit({ role: 'edit', ...opts }),
+    markUnusable: (answer, reason) => ai.markUnusable(answer, reason),
     // Which checker answers is looked up when the batch is checked, as in the panel: the system checker
     // answers only while Työkalut ▸ Oikoluku is on, and the switch may have changed since the app started
     getCheckWords: () => {

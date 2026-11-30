@@ -33,7 +33,7 @@ const MODULES = {
   'utils/aiRequest.js': ['AI_CONSTANTS', 'AI_OFF_MESSAGE', 'CANCELLED_MESSAGE', 'TOOL_LIMITS', 'codedError', 'validateRequest', 'resolveModel', 'modelSettingsFor', 'buildParams', 'normalizeStopReason', 'normalizeUsage', 'createThinkFilter', 'classifyAIError', 'createRequestTable'],
   'utils/cherryStudio.js': ['DEFAULT_GATEWAY_URL', 'PREFERENCE_KEYS', 'QUERY', 'FIELD', 'RECORD', 'preferencesPath', 'parseRows', 'toGatewayModelId', 'normalizeGateway', 'sameGateway', 'resolveProvider', 'readLocalGateway'],
   'utils/appSettings.js': ['KEY_NAMES', 'ROLE_NAMES', 'publicKeyStatus', 'applyKeyWrite', 'applyProviderPatch', 'readRoles', 'readModelSettings', 'mergePrefs'],
-  'src/services/ai/aiClient.js': ['CLIENT_CONSTANTS', 'ROLES', 'ROLE_LABELS', 'judgeEdit', 'reasonText', 'stopNote', 'answerIssue', 'createAIClient', 'getAIClient'],
+  'src/services/ai/aiClient.js': ['CLIENT_CONSTANTS', 'ROLES', 'ROLE_LABELS', 'CONNECTION_TEST', 'judgeEdit', 'reasonText', 'stopNote', 'answerIssue', 'connectionTestStatus', 'createAIClient', 'getAIClient'],
   'src/services/ai/tokenStats.js': ['DEFAULT_CHARS_PER_TOKEN', 'MIN_CALIBRATION_CHARS', 'MAX_PLAUSIBLE_CHARS_PER_TOKEN', 'MIN_PLAUSIBLE_CHARS_PER_TOKEN', 'estimateTokens', 'updateCalibration', 'looksTruncated'],
   // MAX_READS, runEndRow: stage P10; REASON_LABELS, reasonLabel, recentRequests: the P10 follow-up
   'src/services/ai/usageLog.js': ['MAX_ROWS', 'MAX_TEXT', 'MAX_READS', 'SOURCES', 'SOURCE_LABELS', 'REASON_LABELS', 'ISSUES', 'ISSUE_LABELS', 'createLog', 'normalizeLog', 'appendRow', 'requestRow', 'decisionRow', 'runEndRow', 'answerIssueRow', 'summarize', 'exportText', 'reasonLabel', 'recentRequests', 'outcomeText'],
@@ -150,9 +150,9 @@ const MODULES = {
   // Stage P8: Runko, the outline of a chapter (chapter.beats, the proposals of Ehdota runko), Ehdota runko and the task of
   // one step on the request layer, the run of Kirjoita rungosta (its bar and which draft is which step's), and the
   // versions of an old file, read, rated and restored without RefinementManager
-  'src/services/story/beats.js': ['BEATS', 'BEATS_TEXT', 'normalizeBeats', 'makeBeatId', 'newBeatId', 'addBeat', 'editBeat', 'moveBeat', 'removeBeat', 'restoreBeat', 'rememberRemoval', 'removalLine', 'markDone', 'nextBeat', 'beatPosition', 'beatCount', 'outlineLabel', 'outlineSummary', 'normalizeProposals', 'proposalsOf', 'withProposals', 'acceptProposals', 'rejectProposals'],
+  'src/services/story/beats.js': ['BEATS', 'BEATS_TEXT', 'normalizeBeats', 'makeBeatId', 'newBeatId', 'addBeat', 'editBeat', 'moveBeat', 'removeBeat', 'restoreBeat', 'rememberRemoval', 'removalLine', 'markDone', 'nextBeat', 'beatPosition', 'beatCount', 'outlineLabel', 'outlineSummary', 'normalizeProposals', 'proposalsOf', 'withProposals', 'acceptProposals', 'acceptAllCommand', 'rejectProposals'],
   'src/services/ai/outlinePass.js': ['OUTLINE', 'OUTLINE_TEXT', 'REASONS', 'outlineLines', 'proposeRules', 'proposeTask', 'parseOutline', 'judgeOutline', 'runOutline', 'runChapterOutline', 'proposeNotice', 'stepReason', 'stepNotice', 'stepRules', 'stepTask'],
-  'src/services/story/outlineRun.js': ['createOutlineRun', 'outlineCommandState', 'startAction', 'OUTLINE_RUN_TEXT', 'PLACES'],
+  'src/services/story/outlineRun.js': ['createOutlineRun', 'outlineCommandState', 'startAction', 'dockOccupant', 'draftScrollStep', 'OUTLINE_RUN_TEXT', 'PLACES'],
   'src/services/project/chapterVersions.js': ['findVersion', 'restoreVersion', 'rateVersion'],
   // Stage P11: the plain scripts that also export for Jest (index.html and app.js load them as scripts): the constants
   // (its label table of the AI writing modes went with the modes) and the voice input's two static helpers.

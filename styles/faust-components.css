@@ -397,6 +397,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px 
   font: var(--type-label); letter-spacing: var(--tracking-caps); text-transform: uppercase; white-space: nowrap;
 }
 .faust-chip--plain   { text-transform: none; letter-spacing: 0; font: var(--type-meta); }
+.faust-chip--wrap    { height: auto; min-height: 20px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; padding-block: 2px; }   /* a chip of several words wraps inside its card instead of running past it (the final review, S3-F03) */
 /* --chip-mark is the colour of the dot: it keeps the role when the label steps up to --text on a filled row or card */
 .faust-chip--accent  { background: var(--accent-tint); color: var(--accent-text);  --chip-mark: var(--accent-line); }
 .faust-chip--success { background: var(--success-bg);  color: var(--success-text); --chip-mark: var(--success); }

@@ -117,7 +117,9 @@ describe('Runko and Magnum Opus (amendment A7\'s backlog)', () => {
   test('three disabled controls carry their reason on a span (C-08)', () => {
     expect(editor).toContain("const addReason = full ? BEATS_TEXT.full : !draft.trim() ? BEATS_TEXT.addFirst : null;");
     expect(editor).toContain('withReason(addReason, e(\'button\', {');
-    expect((editor.match(/withReason\(full \? BEATS_TEXT\.full : null,/g) || []).length).toBe(2);
+    // A proposal's Hyväksy; Hyväksy kaikki takes its reason from acceptAllCommand (the final review, S2-05)
+    expect((editor.match(/withReason\(full \? BEATS_TEXT\.full : null,/g) || []).length).toBe(1);
+    expect(editor).toContain('withReason(acceptAll.disabled ? acceptAll.title : null, e(\'button\', {');
     expect(app).toContain("return reason ? e('span', { title: reason, style: { display: 'block' } }, button) : button;");
   });
 
