@@ -149,7 +149,9 @@ describe('fix round 1 of the stage: what the panel shows', () => {
 
   test('Mitä malli näkee: the order note names the other chapters\' summaries when talk sends them all (C-04)', () => {
     const row = read('src/components/ContextRow.js');
-    expect(row).toContain("const orderNote = (built) => (built && built.summariesAll === true ? ORDER_NOTE.replace('aiempien lukujen tiivistelmät', 'muiden lukujen tiivistelmät') : ORDER_NOTE);");
+    // The P11 follow-up 3 put a book-level task's own note first (Suunnittele hahmot, Uusi hahmo); the rule of C-04 stands
+    expect(row).toContain("return built && built.summariesAll === true ? ORDER_NOTE.replace('aiempien lukujen tiivistelmät', 'muiden lukujen tiivistelmät') : ORDER_NOTE;");
+    expect(row).toMatch(/const orderNote = \(built\) => \{\s*if \(built && built\.bookLevel === true\) return bookOrderNote\(built\);\s*return built && built\.summariesAll === true/);
     expect(row).toMatch(/const ORDER_NOTE = '[^']*: aiempien lukujen tiivistelmät, /);
     expect(row).toContain("e('div', { className: 'faust-field__hint' }, orderNote(built))");
   });

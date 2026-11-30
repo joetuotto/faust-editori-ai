@@ -1,5 +1,7 @@
 # 🚀 Quick Start Guide - Norman-Krug-Natsume Features
 
+> **November 2026:** this guide describes the Norman-Krug-Natsume UI of an older version. Its flow modes, emotional tone detection, AI feedback demo and inspiration panel are not in the current app (`Cmd+Shift+D` now switches the theme between NOX and DEIS). Start from `ALOITA_TÄSTÄ.md`; the AI features are listed there and in `FEATURE_STATUS.md`.
+
 ## ⚡ Getting Started
 
 1. **Open the app** - Run `npm start` from the terminal

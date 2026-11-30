@@ -10,8 +10,8 @@
  * Until the long-manuscript stage P11 these lived in oldPaths.js with the guard of
  * the old paths' results and the old prompts' answer language. The old paths are
  * gone: the voice edit's result is a suggestion (quickEdit.js editPassage), and the
- * answer language of the character prompts is in characterPass.js. The lead-ins
- * came from outlinePass.js, which used them first.
+ * character prompts are built by the context builder (characterPass.js, the P11
+ * follow-up 3). The lead-ins came from outlinePass.js, which used them first.
  *
  * Pure functions, no DOM (test/services/failureNotice.test.js).
  */

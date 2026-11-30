@@ -24,7 +24,7 @@ import { icons } from './icons.js';
 import { count } from './Dialogs.js';
 import { getContextSession } from '../services/ai/contextSession.js';
 import { getAIClient } from '../services/ai/aiClient.js';
-import { describeParts, MESSAGES, DROP_ORDER } from '../services/ai/contextBuilder.js';
+import { describeParts, alwaysSentWords, MESSAGES, DROP_ORDER } from '../services/ai/contextBuilder.js';
 import { folderName, STATE_LABELS, TYPE_LABELS } from '../services/story/codex.js';
 import { formatCount } from '../services/format.fi.js';
 import { useLemmas } from './useLemmas.js';
@@ -38,9 +38,20 @@ const withUnit = (line) => String(line || '').replace(/^Lähetetään: /, 'Lähe
 // A part's name standing alone on its row (menu spec B.1): 'tehtävän säännöt' → 'Tehtävän säännöt'
 const alone = (label) => { const text = String(label || ''); return text.charAt(0).toLocaleUpperCase('fi') + text.slice(1); };
 const ORDER_NOTE = 'Jos tila loppuu, osat jätetään pois tässä järjestyksessä: aiempien lukujen tiivistelmät, Jatkuvuuskirjan mainittujen tila ja avoimet lupaukset, teksti valinnan jälkeen, mainitut kohteet, Jatkuvuuskirjan aiemmat kirjaukset, teksti ennen valintaa, aina mukana olevat kohteet, käsin lisätyt kohteet, erisnimet, vältettävät sanat, käsikirjoituksen ydin, tyyliohje. Käsiteltävä teksti ja oma ohjeesi lähetetään aina.';
+// A task of the whole book (Suunnittele hahmot, Uusi hahmo: contextBuilder's bookLevel) has none of a chapter's parts and
+// no instruction of the author's own: its note names only what it can carry (the P11 follow-up 3), and what it always
+// sends by the build's own part names (`Hahmotyypit ja tehtävä lähetetään aina.`: conformance review C-03)
+const BOOK_ORDER_NOTE = 'Jos tila loppuu, osat jätetään pois tässä järjestyksessä: mainitut kohteet, aina mukana olevat kohteet, käsin lisätyt kohteet, erisnimet, käsikirjoituksen ydin.';
+const bookOrderNote = (built) => {
+  const always = alwaysSentWords(built);
+  return always ? `${BOOK_ORDER_NOTE} ${alone(always)} lähetetään aina.` : BOOK_ORDER_NOTE;
+};
 // Liminal Engine's talk sends the summaries of every other chapter (contextBuilder's summariesAll; stage P9 fix round 1,
 // C-04): the note names them so
-const orderNote = (built) => (built && built.summariesAll === true ? ORDER_NOTE.replace('aiempien lukujen tiivistelmät', 'muiden lukujen tiivistelmät') : ORDER_NOTE);
+const orderNote = (built) => {
+  if (built && built.bookLevel === true) return bookOrderNote(built);
+  return built && built.summariesAll === true ? ORDER_NOTE.replace('aiempien lukujen tiivistelmät', 'muiden lukujen tiivistelmät') : ORDER_NOTE;
+};
 
 const STATE_TEXT = { dropped: 'ei mahtunut', cut: 'osa ei mahtunut', excluded: 'pois' };
 

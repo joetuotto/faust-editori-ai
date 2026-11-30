@@ -1,5 +1,7 @@
 # AI-Powered Margin Notes & Annotation System - Implementation Complete
 
+> **Historical document (note added 30 Nov 2026):** this describes an older version of FAUST. Since then the AI writing modes, the dollar cost tracking (CostOptimizer), the old chat and its memory, AIProviderRouter, CharacterGenerator and the old `claude-api` handlers have been removed; the current state is in `ALOITA_TÄSTÄ.md` and `FEATURE_STATUS.md`.
+
 ## ✅ Implementation Summary
 
 The AI-powered Margin Notes and Annotation system has been successfully implemented in FAUST. This system provides intelligent annotations from AI analysis tools and allows users to track issues, suggestions, and notes directly in the editor margin.

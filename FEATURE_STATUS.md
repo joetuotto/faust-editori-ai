@@ -1,9 +1,34 @@
 # FAUST - Feature Status Master Document
 
 **Last Updated:** 2026-01-29
-**Version:** 2.2.0 - 100% COMPLETE 🎉🎉🎉
+**Version:** 2.2.0 (January 2026). Not current: see the November 2026 note below.
 **Bundle Size:** 177 KB (+33 KB from v1.0.0)
 **Total Lines:** 10,900+ (app.js) + 423 (CommandManager.js)
+
+> **Status in November 2026.** This document was written for version 2.2.0 (January 2026). The long-manuscript
+> program of November 2026 (plan: `docs/TEKOALYSUUNNITELMA_2026-11_PITKAT_TEKSTIT.md`) replaced or removed many of the AI
+> modules listed below. Sections 9, 11, 13 and 15–19 and the voice chat of section 21 describe modules that no longer
+> exist; each now says so at its head and names what took its place. Everything from "📊 SUMMARY" on is the work log of
+> 2025 and early 2026 and describes the app as it was then.
+
+## Current AI features (November 2026)
+
+- **One request layer.** Every AI feature sends through `src/services/ai/aiClient.js` to the Cherry Studio gateway
+  (`utils/cherryStudio.js`), with a role (`prose`, `edit`, `analysis`) whose model is chosen in Tietopaneeli ▸ Tekoäly ▸
+  Malli tehtävittäin. Prompts are built by `src/services/ai/contextBuilder.js`; the row *Mitä malli näkee* and
+  *Näytä kehote* show what is sent. Model answers are plain labelled lines, never JSON.
+- **The author decides.** AI text reaches the manuscript only as suggestions (Hyväksy / Hylkää) or as a pending
+  *Tekoälyn luonnos*. A chapter marked *Ei tekoälylle* sends nothing to any request.
+- **Features:** Pikamuokkaus, Kielen työkalut (kielenhuolto), Tarkistus (Pika-arvio, Analysoi luku, Jatkuvuus,
+  Tarkista koko kirja), Jatkuvuuskirja (Poimi kirjaukset), Tee tiivistelmä (a proposal until *Ota käyttöön*), Runko and
+  Magnum Opus (*Kirjoita rungosta*), Liminal Engine (the assistant, optionally reading the manuscript with tools),
+  Tunnista juonilangat (proposals), Suunnittele hahmot and Uusi hahmo, Muokkaa valintaa puhumalla (suggestions).
+- **Usage log in tokens** (Projektin asetukset ▸ Tekoälyn käyttö). There is no dollar cost tracking.
+- **Removed:** the AI writing modes and `callAIWithMode`, `CostOptimizer`, `AIProviderRouter`, `CharacterGenerator`
+  (its profile logic is `src/services/ai/characterPass.js`), the main-process handlers `claude-api` and
+  `claude-api-stream`, the chat memory channels (`chat:load-memory`, `chat:save-memory`), `oldPaths.js`, the
+  Keskustelu chat, `ConsistencyChecker`, `BatchProcessor`, `RefinementManager`, `StoryContinuityTracker`,
+  `HybridWritingFlow`, the numeric quality score and the old chapter analyses.
 
 ---
 
@@ -18,6 +43,8 @@
 | **Export** | 4 | 4 | 0 | 0 | 100% ✅ |
 | **Voice** | 3 | 3 | 0 | 0 | 100% ✅ |
 | **TOTAL** | 44 | 44 | 0 | 0 | **100%** ✅ |
+
+*(The counts of version 2.2.0. See "Status in November 2026" above.)*
 
 **Legend:**
 - ✅ Implemented - Feature complete and working
@@ -46,7 +73,7 @@ project: {
   title, genre, targets,
   structure: [...chapters],
   characters: [...],
-  ai: { currentMode, modes, provider, model },
+  ai: { ... },   // November 2026: a new project stores an empty ai; an old file's currentMode, modes and costTracking are kept unread
   created, modified
 }
 ```
@@ -142,7 +169,7 @@ project: {
 - ✅ Cmd+Z - Undo
 - ✅ Cmd+Shift+Z - Redo
 - ✅ ESC - Close modals (VAIHE 1)
-- ✅ Cmd+Shift+V - Voice dictation (VAIHE 2)
+- ~~Cmd+Shift+V - Voice dictation (VAIHE 2)~~ (not in the current app; see section 22)
 
 ---
 
@@ -159,10 +186,11 @@ project: {
 
 ---
 
-## 🤖 AI FEATURES (11/11 = 100%) ✅
+## 🤖 AI FEATURES (as of January 2026; seven of them removed or replaced in November 2026, as each section says)
 
-### 9. AI Writing Modes ✅ NEW!
-**Status:** COMPLETE (Just implemented!)
+### 9. AI Writing Modes — REMOVED (November 2026, stage P11)
+**Status:** REMOVED. The writing modes, `callAIWithMode()` and the mode selector are gone; every AI feature sends
+through the one request layer with a role (`prose`, `edit`, `analysis`). The text below describes the old module.
 **Location:** [app.js:1789-1817](app.js#L1789-L1817)
 
 **Features:**
@@ -200,9 +228,12 @@ const callAIWithMode = async (userPrompt, options = {}) => {
 ---
 
 ### 10. Character Archetype Builder ✅
-**Status:** COMPLETE (4-Layer System)
+**Status:** COMPLETE (4-Layer System). November 2026: the three requests (Suunnittele hahmot, Uusi hahmo: questions
+and profile) go through the request layer (`src/services/ai/characterPass.js`), their prompts are built by the context
+builder and their answers are labelled lines read by `src/services/ai/characterAnswer.js`; `CharacterGenerator` is
+gone. The stored profile has the same shape as before. Menu: Työkalut ▸ Suunnittele hahmot… / Uusi hahmo… / Hahmot.
 **Location:** [app.js:2400-2850](app.js#L2400-L2850)
-**Documentation:** [CHARACTER_SYSTEM_GUIDE.md](docs/CHARACTER_SYSTEM_GUIDE.md)
+**Documentation:** [CHARACTER_SYSTEM_GUIDE.md](docs/CHARACTER_SYSTEM_GUIDE.md) (historical: it describes the removed `CharacterGenerator`)
 
 **Features:**
 - ✅ Phase 1: Cast Planning (AI analyzes character types)
@@ -218,12 +249,14 @@ const callAIWithMode = async (userPrompt, options = {}) => {
 - ✅ Character profile review UI
 - ✅ Save to project.characters[]
 
-**UI Location:** Inspector → Build Characters
+**UI Location (2026):** Työkalut ▸ Suunnittele hahmot…, Uusi hahmo… and Hahmot
 
 ---
 
-### 11. AI-Enhanced Editor ✅
-**Status:** COMPLETE
+### 11. AI-Enhanced Editor — REPLACED (November 2026, stages P2–P3)
+**Status:** REPLACED. The quality score, the old chapter analyses and their writes are gone. Pika-arvio and Analysoi
+luku are checks of Tarkistus whose findings point at their quotes in the text; Tee tiivistelmä proposes a summary that
+is used only after *Ota käyttöön*. The text below describes the old feature.
 **Location:** [app.js:1895-2090](app.js#L1895-L2090)
 
 **Features:**
@@ -259,8 +292,10 @@ const callAIWithMode = async (userPrompt, options = {}) => {
 
 ---
 
-### 13. Iterative Refinement ✅ NEW!
-**Status:** COMPLETE (Just implemented!)
+### 13. Iterative Refinement — REGENERATION REMOVED (November 2026, stage P8)
+**Status:** REMOVED in part. `RefinementManager` and *Kirjoita luku uudelleen* are gone (they replaced a chapter's text
+with the model's). Luvun versiot keeps restoring and rating old versions (`src/services/project/chapterVersions.js`);
+nothing creates new versions. The text below describes the old feature.
 **Location:** [app.js:342-564](app.js#L342-L564) (RefinementManager), [app.js:6158-6353](app.js#L6158-L6353) (Regenerate Dialog), [app.js:5270-5407](app.js#L5270-L5407) (Version History Panel)
 **Spec:** [ADVANCED_FEATURES_SPEC.md:120-314](ADVANCED_FEATURES_SPEC.md#L120-L314)
 
@@ -299,7 +334,8 @@ chapter.versions: [
 ---
 
 ### 14. Plot Thread Tracker ✅
-**Status:** COMPLETE (Pre-existing)
+**Status:** COMPLETE (Pre-existing). November 2026: the AI thread detection is *Tunnista juonilangat* (stage P5): it
+proposes threads that become threads only when the author confirms them.
 **Location:** [src/services/story/PlotThreadTracker.js](src/services/story/PlotThreadTracker.js)
 **Spec:** [ADVANCED_FEATURES_SPEC.md:318-577](ADVANCED_FEATURES_SPEC.md#L318-L577)
 
@@ -319,8 +355,9 @@ chapter.versions: [
 
 ---
 
-### 15. Consistency Checker ✅
-**Status:** COMPLETE (Pre-existing, enhanced in VAIHE 3)
+### 15. Consistency Checker — REMOVED (November 2026, stage P5)
+**Status:** REMOVED. Continuity is checked in Tarkistus ▸ Jatkuvuus against the confirmed entries of Jatkuvuuskirja;
+the naming variation rule is the local check *Nimen kirjoitusasu*. The text below describes the old module.
 **Location:** [src/services/validation/ConsistencyChecker.js](src/services/validation/ConsistencyChecker.js)
 **Spec:** [ADVANCED_FEATURES_SPEC.md:581-983](ADVANCED_FEATURES_SPEC.md#L581-L983)
 
@@ -344,8 +381,9 @@ chapter.versions: [
 
 ---
 
-### 16. BatchProcessor Integration ✅
-**Status:** COMPLETE (VAIHE 1)
+### 16. BatchProcessor Integration — REMOVED (November 2026, stage P8)
+**Status:** REMOVED with whole-chapter generation. Magnum Opus writes from the chapter's outline (*Kirjoita rungosta*),
+one step at a time as a pending draft. The text below describes the old module.
 **Location:** [src/services/ai/BatchProcessor.js](src/services/ai/BatchProcessor.js)
 
 **Implemented:**
@@ -362,8 +400,9 @@ chapter.versions: [
 
 ---
 
-### 17. CostOptimizer ✅
-**Status:** COMPLETE (VAIHE 4)
+### 17. CostOptimizer — REMOVED (November 2026, stage P11)
+**Status:** REMOVED with all dollar cost tracking. The usage log counts tokens (Projektin asetukset ▸ Tekoälyn käyttö).
+The text below describes the old module.
 **Location:** [src/services/ai/CostOptimizer.js](src/services/ai/CostOptimizer.js), [app.js:5568-5687](app.js#L5568-L5687)
 
 **Features:**
@@ -380,8 +419,9 @@ chapter.versions: [
 
 ---
 
-### 18. StoryContinuityTracker ✅
-**Status:** COMPLETE (VAIHE 4)
+### 18. StoryContinuityTracker — REMOVED (November 2026, stage P8)
+**Status:** REMOVED. Jatkuvuuskirja (stage P4) holds the facts the author confirms; an old file's `project.continuity`
+is still read and kept on save. The text below describes the old module.
 **Location:** [src/services/ai/StoryContinuityTracker.js](src/services/ai/StoryContinuityTracker.js), [app.js:5689-5770](app.js#L5689-L5770)
 
 **Features:**
@@ -401,8 +441,9 @@ chapter.versions: [
 
 ---
 
-### 19. HybridWritingFlow ✅
-**Status:** COMPLETE (VAIHE 4 Final Feature)
+### 19. HybridWritingFlow — REMOVED (November 2026, stage P8)
+**Status:** REMOVED. *Kirjoita tekoälyn kanssa…* opens the write prompt of Pikamuokkaus; *Jatka kirjoittamista* writes
+a pending draft. The text below describes the old module.
 **Location:** [src/services/ai/HybridWritingFlow.js](src/services/ai/HybridWritingFlow.js), [app.js:3490-3541](app.js#L3490-L3541), [app.js:5362-5385](app.js#L5362-L5385), [app.js:10128-10264](app.js#L10128-L10264)
 
 **Features:**
@@ -428,7 +469,8 @@ chapter.versions: [
 ## 🎤 VOICE FEATURES (3/3 = 100%)
 
 ### 20. Voice Edit Selected Text ✅
-**Status:** COMPLETE
+**Status:** COMPLETE. November 2026 (stage P11): *Muokkaa valintaa puhumalla* is a Pikamuokkaus edit; its answer comes as
+suggestions over the selection (Hyväksy / Hylkää). The diff view below is gone.
 **Location:** [app.js:3041-3093](app.js#L3041-L3093)
 
 **Features:**
@@ -443,8 +485,9 @@ chapter.versions: [
 
 ---
 
-### 21. Voice AI Chat ✅
-**Status:** COMPLETE
+### 21. Voice AI Chat — CHAT REMOVED (November 2026, stage P9)
+**Status:** REMOVED with the Keskustelu chat. Dictation fills the question field of Liminal Engine, the one assistant;
+the conversation lives for the session and is not saved. The text below describes the old feature.
 **Location:** [app.js:3169-3230](app.js#L3169-L3230)
 
 **Features:**
@@ -457,7 +500,8 @@ chapter.versions: [
 ---
 
 ### 22. Voice Dictation ✅
-**Status:** COMPLETE (VAIHE 2)
+**Status:** COMPLETE (VAIHE 2). November 2026: the voice edit is under Työkalut ▸ Tekoäly ▸ Muokkaa valintaa puhumalla
+and gives suggestions; the `Cmd+Shift+V` shortcut and the diff view below are not in the current app.
 **Spec:** [VOICE_AI_ASSISTANT_SPEC.md:55-64](VOICE_AI_ASSISTANT_SPEC.md#L55-L64)
 
 **Features:**
@@ -494,10 +538,10 @@ chapter.versions: [
 
 **Features:**
 - ✅ Chapter metadata
-- ✅ AI Writing Mode selector
+- ~~AI Writing Mode selector~~ (removed 11/2026)
 - ✅ Scrivener-style editor controls
 - ✅ Character builder access
-- ✅ AI quality indicators
+- ~~AI quality indicators~~ (removed 11/2026; findings counts of Tarkistus instead)
 - ✅ Complexity analyzer display
 
 ---
@@ -511,7 +555,7 @@ chapter.versions: [
 - ✅ ESC closes Settings modal
 - ✅ ESC closes Character Builder
 - ✅ ESC closes Find/Replace dialogs
-- ✅ ESC closes Regenerate dialog
+- ~~ESC closes Regenerate dialog~~ (the dialog was removed 11/2026)
 - ✅ ESC closes all 10 modals (priority-based)
 - ✅ Proper event cleanup
 
@@ -576,7 +620,7 @@ chapter.versions: [
 - ✅ Grid view of tracked locations
 - ✅ Location first-mention tracking
 - ✅ Location count display
-- ✅ Integration with StoryContinuityTracker
+- ~~Integration with StoryContinuityTracker~~ (removed 11/2026; an old file's tracked places are still shown)
 - ✅ ESC key support
 - ✅ Access from Inspector ("View Locations" button)
 
@@ -606,7 +650,7 @@ chapter.versions: [
 **Implemented:**
 - ✅ Chapter title and word count
 - ✅ Chapter content editing
-- ✅ Chapter AI analysis
+- ✅ Chapter AI analysis (since 11/2026: Tarkistus)
 - ✅ Status dropdown (Plan/Draft/Revision/Final) with emoji icons
 - ✅ POV character selector (dropdown with all characters)
 - ✅ Story timestamp field (e.g., "Day 3, Morning")
@@ -697,6 +741,9 @@ chapter.versions: [
 ---
 
 ## 📊 SUMMARY
+
+*From here on: the work log of 2025 and early 2026. It describes the app as it was then (see "Status in November 2026"
+at the top).*
 
 ### Completion by Priority
 

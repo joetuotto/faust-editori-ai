@@ -480,7 +480,7 @@ function selectForContext({ entries, text, include = [], exclude = [], detectMen
 // The old fields are read, never written or removed.
 
 // Finnish labels of the old forms' enum values (src/utils/constants.js), and the character role
-// of menu spec A.4 (Rooli tarinassa, app.js PROFILE_LABELS), lower case after its label
+// of menu spec A.4 (Rooli tarinassa, PROFILE_LABELS of src/services/ai/characterAnswer.js), lower case after its label
 const LEGACY_LABELS = {
   role: {
     protagonist: 'päähenkilö',

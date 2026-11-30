@@ -1,4 +1,7 @@
 # FAUST 2.1.0 - Bugs Fixed
+
+> **Historical document (note added 30 Nov 2026):** this describes an older version of FAUST. Since then the AI writing modes, the dollar cost tracking (CostOptimizer), the old chat and its memory, AIProviderRouter, CharacterGenerator and the old `claude-api` handlers have been removed; the current state is in `ALOITA_TÄSTÄ.md` and `FEATURE_STATUS.md`.
+
 **Date:** October 24, 2025
 **Bug Fixes:** 3 critical issues resolved
 

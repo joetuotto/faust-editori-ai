@@ -59,7 +59,7 @@ const MODULES = {
   // I-07 adds the section's list (CodexPanel.js draws it)
   // The P11 follow-up 2: the hint and limits of the switch Tunnista taivutusmuodot Voikolla (FORMS_SWITCH_TEXT, formsSwitchHint)
   'src/services/story/codex.js': ['FORMS_SWITCH_TEXT', 'formsSwitchHint', 'TYPES', 'PERSON_TYPES', 'TYPE_LABELS', 'TYPE_PLURALS', 'STATES', 'STATE_LABELS', 'projectKind', 'folderName', 'folderCases', 'typesFor', 'createEntry', 'normalizeEntry', 'normalizeCodex', 'updateEntry', 'removeEntry', 'prepareEntries', 'matchPrepared', 'matchEntries', 'countMentions', 'selectForContext', 'formatEntry', 'pendingLegacy', 'migrateLegacy', 'entryFromResearchNote', 'findBySource', 'FILTER_FROM', 'listGroups'],
-  'src/services/ai/contextBuilder.js': ['buildContext', 'describeParts', 'isChapterBlocked', 'chaptersInOrder', 'readSummary', 'normalizeContextFields', 'stripTodos', 'tailLines', 'headLines', 'DROP_ORDER', 'LEDGER_PARTS', 'TASK_PROFILES', 'LANGUAGE_RULES', 'UNCALIBRATED_MARGIN', 'MENTION_DETECTION', 'MESSAGES'],
+  'src/services/ai/contextBuilder.js': ['buildContext', 'describeParts', 'alwaysSentWords', 'isChapterBlocked', 'chaptersInOrder', 'readSummary', 'normalizeContextFields', 'stripTodos', 'tailLines', 'headLines', 'DROP_ORDER', 'LEDGER_PARTS', 'TASK_PROFILES', 'LANGUAGE_RULES', 'UNCALIBRATED_MARGIN', 'MENTION_DETECTION', 'MESSAGES'],
   'src/services/ai/contextSession.js': ['createContextSession', 'getContextSession'],
   'src/editor/termHighlightCore.js': ['createTermHighlightKit'],
   'utils/noAIGuard.js': ['MIN_SEGMENT', 'WINDOW', 'squash', 'protectedChapters', 'buildGuardIndex', 'findProtected', 'collectStrings'],
@@ -93,8 +93,14 @@ const MODULES = {
   // characterPass.js's)
   'src/services/ai/failureNotice.js': ['failureReason', 'asIsNotice', 'withoutLeadIns'],
   // Stage P11: Suunnittele hahmot and Uusi hahmo on the request layer (window.CharacterGenerator's profile included), and
-  // the voice edit's words (its request is quickEdit's editPassage)
-  'src/services/ai/characterPass.js': ['CHARACTER', 'CHARACTER_TEXT', 'FIXED_VALUES', 'answerLanguageRule', 'castPlanPrompt', 'questionsPrompt', 'profilePrompt', 'characterRequest', 'readJsonAnswer', 'judgeCharacterAnswer', 'runCharacterRequest', 'stopCharacterRequest', 'characterNotice', 'builderResult', 'profileFromAnswer', 'markUnreadable'],
+  // the voice edit's words (its request is quickEdit's editPassage). The P11 follow-up 3: the three prompts are built by
+  // the context builder (characterTask, prepareCharacterRequest, sendCharacterRequest) and answered in labelled lines,
+  // read by characterAnswer.js (the JSON reader, the answer-language sentence and FIXED_VALUES went with the JSON format).
+  // Its fix round 1: the English instructions of an English project, the reason that names an incomplete profile's lines,
+  // and the cast plan's draft that waits for Hyväksy hahmosuunnitelma (castPlanDraft, acceptCastPlan); the profile's
+  // rule of a whole answer (profileNeeds) replaced its four layers (PROFILE_GROUPS)
+  'src/services/ai/characterPass.js': ['CHARACTER', 'CHARACTER_TEXT', 'GENRE_WORDS', 'INSTRUCTIONS', 'INSTRUCTIONS_EN', 'characterTask', 'usageInstruction', 'characterRequest', 'prepareCharacterRequest', 'readCharacterAnswer', 'incompleteReason', 'judgeCharacterAnswer', 'runCharacterRequest', 'sendCharacterRequest', 'stopCharacterRequest', 'characterNotice', 'builderResult', 'profileFromAnswer', 'markUnusableAnswer', 'castPlanDraft', 'acceptCastPlan'],
+  'src/services/ai/characterAnswer.js': ['PROFILE_LABELS', 'CODES', 'CAST_FIELDS', 'CAST_WHOLE_FIELDS', 'QUESTION_FIELDS', 'QUESTION_TOPICS', 'PROFILE_FIELDS', 'MAX_QUESTIONS', 'profileNeeds', 'parseCastAnswer', 'parseQuestionsAnswer', 'parseProfileAnswer', 'formatLine'],
   'src/services/ai/voiceEdit.js': ['VOICE_EDIT', 'voiceEditNotice'],
   // contracts.md 2.2: existing files that a stage extended (I-01, I-03)
   'utils/manuscript.js': ['parseInline', 'parseBlocks', 'collectChapters', 'buildManuscript', 'toPlainText', 'toMarkdown', 'toHTML', 'toRTF', 'toDocx', 'toEPUB', 'decodeText', 'splitIntoChapters', 'docxToMarkdown', 'importDocument', 'textStatistics', 'escapeHtml'],

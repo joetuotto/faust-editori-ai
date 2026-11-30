@@ -1,4 +1,7 @@
 # FAUST 2.1.0 - Final Release Summary
+
+> **Historical document (note added 30 Nov 2026):** this describes an older version of FAUST. Since then the AI writing modes, the dollar cost tracking (CostOptimizer), the old chat and its memory, AIProviderRouter, CharacterGenerator and the old `claude-api` handlers have been removed; the current state is in `ALOITA_TÄSTÄ.md` and `FEATURE_STATUS.md`.
+
 **Release Date:** October 24, 2025
 **Status:** ✅ PRODUCTION READY
 **DMG Location:** `dist-installer/FAUST-1.0.0-arm64.dmg`

@@ -1450,6 +1450,8 @@ describe('parts and describeParts', () => {
   test('the module exports what the contract lists and nothing that moved elsewhere', () => {
     expect(Object.keys(contextBuilder).sort()).toEqual([
       'DROP_ORDER', 'LANGUAGE_RULES', 'LEDGER_PARTS', 'MENTION_DETECTION', 'MESSAGES', 'TASK_PROFILES', 'UNCALIBRATED_MARGIN',
+      // The P11 follow-up 3, fix round 1 (conformance review C-03): what a build always sends, for the row's note
+      'alwaysSentWords',
       'buildContext', 'chaptersInOrder', 'describeParts', 'headLines', 'isChapterBlocked', 'normalizeContextFields',
       'readSummary', 'stripTodos', 'tailLines'
     ]);

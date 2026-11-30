@@ -900,8 +900,9 @@ describe('reasons in words and the newest requests (P10 follow-up)', () => {
       'unreachable', 'timeout', 'stream_error', 'too_long', 'system_rejected', 'bad_request', 'rate_limit', 'overloaded', 'unknown',
       'round_cap',
       'error', 'cancelled', 'refusal', 'reasoning_exhausted', 'max_tokens', 'stop_reason', 'empty', 'missing_tag', 'prompt_truncated',
-      // Why a feature could not use an answer (the P11 follow-up 1, answerIssueRow)
-      'unreadable', 'marked_protected'
+      // Why a feature could not use an answer (the P11 follow-up 1, answerIssueRow); incomplete: Uusi hahmo's profile
+      // without its name or a whole layer (the P11 follow-up 3)
+      'unreadable', 'marked_protected', 'incomplete'
     ];
     for (const code of codes) {
       const label = reasonLabel(code);

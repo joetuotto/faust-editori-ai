@@ -1,5 +1,7 @@
 # 📜 FAUST VERSION HISTORY
 
+> **Historiallinen asiakirja (huomautus lisätty 30.11.2026):** tämä kuvaa FAUSTin aiempaa versiota. Sen jälkeen tekoälyn kirjoitustilat, dollarikustannusten seuranta (CostOptimizer), vanha chat muisteineen, AIProviderRouter, CharacterGenerator ja vanhat `claude-api`-käsittelijät on poistettu; nykytila on tiedostoissa `ALOITA_TÄSTÄ.md` ja `FEATURE_STATUS.md`.
+
 Täydellinen versiohistoria kaikista julkaisuista.
 
 ---

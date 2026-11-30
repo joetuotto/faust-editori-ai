@@ -1,5 +1,7 @@
 # 🗺️ FAUST - Kehityssuunnitelma
 
+> **Historiallinen asiakirja (huomautus lisätty 30.11.2026):** tämä kuvaa FAUSTin aiempaa versiota. Sen jälkeen tekoälyn kirjoitustilat, dollarikustannusten seuranta (CostOptimizer), vanha chat muisteineen, AIProviderRouter, CharacterGenerator ja vanhat `claude-api`-käsittelijät on poistettu; nykytila on tiedostoissa `ALOITA_TÄSTÄ.md` ja `FEATURE_STATUS.md`.
+
 **Luotu:** 20.10.2024 22:55  
 **Versio:** v1.1.0-stable → v2.0.0  
 **Arvioitu kokonaisaika:** 40-60 tuntia

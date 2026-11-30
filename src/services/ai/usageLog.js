@@ -76,7 +76,9 @@ const REASON_LABELS = Object.freeze({
   prompt_truncated: 'malli ei nähnyt koko kehotetta',
   // Why a feature could not use an answer that arrived (answerIssueRow, the P11 follow-up)
   unreadable: 'vastauksen muotoa ei tunnistettu',
-  marked_protected: 'luku merkittiin Ei tekoälylle'
+  marked_protected: 'luku merkittiin Ei tekoälylle',
+  // Uusi hahmo's profile came without its name or a whole layer (the P11 follow-up 3: nothing half filled is saved)
+  incomplete: 'vastauksesta puuttui osia'
 });
 
 /**

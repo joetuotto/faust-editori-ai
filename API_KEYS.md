@@ -1,125 +1,63 @@
-# 🔑 API-avainten konfigurointi
+# 🔑 Tekoälyn avaimet
 
-## Tarvittavat API-avaimet
+Päivitetty 30.11.2026. Tämän ohjeen aiempi versio neuvoi OpenAI-, Gemini- ja Anthropic-avainten käyttöön, avainten
+kirjoittamiseen tiedostoon `electron.js` ja AI-paneelin chattiin. Ne eivät vastaa nykyistä sovellusta: FAUST ei ota
+yhteyttä OpenAI:hin eikä Googleen itse (mallit tulevat Cherry Studion kautta tai Claudelta), chat-paneelia ei enää ole,
+eikä avaimia kirjoiteta lähdekoodiin.
 
-Jotta AI-avustajat toimivat, tarvitset API-avaimia seuraavista palveluista:
+## Kaksi tekoälylähdettä
 
-### 1. **OpenAI (GPT-4, GPT-3.5)**
-- **Rekisteröidy**: https://platform.openai.com/signup
-- **Hae API-avain**: https://platform.openai.com/api-keys
-- **Hinta**: ~$0.01-0.03 / 1K tokenia (GPT-4)
-- **Kopioi avain**: Alkaa `sk-...`
+FAUST lähettää tekoälypyynnöt yhden pyyntökerroksen kautta (`src/services/ai/aiClient.js`, pääprosessissa
+`utils/aiRequest.js`). Lähde valitaan kohdassa **Työkalut ▸ Tekoäly ▸ Tekoälyasetukset…**.
 
-### 2. **Anthropic (Claude 3.5 Sonnet)**
-- **Rekisteröidy**: https://console.anthropic.com/
-- **Hae API-avain**: Account Settings → API Keys
-- **Hinta**: ~$0.003 / 1K tokenia
-- **Kopioi avain**: Alkaa `sk-ant-...`
+### 1. Cherry Studio (oletus)
 
-### 3. **Google Gemini (Gemini Pro)**
-- **Rekisteröidy**: https://ai.google.dev/
-- **Hae API-avain**: Get API Key
-- **Hinta**: Ilmainen (60 requests/min)
-- **Kopioi avain**: Random string
+- Cherry Studion paikallinen yhdyskäytävä samalla koneella. FAUST lukee yhdyskäytävän avaimen ja mallit Cherry
+  Studion omista asetuksista itse (`utils/cherryStudio.js`), joten avainta ei tarvitse kopioida minnekään.
+- Avaimen voi myös tallentaa FAUSTiin kohdassa Tekoälyasetukset… (Cherry Studion API-avain).
+- **Testaa yhteys** ja **Hae mallit** ovat samassa paikassa.
+- Lisätietoja: `docs/YHDYSKAYTAVA_2026-11.md`.
 
----
+### 2. Claude (Anthropic)
 
-## Konfigurointi
+- Clauden API-avaimen voi tallentaa kohdassa Tekoälyasetukset… tai antaa käynnistysympäristössä muuttujana
+  `ANTHROPIC_API_KEY` (sovellus lukee tiedoston `.env`, jos sellainen on). Ympäristöstä annettua avainta ei voi vaihtaa
+  sovelluksessa.
 
-### **Vaihtoehto 1: Ympäristömuuttujat (suositeltu)**
-
-Luo tiedosto `.env` projektin juureen:
-
-```bash
-# .env
-OPENAI_API_KEY=sk-your-openai-key-here
-ANTHROPIC_API_KEY=sk-ant-your-anthropic-key-here
-GOOGLE_API_KEY=your-google-key-here
-```
-
-### **Vaihtoehto 2: electron.js -tiedostoon**
-
-Jos et halua käyttää `.env`-tiedostoa, voit kovakoodata avaimet suoraan:
-
-```javascript
-// electron.js (HUOM: Ei suositella production-käytössä!)
-const API_KEYS = {
-  openai: 'sk-your-openai-key',
-  anthropic: 'sk-ant-your-anthropic-key',
-  google: 'your-google-key'
-};
-```
+Mallit valitaan tehtävittäin (kirjoitus, muokkaus, analyysi) kohdassa Tietopaneeli ▸ Tekoäly ▸ Malli tehtävittäin.
 
 ---
 
 ## Testaus
 
-Kun olet lisännyt API-avaimet:
-
-1. **Käynnistä sovellus**: `npm start`
-2. **Avaa AI-paneeli**: `Cmd+Alt+A`
-3. **Valitse malli**: Esim. "GPT-4"
-4. **Lähetä viesti**: "Kirjoita tarina kissasta"
-5. **Odota vastausta**: ~2-5 sekuntia
-
-Jos saat virheen:
-- **"401 Unauthorized"** → API-avain on väärä
-- **"429 Rate Limit"** → Liian monta pyyntöä
-- **"Network error"** → Tarkista internet-yhteys
+1. Käynnistä Cherry Studio ja FAUST.
+2. Työkalut ▸ Tekoäly ▸ Tekoälyasetukset… ▸ **Testaa yhteys**.
+3. Kokeile jotakin tekoälytoimintoa, esimerkiksi Pikamuokkausta (`Cmd+K`) tai Liminal Engineä (`Cmd+Shift+K`).
+4. Projektin asetukset ▸ Tekoälyn käyttö näyttää, miten pyyntö päättyi ja montako tokenia se käytti.
 
 ---
 
 ## Turvallisuus
 
-⚠️ **ÄLÄ KOSKAAN**:
-- Jaa API-avaimia julkisesti
-- Commitoi `.env` -tiedostoa Gitiin
-- Kovakoodaa avaimia production-koodiin
+⚠️ **Älä koskaan**:
+- jaa API-avaimia julkisesti
+- commitoi tiedostoa `.env` Gitiin
+- kirjoita avaimia lähdekoodiin
 
-✅ **SUOSITELLAAN**:
-- Käytä `.env` -tiedostoa
-- Lisää `.env` → `.gitignore`
-- Kierrätä avaimia säännöllisesti
+✅ **Suositellaan**:
+- anna FAUSTin lukea Cherry Studion avain itse, tai tallenna avain Tekoälyasetukset…-ikkunassa
+- pidä `.env` tiedostossa `.gitignore`
+- kierrätä avaimia säännöllisesti
 
----
-
-## Hinnoittelu (arvio)
-
-**Kirjoitusstudio keskimääräinen käyttö** (100 AI-kyselyä/kk):
-
-| Malli | Hinta/kk | Nopeus | Laatu |
-|-------|----------|--------|-------|
-| GPT-4 | ~$5-10 | ⭐⭐⭐ | ⭐⭐⭐⭐⭐ |
-| Claude 3.5 | ~$2-5 | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ |
-| Gemini Pro | Ilmainen | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐ |
-
-**Suositus**: Aloita Gemini Prolla (ilmainen), sitten Claude 3.5 (halpa + hyvä).
+FAUST ei seuraa tekoälyn kustannuksia rahassa; käyttöloki laskee pyynnöt ja tokenit. Hinnat näkyvät palveluntarjoajan
+omassa palvelussa.
 
 ---
 
 ## Ongelmatilanteet
 
-### **"Module not found: dotenv"**
-```bash
-npm install dotenv
-```
-
-### **"API key not found"**
-Tarkista että `.env` on projektin juuressa ja sisältää:
-```
-OPENAI_API_KEY=sk-...
-```
-
-### **"Invalid API key format"**
-- OpenAI: Alkaa `sk-...`
-- Anthropic: Alkaa `sk-ant-...`
-- Google: Random string (ei tiettyä muotoa)
-
----
-
-**Lisätietoja:**
-- OpenAI Docs: https://platform.openai.com/docs
-- Anthropic Docs: https://docs.anthropic.com
-- Gemini Docs: https://ai.google.dev/docs
-
-
+- **Avain puuttuu**: Cherry Studio ei ole käynnissä, tai yhdyskäytävä on pois päältä. Tallenna avain
+  Tekoälyasetukset…-ikkunassa, tai käynnistä Cherry Studio ja valitse Hae mallit.
+- **Avain hylättiin**: avain on vanhentunut tai väärä; tallenna uusi.
+- **Mallia ei ole valittu**: valitse malli tehtävälle Tietopaneelin Tekoäly-välilehdellä.
+- **Tekoäly pois -asetus päällä**: Työkalut ▸ Tekoäly ▸ Tekoäly pois.

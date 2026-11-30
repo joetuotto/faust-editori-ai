@@ -1,7 +1,15 @@
 # FAUST Project Structure Design
 
+> **November 2026.** This design (October 2025) planned generating a whole book from an outline. That path is gone:
+> whole-chapter and whole-book generation, `BatchProcessor`, `CostOptimizer`, `StoryContinuityTracker` and the AI
+> writing modes were removed in the long-manuscript program (stages P8 and P11). AI text now reaches a chapter only
+> as suggestions or as a pending draft the author accepts; Magnum Opus writes one step of the chapter's outline
+> (`chapter.beats`, Runko) at a time. The data structure below is the design of 2025: the app's own fields are read
+> and written in `app.js` (`createDefaultProject`, `normalizeProject`), and old files keep their old fields unread.
+
 ## Goal
-Enable AI-powered book generation from outline while supporting manual editing.
+Enable AI-powered book generation from outline while supporting manual editing. *(2026: replaced by writing from each
+chapter's outline step by step, every step accepted by the author.)*
 
 ## Data Structure
 
@@ -105,7 +113,9 @@ Enable AI-powered book generation from outline while supporting manual editing.
     currentTotal: 2540
   },
 
-  // AI settings
+  // AI settings (2025 design). November 2026: a new project stores `ai: {}`; the models are chosen per task in
+  // the app's settings (the Cherry Studio gateway), and there is no batch generation and no cost tracking. An old
+  // file's provider, batchGeneration and costTracking are kept on save, unread.
   ai: {
     provider: "anthropic",
     model: "claude-sonnet-4-5",
@@ -134,23 +144,28 @@ my-novel.faust
 3. **AI Generation Metadata**: Track what was AI-generated vs manually written
 4. **Continuity Tracking**: Characters, locations, events linked to chapters
 5. **Version Control**: Track when content was generated/edited
-6. **Cost Tracking**: Monitor AI API costs
-7. **Batch Generation**: Generate multiple chapters from outline
+6. ~~**Cost Tracking**: Monitor AI API costs~~ (removed 11/2026; the usage log counts tokens)
+7. ~~**Batch Generation**: Generate multiple chapters from outline~~ (removed 11/2026; Magnum Opus writes one outline step at a time)
 
 ## Workflow
 
-### AI-Powered Generation
+### AI-Powered Generation (2025 design, removed 11/2026)
 1. User creates outline (list of chapter ideas)
 2. Click "Generate Book" button
 3. BatchProcessor generates all chapters sequentially
 4. User reviews and edits generated content
 5. Autosave preserves all changes
 
+### Writing from the outline (November 2026)
+1. The author writes the chapter's steps in Tietopaneeli ▸ Luku ▸ Runko (or accepts the proposals of Ehdota runko)
+2. Magnum Opus ▸ Kirjoita rungosta writes the first step that is not done as one pending draft
+3. The author accepts or rejects the draft; an accepted step is marked done
+
 ### Manual Writing
 1. User creates chapters manually
 2. Writes content in editor
 3. Autosave preserves work
-4. Can use AI "Continue" for individual chapters
+4. Can use AI for individual passages (Pikamuokkaus, Liminal Engine); the result is a suggestion or a draft
 
 ## Implementation Priority
 
@@ -158,6 +173,6 @@ my-novel.faust
 2. ⏳ Save/Load IPC (electron.js + app-simple.js)
 3. ⏳ File tree component (show parts/chapters/sections)
 4. ⏳ Outline panel (create outline items)
-5. ⏳ Restore AI modules (BatchProcessor, CostOptimizer)
-6. ⏳ "Generate Book" button (batch generation)
+5. ~~Restore AI modules (BatchProcessor, CostOptimizer)~~ (both removed 11/2026)
+6. ~~"Generate Book" button (batch generation)~~ (removed 11/2026)
 7. ⏳ Autosave (every 30 seconds)

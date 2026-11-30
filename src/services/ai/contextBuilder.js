@@ -174,6 +174,20 @@ const TASK_PROFILES = {
     payloadTag: null,
     payloadLabel: 'valinta'
   },
+  // Suunnittele hahmot and Uusi hahmo (characterPass.js, the P11 follow-up 3): the rules, the book's core, Tarinakansio
+  // (always, and what the author's typed text names), the names as they are spelled, and what the author typed in the
+  // dialog as the payload. A task of the whole book (bookLevel): it reads no chapter, so it is built without one, a
+  // chapter marked "Ei tekoälylle" does not refuse it, and the parts that belong to a chapter (its text, its summary,
+  // the summaries and the ledger before it) are never in it. The project's title is not sent (P11 app review A-06)
+  character: {
+    role: 'Olet hahmopsykologi. Autat kirjailijaa suunnittelemaan käsikirjoituksen henkilöitä.',
+    parts: ['brief', 'codexAlways', 'codexMentioned', 'names'],
+    limits: {},
+    namesLead: 'Erisnimet ja termit kirjoitetaan näin',
+    bookLevel: true,
+    payloadTag: 'hahmo',
+    payloadLabel: 'hahmon tiedot'
+  },
   custom: {
     role: 'Olet kirjailijan avustaja.',
     parts: STANDARD_PARTS,
@@ -191,6 +205,8 @@ const USER_PARTS_BEFORE_PAYLOAD = [
 // The parts that hold entries of Jatkuvuuskirja. In a task that has the part `ledger` (the continuity check)
 // the three are one block of lines, each with its short id; elsewhere each is a block of its own.
 const LEDGER_PARTS = ['ledger', 'ledgerState', 'ledgerOpen'];
+// The parts that belong to one chapter: a task of the whole book (bookLevel) never has them
+const CHAPTER_PARTS = ['before', 'after', 'chapterSummary', 'summaries', ...LEDGER_PARTS];
 // A profile whose names go in the user message (namesWhere 'user': the assistant) has them after the Tarinakansio
 // entries there, as they stand after the entries always sent in the system text of the others
 const NAMES_IN_USER = {
@@ -498,7 +514,8 @@ function avoidItems(value) {
 /**
  * Assemble one request.
  *
- * task: an id ('edit', 'write', 'proofread', 'review', 'summary', 'ledger', 'outline', 'threads', 'assistant', 'custom')
+ * task: an id ('edit', 'write', 'proofread', 'review', 'summary', 'ledger', 'outline', 'threads', 'assistant',
+ *   'character', 'custom')
  *   or an object { id, role?, rules?, instruction?, instructionTag?, payload?, payloadTag?, payloadLabel?,
  *     parts?, limits?, overheadChars?, summariesAll? }. The payload is never changed here: a
  *   caller that edits text passes it already masked. overheadChars: room the caller needs besides this build (the
@@ -552,17 +569,22 @@ function buildContext({
   };
 
   const items = allItems(project);
-  const chapter = items.find(item => item.id === chapterId);
-  if (!chapter) return { ...empty, blocked: 'no-chapter' };
+  // A task of the whole book (the character tools, bookLevel) reads no chapter: it is built without one, whatever
+  // chapter is open, and the parts that belong to a chapter are not in it (P11 follow-up 3)
+  const bookLevel = profile.bookLevel === true;
+  if (bookLevel && !isRecord(project)) return { ...empty, blocked: 'no-project' };
+  if (bookLevel) for (const id of CHAPTER_PARTS) wanted.delete(id);
+  const chapter = bookLevel ? null : items.find(item => item.id === chapterId);
+  if (!chapter && !bookLevel) return { ...empty, blocked: 'no-chapter' };
   // A protected chapter refuses every task but the assistant's, which talks about the rest of the book: then nothing
   // of the chapter is read (its text, selection, summary and mentions), and the result says so (bookOnly)
-  const bookOnly = chapter.noAI === true;
+  const bookOnly = !bookLevel && chapter.noAI === true;
   if (bookOnly && profile.bookWhenBlocked !== true) return { ...empty, blocked: 'noAI' };
 
   // --- The fixed parts: rules, working text, the author's instruction ---
 
-  const content = bookOnly ? '' : (typeof text === 'string' ? text : asText(chapter.content)).replace(/\r\n?/g, '\n');
-  const range = bookOnly ? { start: 0, end: 0 } : readRange(selection, cursor, content.length);
+  const content = bookOnly || bookLevel ? '' : (typeof text === 'string' ? text : asText(chapter.content)).replace(/\r\n?/g, '\n');
+  const range = bookOnly || bookLevel ? { start: 0, end: 0 } : readRange(selection, cursor, content.length);
 
   // A payload without a tag to put it in (a write task that was given one) uses the neutral tag
   let payloadTag = spec.payloadTag !== undefined ? spec.payloadTag : profile.payloadTag;
@@ -928,6 +950,8 @@ function buildContext({
     dropped,
     // The open chapter is marked "Ei tekoälylle" and the task talks about the rest of the book (the assistant)
     ...(bookOnly ? { bookOnly: true } : {}),
+    // A task of the whole book (the character tools): no chapter was read, and the row's note says what can give way
+    ...(bookLevel ? { bookLevel: true } : {}),
     // The summaries are of every other chapter, not only of those before (the assistant's talk): the row says so
     ...(summariesAll && wanted.has('summaries') ? { summariesAll: true } : {})
   };
@@ -981,9 +1005,28 @@ function describeParts(built, folder = 'Tarinakansio') {
   };
 }
 
+/**
+ * What a build always sends, in the words of its own parts, for the note under the row's list: the payload and the
+ * instruction by their labels, as one Finnish list (`hahmotyypit ja tehtävä`; `hahmon tiedot, vastaukset ja tehtävä`).
+ * A task of the whole book has its own payload (Suunnittele hahmot, Uusi hahmo), so the note names that, not another
+ * dialog's (the P11 follow-up 3, conformance review C-03). '' when the build has neither.
+ */
+function alwaysSentWords(built) {
+  const list = built && Array.isArray(built.parts) ? built.parts : [];
+  const words = [];
+  for (const id of ['payload', 'instruction']) {
+    const part = list.find(item => isRecord(item) && item.id === id);
+    const label = part ? asText(part.label).trim() : '';
+    if (label) words.push(...label.split(/\s+ja\s+/).map(word => word.trim()).filter(Boolean));
+  }
+  if (words.length <= 1) return words.join('');
+  return `${words.slice(0, -1).join(', ')} ja ${words[words.length - 1]}`;
+}
+
 module.exports = {
   buildContext,
   describeParts,
+  alwaysSentWords,
   isChapterBlocked,
   chaptersInOrder,
   readSummary,

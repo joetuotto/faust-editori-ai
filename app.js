@@ -21,7 +21,9 @@ import { modelLabel, formatCount, AI_OFF_SENTENCE } from './src/services/format.
 import { failureReason, asIsNotice } from './src/services/ai/failureNotice.js';
 // Suunnittele hahmot and Uusi hahmo, and Muokkaa valintaa puhumalla, on the request layer (long-manuscript stage P11):
 // the three character requests with their prompts and answers, and the voice edit's words (its request is quickEdit's)
-import { castPlanPrompt, questionsPrompt, profilePrompt, runCharacterRequest, stopCharacterRequest, characterNotice, builderResult } from './src/services/ai/characterPass.js';
+import { sendCharacterRequest, stopCharacterRequest, characterNotice, builderResult, castPlanDraft, acceptCastPlan } from './src/services/ai/characterPass.js';
+import { PROFILE_LABELS } from './src/services/ai/characterAnswer.js';
+import { CharacterContextRow } from './src/components/CharacterContextRow.js';
 import { VOICE_EDIT, voiceEditNotice } from './src/services/ai/voiceEdit.js';
 // When a chapter's text and its summary last changed (stampEdits, in the project setter) and the chapter
 // tree: a chapter is found by its id also under another chapter (long-manuscript stage P1)
@@ -223,31 +225,8 @@ const LABELS = {
 const labelOf = (group, value) =>
   (LABELS[group] && LABELS[group][value]) || String(value == null ? '' : value).replace(/_/g, ' ');
 
-// The values of a character profile (Uusi hahmo, Hahmot, the split view), menu spec A.4
-const PROFILE_LABELS = {
-  // Rooli tarinassa, rooli ryhmässä
-  protagonist: 'päähenkilö', antagonist: 'vastustaja', supporting: 'sivuhenkilö',
-  leader: 'johtaja', mediator: 'sovittelija', rebel: 'kapinallinen', outsider: 'ulkopuolinen', follower: 'seuraaja',
-  // Minätilat, draamakolmio, viestintätyyli
-  parent: 'vanhempi', adult: 'aikuinen', child: 'lapsi',
-  victim: 'uhri', rescuer: 'pelastaja', persecutor: 'vainoaja',
-  assertive: 'jämäkkä', passive: 'passiivinen', aggressive: 'hyökkäävä', passive_aggressive: 'passiivis-aggressiivinen',
-  // Psyykkinen oireilu, selviytymiskeino, trauma, maailmankuva
-  anxiety: 'ahdistuneisuus', mood: 'mielialahäiriö', personality: 'persoonallisuushäiriö', trauma_related: 'traumaperäinen',
-  heroism: 'sankaruus', religiosity: 'uskonnollisuus', creativity: 'luovuus', relationships: 'ihmissuhteet', denial: 'kieltäminen',
-  childhood: 'lapsuus', loss: 'menetys', violence: 'väkivalta', betrayal: 'petos', other: 'muu',
-  optimistic: 'optimistinen', pessimistic: 'pessimistinen', realistic: 'realistinen', cynical: 'kyyninen',
-  // Arkkityyppi
-  hero: 'sankari', mentor: 'mentori', threshold_guardian: 'kynnyksen vartija', herald: 'sanansaattaja',
-  shapeshifter: 'muodonmuuttaja', shadow: 'varjo', ally: 'liittolainen', trickster: 'veijari', innocent: 'viaton',
-  sage: 'viisas', explorer: 'tutkimusmatkailija', outlaw: 'lainsuojaton', magician: 'maagi', lover: 'rakastaja',
-  jester: 'narri', caregiver: 'hoivaaja', creator: 'luoja', ruler: 'hallitsija',
-  // Sankarin matka
-  ordinary_world: 'tavallinen maailma', call_to_adventure: 'kutsu seikkailuun', refusal: 'kutsusta kieltäytyminen',
-  meeting_mentor: 'mentorin kohtaaminen', crossing_threshold: 'kynnyksen ylitys', tests: 'koetukset',
-  approach: 'lähestyminen', ordeal: 'koettelemus', reward: 'palkinto', road_back: 'paluumatka',
-  resurrection: 'ylösnousemus', return_with_elixir: 'paluu eliksiirin kanssa'
-};
+// The values of a character profile (Uusi hahmo, Hahmot, the split view), menu spec A.4: PROFILE_LABELS of
+// characterAnswer.js, which reads a model's word for a value back into its code (the P11 follow-up 3)
 // A value stored in words (an old file, a hand-made character: 'Etsijä') follows the table's case, lower case
 // after a label (M B.1: 'Arkkityyppi: etsijä'); upperFirst() capitalises it where it stands alone. An acronym stays.
 const label = (value) => {
@@ -878,6 +857,9 @@ function FAUSTApp() {
 
   // Suunnittele hahmot: the text of the field Hahmotyypit, kept across steps and pre-filled on reopen
   const [castTypesDraft, setCastTypesDraft] = useState('');
+  // The suggestions step 3 shows (characterPass.castPlanDraft): the project's plan changes only on Hyväksy
+  // hahmosuunnitelma (the P11 follow-up 3, app review A-02)
+  const [castDraft, setCastDraft] = useState(null);
   // A request whose dialog was closed or reopened meanwhile is dropped: each run takes a number,
   // and only the current number may write its result.
   const castPlanRunRef = useRef(0);
@@ -889,6 +871,9 @@ function FAUSTApp() {
   // The running request of each dialog (runCharacterRequest's holder): Peruuta stops it (P11 app review A-01)
   const castRequestRef = useRef(null);
   const builderRequestRef = useRef(null);
+  // What each dialog's Mitä malli näkee row switched off and added (CharacterContextRow's holder): the request sends that
+  const castContextRef = useRef(null);
+  const builderContextRef = useRef(null);
 
   // The undo history exists from the first keystroke; the suggestion controller keeps the chapters'
   // suggestions; the project epoch ties both, the editor and the usage log to the open project (contracts 4.4)
@@ -2924,17 +2909,16 @@ function FAUSTApp() {
   };
 
   // Suunnittele hahmot: the archetypes, examples and roles the model suggests for the typed character types. One request
-  // of the request layer (role analysis, its usage row, main's wire guard; long-manuscript stage P11: until then it went
-  // through the AI writing modes to the old handler of main). The outcome is characterPass's: { ok, data } or why not.
-  const analyzeCast = (characterTypes) => runCharacterRequest(
-    getAIClient(),
-    'cast',
-    castPlanPrompt(characterTypes, (projectRef.current || project).language),
-    // The usage row's instruction: the typed types, one line's separator between them (a type may hold a comma)
-    characterTypes.join(' · '),
+  // of the request layer (role analysis, its usage row, main's wire guard; long-manuscript stage P11), built by the
+  // context builder with what the dialog's Mitä malli näkee row left in (castContextRef), its answer in labelled lines
+  // (the P11 follow-up 3). The outcome is characterPass's: { ok, data } or why not.
+  const characterBuild = (args) => getContextSession().build(args);
+  const analyzeCast = (characterTypes) => {
+    const current = projectRef.current || project;
     // Peruuta stops it (closeCastPlan)
-    castRequestRef
-  );
+    return sendCharacterRequest(getAIClient(), 'cast', { types: characterTypes, genre: current.genre },
+      { project: current, build: characterBuild, choices: castContextRef.current, holder: castRequestRef });
+  };
 
   // ---------------------------------------------------------------------
   // Analysoi luku, Pika-arvio, Tee tiivistelmä. The sigil buttons and the menu call these.
@@ -3623,32 +3607,23 @@ function FAUSTApp() {
   const confirmAllThreadProposals = () => confirmThreadProposals();
 
   // Uusi hahmo, step 3: the clarifying questions for one planned type. Step 5: the profile in four layers. Each is one
-  // request of the request layer (role analysis, its usage row, main's wire guard; long-manuscript stage P11: until then
-  // the questions went through the AI writing modes and the profile through window.CharacterGenerator, both to the old
-  // handler of main). Each gives runCharacterRequest's outcome to its caller, which checks first that the run is still
-  // its own and only then shows the questions, the profile or the one notice (builderResult): a request of a closed
-  // builder or of another project says nothing (P11 review C-02). On failure the builder goes back a step with what the
-  // author typed kept. Peruuta stops the request (builderRequestRef, resetCharacterBuilder).
+  // request of the request layer (role analysis, its usage row, main's wire guard; long-manuscript stage P11), built by
+  // the context builder with what the step's Mitä malli näkee row left in (builderContextRef), its answer in labelled
+  // lines (the P11 follow-up 3: the profile sends each answer with its question, and never the title as a theme). Each
+  // gives sendCharacterRequest's outcome to its caller, which checks first that the run is still its own and only then
+  // shows the questions, the profile or the one notice (builderResult): a request of a closed builder or of another
+  // project says nothing (P11 review C-02). On failure the builder goes back a step with what the author typed kept.
+  // Peruuta stops the request (builderRequestRef, resetCharacterBuilder).
   const generateCharacterQuestions = (characterType, realPeople, archetypeInfo) => {
     const current = projectRef.current || project;
-    const prompt = questionsPrompt({ characterType, realPeople, archetype: archetypeInfo, language: current.language });
-    return runCharacterRequest(getAIClient(), 'questions', prompt, `${characterType}: ${realPeople}`, builderRequestRef);
+    return sendCharacterRequest(getAIClient(), 'questions', { characterType, realPeople, archetype: archetypeInfo, genre: current.genre },
+      { project: current, build: characterBuild, choices: builderContextRef.current, holder: builderRequestRef });
   };
 
-  const generateCharacterProfile = (characterType, realPeople, archetypeInfo, answers) => {
+  const generateCharacterProfile = (characterType, realPeople, archetypeInfo, questions, answers) => {
     const current = projectRef.current || project;
-    const prompt = profilePrompt({
-      role: 'supporting',     // the profile infers the role in the story from its archetype
-      genre: current.genre || 'fiction',
-      theme: current.title || '',
-      characterType,
-      realPeople,
-      answers,
-      archetype: archetypeInfo,
-      // Free text in the project's language, the profile's fixed values in English (menu spec D.7)
-      language: current.language
-    });
-    return runCharacterRequest(getAIClient(), 'profile', prompt, `${characterType}: ${realPeople}`, builderRequestRef);
+    return sendCharacterRequest(getAIClient(), 'profile', { characterType, realPeople, archetype: archetypeInfo, genre: current.genre, questions, answers },
+      { project: current, build: characterBuild, choices: builderContextRef.current, holder: builderRequestRef });
   };
 
   // Empty every field of Uusi hahmo and go back to its first step. A request still running
@@ -3667,6 +3642,7 @@ function FAUSTApp() {
   // Suunnittele hahmot… (and Muokkaa hahmosuunnitelmaa…): the field holds the types of the plan
   const openCastPlan = () => {
     setCastTypesDraft(((project.castPlan && project.castPlan.characterTypes) || []).join('\n'));
+    setCastDraft(null);
     castPlanRunRef.current += 1;
     setCastPlanStep(1);
     setShowCastPlanDialog(true);
@@ -3762,6 +3738,7 @@ function FAUSTApp() {
       selectedCharacterType.type,
       characterRealPeople,
       selectedCharacterType.archetype,
+      characterQuestions,
       characterAnswers
     );
 
@@ -7284,38 +7261,32 @@ function FAUSTApp() {
 
     // Cast Planning Dialog
     e(ErrorBoundary, { label: 'Suunnittele hahmot', onDismiss: () => setShowCastPlanDialog(false) }, showCastPlanDialog ? (() => {
-      const castPlan = project.castPlan || {};
-      const plannedTypes = castPlan.characterTypes || [];
-      const castSuggestions = castPlan.suggestedArchetypes || [];
+      // Step 3 shows the suggestions of this dialog's last answer; the project's plan is not touched before Hyväksy
+      // hahmosuunnitelma (the P11 follow-up 3, app review A-02: Pyydä ehdotukset wrote the typed types, and an answer
+      // its suggestions, into the accepted plan at once)
+      const plannedTypes = (castDraft && castDraft.characterTypes) || [];
+      const castSuggestions = (castDraft && castDraft.suggestedArchetypes) || [];
       // Only text reaches the screen: a model answer (or a plan saved earlier) may hold objects here
       const castText = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
-      const castWarnings = Array.isArray(castPlan.warnings) ? castPlan.warnings.map(castText).filter((w) => w.trim()) : [];
+      const castWarnings = castDraft && Array.isArray(castDraft.warnings) ? castDraft.warnings.map(castText).filter((w) => w.trim()) : [];
       // R-88 point 4: a type without a suggestion cannot be accepted
-      const castPlanIncomplete = castSuggestions.length < plannedTypes.length || castSuggestions.some((s) =>
+      const castPlanIncomplete = !castDraft || castSuggestions.length < plannedTypes.length || castSuggestions.some((s) =>
         !s || (!s.archetypeFamily && !s.functionInStory && !s.flaws && !(Array.isArray(s.examples) && s.examples.length > 0)));
       const castIncompleteText = 'Tekoäly ei antanut ehdotusta kaikille hahmotyypeille. Muokkaa hahmotyyppejä ja pyydä ehdotukset uudelleen.';
       // Peruuta, Esc and the close button while the suggestions are asked for: the request stops (P11 app review A-01)
-      // and its run goes stale at once, so its cancelled answer says nothing
+      // and its run goes stale at once, so its cancelled answer says nothing. The suggestions not accepted go
       const closeCastPlan = () => {
         stopCharacterRequest(castRequestRef);
         castPlanRunRef.current += 1;
         setShowCastPlanDialog(false);
         setCastPlanStep(1);
+        setCastDraft(null);
       };
-      const sameCastType = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+      // The types of the field, one a line: what Mitä malli näkee shows and Pyydä ehdotukset sends
+      const castDraftTypes = castTypesDraft.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
       const requestCastSuggestions = async () => {
-        const types = castTypesDraft.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+        const types = castDraftTypes;
         if (types.length === 0) return;
-
-        // Save types to project
-        setProject(prev => ({
-          ...prev,
-          castPlan: {
-            ...prev.castPlan,
-            characterTypes: types,
-            totalCharacters: types.length
-          }
-        }));
 
         // Move to step 2 and start the analysis
         setCastPlanStep(2);
@@ -7327,29 +7298,8 @@ function FAUSTApp() {
 
         const analysis = outcome.ok ? outcome.data : null;
         if (analysis) {
-          // One suggestion per typed type: same type text, else the same position, else a blank
-          const received = Array.isArray(analysis.suggestions) ? analysis.suggestions.filter((s) => s && typeof s === 'object') : [];
-          const suggestedArchetypes = types.map((type, idx) => {
-            const atPosition = received[idx] && !types.some((other, j) => j !== idx && sameCastType(received[idx].type, other)) ? received[idx] : null;
-            const found = received.find((s) => sameCastType(s.type, type)) || atPosition;
-            if (!found) return { type, archetypeFamily: '', examples: [], functionInStory: '', flaws: '' };
-            return {
-              ...found,
-              type,
-              examples: Array.isArray(found.examples) ? found.examples : (found.examples ? [String(found.examples)] : [])
-            };
-          });
-
-          setProject(prev => ({
-            ...prev,
-            castPlan: {
-              ...prev.castPlan,
-              suggestedArchetypes,
-              castDynamics: analysis.dynamics || null,
-              warnings: Array.isArray(analysis.warnings) ? analysis.warnings.filter((w) => typeof w === 'string' && w.trim()) : []
-            }
-          }));
-
+          // One suggestion per typed type (castPlanDraft), shown on step 3 and kept until the author accepts it
+          setCastDraft(castPlanDraft(types, analysis));
           setCastPlanStep(3); // Move to review step
         } else {
           // 'Hahmotyyppien analyysi epäonnistui: <syy>.', or a stop, Tekoäly pois and the wire guard as they are
@@ -7383,14 +7333,10 @@ function FAUSTApp() {
             disabled: castPlanIncomplete,
             title: castPlanIncomplete ? castIncompleteText : undefined,
             onClick: () => {
-              // Mark cast plan as defined
-              setProject(prev => ({
-                ...prev,
-                castPlan: {
-                  ...prev.castPlan,
-                  defined: true
-                }
-              }));
+              // The plan becomes the shown one: its types, suggestions, dynamics and remarks, defined
+              const accepted = castDraft;
+              if (!accepted) return;
+              setProject(prev => ({ ...prev, castPlan: acceptCastPlan(prev.castPlan, accepted) }));
               setUnsavedChanges(true);
               closeCastPlan();
             }
@@ -7408,6 +7354,10 @@ function FAUSTApp() {
                 placeholder: 'Esim.\nStoalainen vanhus – viisas mutta etäinen\nNuori idealisti – naiivi mutta intohimoinen\nKorruptoitunut poliitikko – viehättävä mutta ontto'
               })
             ) : null,
+            // What the request carries, built from the field as it is typed (the P11 follow-up 3)
+            castPlanStep === 1 && castDraftTypes.length > 0
+              ? e(CharacterContextRow, { kind: 'cast', input: { types: castDraftTypes, genre: project.genre }, project, holder: castContextRef })
+              : null,
 
             // Step 2: waiting for the analysis
             castPlanStep === 2 ? e('div', { className: 'faust-empty', role: 'status' },
@@ -7496,6 +7446,9 @@ function FAUSTApp() {
         ? archetypal.shadowWork.suppressedTraits : [];
       const voiceExamples = showProfile && characterProfile.voice && Array.isArray(characterProfile.voice.examples)
         ? characterProfile.voice.examples : [];
+      // The style sentence heads the replicas, as in Hahmot (the P11 follow-up 3, app review A-06)
+      const voiceStyle = showProfile && characterProfile.voice && typeof characterProfile.voice.style === 'string'
+        ? characterProfile.voice.style.trim() : '';
 
       // A step form: a press on the scrim closes nothing; Esc, the close button and Peruuta all ask
       // M D.2 row 16 when something has been entered (cancelCharacterBuilder)
@@ -7593,7 +7546,14 @@ function FAUSTApp() {
                   placeholder: 'Esim. Ernst Jünger + C. G. Jung'
                 }),
                 e('span', { className: 'faust-field__hint' }, 'Kirjoita 1–3 nimeä. Tekoäly yhdistää heidän piirteitään hahmoon. Erota nimet pilkulla tai plusmerkillä.')
-              )
+              ),
+              // What the questions' request carries (the P11 follow-up 3)
+              characterRealPeople.trim() && selectedCharacterType ? e(CharacterContextRow, {
+                kind: 'questions',
+                input: { characterType: selectedCharacterType.type, realPeople: characterRealPeople, archetype: selectedCharacterType.archetype, genre: project.genre },
+                project,
+                holder: builderContextRef
+              }) : null
             ) : null,
 
             // Step 3: waiting for the questions
@@ -7628,7 +7588,17 @@ function FAUSTApp() {
                     )
                   );
                 })
-              )
+              ),
+              // What the profile's request carries: each answer with its question (the P11 follow-up 3)
+              selectedCharacterType ? e(CharacterContextRow, {
+                kind: 'profile',
+                input: {
+                  characterType: selectedCharacterType.type, realPeople: characterRealPeople, archetype: selectedCharacterType.archetype,
+                  genre: project.genre, questions: characterQuestions, answers: characterAnswers
+                },
+                project,
+                holder: builderContextRef
+              }) : null
             ) : null,
 
             // Step 5: waiting for the profile
@@ -7726,12 +7696,13 @@ function FAUSTApp() {
               ) : null,
 
               // Legacy fields: MBTI and enneagram, voice samples
-              characterProfile.psychology || voiceExamples.length > 0 ? e('div', { className: 'faust-section' },
+              characterProfile.psychology || voiceStyle || voiceExamples.length > 0 ? e('div', { className: 'faust-section' },
                 characterProfile.psychology ? e('div', { style: { marginBottom: 'var(--sp-2)' } },
                   profileLine('MBTI ja enneagrammi:', [characterProfile.psychology.mbti, characterProfile.psychology.enneagram].filter(Boolean).join(' · ') || '–')
                 ) : null,
-                voiceExamples.length > 0 ? e('div', null,
+                voiceStyle || voiceExamples.length > 0 ? e('div', null,
                   e('div', { className: 'faust-field__label', style: { marginBottom: 'var(--sp-1)' } }, 'Puhetyyli:'),
+                  voiceStyle ? e('div', { className: 'faust-serif', style: { marginBottom: 'var(--sp-1)' } }, voiceStyle) : null,
                   ...voiceExamples.map((example, idx) =>
                     e('div', { key: idx, className: 'faust-quote' }, `”${example}”`)
                   )

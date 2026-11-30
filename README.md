@@ -6,6 +6,10 @@
 
 Modernin UX/UI-filosofian, Scrivener-tyyppisen organisoinnin ja AI-avustajien yhdistelmä. Rakennettu Electronilla, Reactilla ja alkemian periaatteilla.
 
+> **Marraskuu 2026.** Tekoälyä koskevat kohdat on päivitetty pitkien tekstien ohjelman jälkeen (suunnitelma:
+> `docs/TEKOALYSUUNNITELMA_2026-11_PITKAT_TEKSTIT.md`). Kehittäjän pysyvät säännöt ja tarkistukset ovat tiedostossa
+> `CLAUDE.md`. Muut kohdat kuvaavat sovelluksen ulkoasua ja perusominaisuuksia sellaisina kuin ne alun perin kirjattiin.
+
 ---
 
 ## 🌓 **DEIS & NOX - Kaksi tietoisuustilaa**
@@ -48,11 +52,20 @@ Integroitu viiden maailman huippusuunnittelijan filosofia:
 - **Projektin statistiikka**: Kokonaisword count, progress tracking
 - **Metadata**: Per-item metadata + statukset
 
-### 🤖 **Cursor-Style AI-Avustajat**
-- **Useita AI-chatteja**: GPT-4, Claude, Gemini, Grok
-- **Adaptiivinen layout**: 1-2 chättiä ruudun koon mukaan
-- **Quick actions**: Valittu teksti → AI, jatka kirjoitus
-- **Chat history**: Keskustelut tallentuvat automaattisesti
+### 🤖 **Tekoäly (marraskuu 2026)**
+- **Yksi pyyntökerros**: jokainen tekoälytoiminto lähettää pyyntönsä Cherry Studion paikallisen yhdyskäytävän kautta
+  (`src/services/ai/aiClient.js`). Kullekin tehtävälle (kirjoitus, muokkaus, analyysi) valitaan malli kohdassa
+  Tietopaneeli ▸ Tekoäly ▸ Malli tehtävittäin.
+- **Kirjoittaja päättää**: tekoälyn teksti tulee käsikirjoitukseen vain ehdotuksina (Hyväksy / Hylkää) tai
+  hyväksyttävänä Tekoälyn luonnoksena. Luku, jossa on merkintä Ei tekoälylle, ei lähde mallille missään muodossa.
+- **Toiminnot**: Pikamuokkaus, Kielen työkalut, Tarkistus (Pika-arvio, Analysoi luku, Jatkuvuus), Jatkuvuuskirja,
+  Tee tiivistelmä, Runko ja Magnum Opus (Kirjoita rungosta), Liminal Engine -avustaja, Tunnista juonilangat,
+  Suunnittele hahmot ja Uusi hahmo sekä Muokkaa valintaa puhumalla.
+- **Näkyvä kehote**: Mitä malli näkee -rivi ja Näytä kehote kertovat, mitä pyynnössä lähtee.
+- **Käyttöloki**: pyynnöt ja tokenit kohdassa Projektin asetukset ▸ Tekoälyn käyttö. Dollarikustannuksia ei seurata.
+- **Poistettu**: kirjoitustilat (työtavat), kustannusseuranta (CostOptimizer), AIProviderRouter, CharacterGenerator,
+  pääprosessin käsittelijät `claude-api` ja `claude-api-stream`, keskustelumuistin kanavat ja Keskustelu-chat sekä
+  `oldPaths.js`. Liminal Enginen keskustelu elää vain istunnon ajan eikä tallennu.
 
 ### ⌨️ **Täydelliset Pikanäppäimet**
 - `Cmd+S` - Tallenna (automaattinen)
@@ -61,7 +74,6 @@ Integroitu viiden maailman huippusuunnittelijan filosofia:
 - `Cmd+B` / `Cmd+I` - Lihavointi / Kursivointi
 - `Cmd+/` - Näytä kaikki pikanäppäimet
 - `Cmd+Alt+I` - Inspector
-- `Cmd+Alt+A` - AI-avustajat
 - `ESC` - Sulje modaalit
 
 ### 📤 **Vienti (Export)**
@@ -111,10 +123,10 @@ npm run dist
 
 ## 📦 **Teknologia**
 
-- **Electron** - Desktop-sovelluskehys
-- **React 18** - UI-kirjasto (ilman JSX, pure `createElement`)
-- **Tailwind CSS** - Utility-first CSS (CDN)
-- **LocalStorage** - Paikallinen tallennus
+- **Electron 30** - Desktop-sovelluskehys
+- **React 18** - UI-kirjasto (ilman JSX, pure `createElement`), koottu webpackilla tiedostoksi `dist/bundle.js`
+- **CodeMirror 6** - Käsikirjoituksen editori
+- **Cherry Studion yhdyskäytävä** - Tekoälypyynnöt (sovellus lukee yhdyskäytävän avaimen itse, `utils/cherryStudio.js`)
 - **IPC (Inter-Process Communication)** - Electron main ↔ renderer
 
 ---
@@ -123,9 +135,13 @@ npm run dist
 
 ```
 faust/
-├── app.js              # React UI (6000+ riviä, FAUST Editor)
+├── app.js              # React UI (pääkomponentti)
 ├── electron.js         # Electron main process + IPC handlers
 ├── preload.js          # Electron preload (context bridge)
+├── utils/              # Pääprosessin moduulit (tekoälypyynnöt, yhdyskäytävä, vienti)
+├── src/components/     # Paneelit ja ikkunat
+├── src/services/       # Testattava logiikka (CommonJS), mm. src/services/ai/
+├── src/editor/         # CodeMirror-editorin osat
 ├── index.html          # HTML entry point
 ├── package.json        # Dependencies
 └── README.md           # Tämä tiedosto
@@ -148,7 +164,7 @@ faust/
 - [x] Undo/Redo historia (50 steps)
 - [x] Find & Replace
 - [x] Inspector metadata
-- [x] AI-chats
+- [x] Liminal Engine -avustaja (yksi pyyntökerros)
 - [x] Export PDF/TXT/MD/HTML/RTF
 - [x] Keyboard shortcuts
 - [x] Toast notifications
@@ -179,10 +195,10 @@ faust/
 - `Cmd+Alt+I` tai klikkaa 🛈-ikonia
 - Lisää synopsis, status, tavoite, muistiinpanot
 
-### **5. AI-avustajat**
-- `Cmd+Alt+A` tai klikkaa AI-ikonia
-- Valitse malli (GPT-4, Claude, etc.)
-- Kysy mitä vain tai valitse tekstiä → paina Quick action
+### **5. Tekoäly**
+- Liminal Engine: kysy kirjasta tai pyydä tekstiä; vastauksen voi lisätä luonnoksena tai ehdotuksena valintaan
+- Pikamuokkaus: valitse tekstiä ja anna ohje; muutokset tulevat ehdotuksina
+- Mallit valitaan tehtävittäin: Tietopaneeli ▸ Tekoäly ▸ Malli tehtävittäin
 
 ### **6. Vie valmis teos**
 - `Tiedosto → Vie → PDF/DOCX/Markdown...`
@@ -220,7 +236,7 @@ Värit reagoivat tekstin tunnetilaan:
 
 ## 🐛 **Tiedossa olevat rajoitukset**
 
-1. **AI-vastaukset**: Tällä hetkellä demo-vastauksia (ei oikeaa API-integraatiota)
+1. **Tekoäly** vaatii Cherry Studion yhdyskäytävän käynnissä samalla koneella
 2. **DOCX-vienti**: Tulee tulevassa versiossa
 3. **Cloud sync**: Ei vielä pilvisynkronointia
 4. **Collaboration**: Ei reaaliaikaista yhteistyötä
@@ -229,11 +245,7 @@ Värit reagoivat tekstin tunnetilaan:
 
 ## 🚀 **Tulevat ominaisuudet**
 
-- [ ] Oikeat AI API -integraatiot (OpenAI, Anthropic, etc.)
 - [ ] DOCX-vienti täydellä muotoilulla
-- [ ] Dark/Light mode toggle
-- [ ] Snapshots (versiohistoria)
-- [ ] Research-kansio (liitteet, kuvat)
 - [ ] Cloud backup (Google Drive, Dropbox)
 - [ ] Auto-update
 - [ ] Crash reporting
@@ -251,7 +263,7 @@ MIT License - Vapaa käyttöön ja muokkaukseen.
 Rakennettu Claude AI:n ja Cursorin avulla, yhdistäen maailman parhaiden suunnittelijoiden periaatteet yhteen saumattomaan kirjoituskokemukseen.
 
 **Versio**: 1.0.0  
-**Viimeisin päivitys**: $(date +%Y-%m-%d)
+**Viimeisin päivitys**: 30.11.2026 (tekoälyn kuvaus)
 
 ---
 
@@ -267,6 +279,6 @@ Rakennettu Claude AI:n ja Cursorin avulla, yhdistäen maailman parhaiden suunnit
 
 ## Offline Mode
 
-FAUST toimii täysin offline core-toiminnoissa (kirjoittaminen, tallennus localStorageen + backup.json userData-kansioon), UI ja layout. AI-ominaisuudet (Claude, GPT, Gemini jne.) ja web-haku vaativat internet-yhteyden – offline-tilassa näytetään 'Offline – AI ei käytettävissä'. Fontit ja React bundlattu paikallisesti webpack:lla. Rakenna offline-asennus npm run build:lla.
+FAUST toimii täysin offline core-toiminnoissa (kirjoittaminen, tallennus, UI ja layout). Tekoälytoiminnot lähettävät pyyntönsä Cherry Studion yhdyskäytävän kautta, joten ne vaativat yhdyskäytävän ja sen malleille yhteyden. Tekoäly pois -asetus (Työkalut ▸ Tekoäly) sulkee kaikki tekoälyn ovet. Fontit ja React bundlattu paikallisesti webpack:lla. Rakenna offline-asennus npm run build:lla.
 
 

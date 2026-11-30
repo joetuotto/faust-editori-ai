@@ -1,5 +1,7 @@
 # 🚀 FAUST v1.4.1 - Backend Improvements
 
+> **Historical document (note added 30 Nov 2026):** this describes an older version of FAUST. Since then the AI writing modes, the dollar cost tracking (CostOptimizer), the old chat and its memory, AIProviderRouter, CharacterGenerator and the old `claude-api` handlers have been removed; the current state is in `ALOITA_TÄSTÄ.md` and `FEATURE_STATUS.md`.
+
 **Release Date:** 21.10.2025  
 **Branch:** `main`  
 **Type:** Minor improvements & stability
